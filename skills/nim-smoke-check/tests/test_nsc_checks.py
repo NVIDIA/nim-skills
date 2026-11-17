@@ -2105,7 +2105,7 @@ def test_checks_md_lists_every_reason_code() -> None:
 
 def test_checks_md_cites_public_sources_only_and_follows_the_wording_rules() -> None:
     text = CHECKS_MD.read_text(encoding="utf-8")
-    assert "SPDX-License-Identifier: Apache-2.0" in text.split("\n## ", 1)[0]
+    assert "SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0" in text.split("\n## ", 1)[0]
     urls = re.findall(r"https?://[^\s)`>|]+", text)
     assert len(urls) >= 30
     # the hosted endpoint itself (named, not cited), the kubectl docs and NVIDIA's NIM FAQ
