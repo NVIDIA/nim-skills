@@ -1621,7 +1621,7 @@ def check_models(
             "endpoint_unreachable",
             f"GET {url} got no answer: {found[1]}",
             "Check the URL and port with the user (for Kubernetes, the port-forward), or pass "
-            "--ca-file for a private CA; then rerun",
+            "--ca-file for a private CA; then rerun once, never in a loop",
             nsc.EXIT_EXTERNAL,
             {"result": s.result(FAIL, found[0], found[1]).as_dict()},
         )

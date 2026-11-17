@@ -979,7 +979,7 @@ class Run:
                 f"evidence in {self.out}"
             )
             fix = ("Check the URL, the port and that the NIM is ready with the user (for "
-                   "Kubernetes, the port-forward); then rerun")
+                   "Kubernetes, the port-forward); then rerun once, never in a loop")
             nsc.emit(False, "unreachable", "fix_errors", facts,
                      [nsc.error("endpoint_unreachable", message, fix)], nsc.EXIT_EXTERNAL)
         if failed:
