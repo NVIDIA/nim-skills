@@ -1,0 +1,176 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for scripts/nb_common.py: plan ids, secrets, endpoints and the output contract."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import nb_common  # noqa: E402
+
+
+def test_plan_id_is_stable_and_changes_with_any_field() -> None:
+    plan = {"mode": "perf", "loads": [8, 32], "endpoint": "http://a:8000"}
+    assert nb_common.plan_id(plan) == nb_common.plan_id(dict(reversed(list(plan.items()))))
+    assert nb_common.plan_id(plan) != nb_common.plan_id({**plan, "loads": [8, 33]})
+    assert len(nb_common.plan_id(plan)) == 12
+
+
+def test_scrubber_masks_token_shapes_and_registered_values() -> None:
+    scrubber = nb_common.Scrubber()
+    scrubber.add("a-very-private-value")
+    text = "token hf_abcdefghijklmnopqrstuvwx and a-very-private-value and --api-key abcdef123456"
+    out = scrubber.scrub(text)
+    assert "hf_abcdefghijklmnopqrstuvwx" not in out
+    assert "a-very-private-value" not in out
+    assert "abcdef123456" not in out
+    assert out.count(nb_common.MASK) == 3
+
+
+def test_scrubber_reads_credential_named_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_SECRET_THING", "supersecretvalue1")
+    assert "supersecretvalue1" not in nb_common.Scrubber().scrub("x supersecretvalue1 y")
+
+
+def test_scrubber_masks_the_value_of_a_named_key_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NIM_EP_BEARER", "bearer-value-not-matched-by-name")
+    scrubber = nb_common.Scrubber()
+    assert "bearer-value" in scrubber.scrub("bearer-value-not-matched-by-name")
+    scrubber.add_env("NIM_EP_BEARER")
+    scrubber.add_env("NOT_SET_ANYWHERE")
+    scrubber.add_env(None)
+    assert scrubber.scrub("x bearer-value-not-matched-by-name y") == f"x {nb_common.MASK} y"
+
+
+def test_get_json_registers_the_named_key_with_the_scrubber(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NIM_EP_BEARER", "bearer-from-get-json-1")
+    monkeypatch.setattr(nb_common, "SCRUBBER", nb_common.Scrubber())
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise urllib.error.URLError("no route")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", refuse)
+    with pytest.raises(urllib.error.URLError):
+        nb_common.get_json("http://x/v1/models", "NIM_EP_BEARER")
+    assert "bearer-from-get-json-1" not in nb_common.SCRUBBER.scrub("bearer-from-get-json-1")
+
+
+def is_running(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+def test_a_timeout_kills_what_the_program_started(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    script = f"sleep 60 & echo $! > {pid_file}; wait"
+    with pytest.raises(subprocess.TimeoutExpired):
+        nb_common.run_command(["sh", "-c", script], timeout=1)
+    pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while is_running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not is_running(pid)
+
+
+def test_run_command_returns_the_output_and_the_exit_code() -> None:
+    done = nb_common.run_command(["sh", "-c", "echo out; echo err >&2; exit 3"], timeout=30)
+    assert (done.returncode, done.stdout, done.stderr) == (3, "out\n", "err\n")
+
+
+@pytest.mark.parametrize("returncode", [0, 3])
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"progress \xe2", "progress \ufffd"),
+        (b"progress \xe2\x94", "progress \ufffd"),
+        (b"progress \xff", "progress \ufffd"),
+        (b"progress \xe2\x94\x80", "progress \u2500"),
+    ],
+    ids=["truncated-one-byte", "truncated-two-bytes", "invalid-byte", "valid-utf8"],
+)
+def test_run_command_decodes_console_output_without_losing_exit_code(
+    output: bytes, expected: str, returncode: int
+) -> None:
+    script = (
+        f"import os; os.write(1, {output!r}); os.write(2, {output!r}); "
+        f"raise SystemExit({returncode})"
+    )
+    done = nb_common.run_command([sys.executable, "-c", script], timeout=30)
+    assert (done.returncode, done.stdout, done.stderr) == (returncode, expected, expected)
+
+
+def test_write_json_scrubs_before_writing(tmp_path: Path) -> None:
+    nb_common.SCRUBBER.add("write-me-not-1234")
+    nb_common.write_json(tmp_path / "a" / "f.json", {"k": "write-me-not-1234"})
+    assert "write-me-not-1234" not in (tmp_path / "a" / "f.json").read_text()
+
+
+def test_split_endpoint_gives_both_forms_and_drops_userinfo() -> None:
+    assert nb_common.split_endpoint("http://u:p@host:8000/v1/") == (
+        "http://host:8000",
+        "http://host:8000/v1",
+    )
+    assert nb_common.split_endpoint("https://host") == ("https://host", "https://host/v1")
+
+
+def test_check_endpoint_reports_unreachable_and_missing_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise urllib.error.URLError("no route")
+
+    monkeypatch.setattr(nb_common, "get_json", refuse)
+    names, errors = nb_common.check_endpoint("http://x", "m")
+    assert names == [] and errors[0]["code"] == "endpoint_unreachable"
+
+    monkeypatch.setattr(nb_common, "get_json", lambda *_a, **_k: {"data": [{"id": "other"}]})
+    names, errors = nb_common.check_endpoint("http://x", "m")
+    assert names == ["other"] and errors[0]["code"] == "model_not_served"
+    assert "other" in errors[0]["message"]
+
+    monkeypatch.setattr(nb_common, "get_json", lambda *_a, **_k: {"data": [{"id": "m"}]})
+    assert nb_common.check_endpoint("http://x", "m") == (["m"], [])
+
+
+def test_script_prints_one_contract_object() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "nb_common.py"), "--version"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert set(json.loads(proc.stdout)) == {"ok", "state", "next", "facts", "errors"}
+
+
+def test_bad_flag_exits_2_with_a_contract_object() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "nb_common.py"), "--nope"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert json.loads(proc.stdout)["errors"][0]["code"] == "bad_input"
