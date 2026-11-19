@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Shared helpers for the nim-select scripts: `import ns_common as ns`.
+
+Holds the JSON output contract (one object on stdout), the exit codes, the error that library code
+raises for a script to report, the JSON files of --out and of the list's cache (written only in a
+folder no other user can change, and read back only when no other user could have changed them),
+the one way the scripts open a URL (open_url: no redirect is followed, so a request goes only to
+the host it names) and small parsers. Stdlib only. Run directly, it prints a notice: it has no
+command of its own.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import Any, NoReturn
+
+EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL, EXIT_REFUSED = 0, 2, 3, 4, 5
+
+
+def error(code: str, message: str, fix: str) -> dict[str, str]:
+    """One entry of the `errors` list."""
+    return {"code": code, "message": message, "fix": fix}
+
+
+class ScriptError(Exception):
+    """An error a script reports as one `errors` entry, with the exit code to use."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        fix: str,
+        exit_code: int = EXIT_INPUT,
+        facts: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.fix = fix
+        self.exit_code = exit_code
+        self.facts: dict[str, Any] = facts or {}
+
+    def as_error(self) -> dict[str, str]:
+        return error(self.code, self.message, self.fix)
+
+
+def log(message: str) -> None:
+    """Progress and diagnostics go to stderr; stdout carries only the JSON object."""
+    print(message, file=sys.stderr)
+
+
+def emit(
+    ok: bool,
+    state: str,
+    next_: str,
+    facts: dict[str, Any] | None = None,
+    errors: list[dict[str, str]] | None = None,
+    code: int | None = None,
+) -> NoReturn:
+    """Print the one JSON object of the script-output contract and exit."""
+    payload = {
+        "ok": ok,
+        "state": state,
+        "next": next_,
+        "facts": facts or {},
+        "errors": errors or [],
+    }
+    sys.stdout.write(json.dumps(payload, sort_keys=True) + "\n")
+    sys.stdout.flush()
+    raise SystemExit(code if code is not None else (EXIT_OK if ok else EXIT_INPUT))
+
+
+NOT_UTF8_FIX = (
+    "Pass the file a nim-select command wrote with --out, or save the file as UTF-8 (Windows "
+    "PowerShell's > and Out-File write UTF-16: use Set-Content -Encoding utf8)"
+)
+
+
+def load_json_file(path: Path, code: str = "bad_input") -> Any:
+    """Read a JSON file (a leading ~ is the home folder; UTF-8, with or without a byte order
+    mark), or raise a ScriptError (exit 2) that names the file: one that cannot be read, is not
+    UTF-8 text (UTF-16, as Windows PowerShell's > writes it) or is not JSON."""
+    try:
+        return json.loads(path.expanduser().read_text(encoding="utf-8-sig"))
+    except OSError as exc:
+        raise ScriptError(
+            code, f"cannot read {path}: {exc.strerror}", f"Pass a readable file: {path}"
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise ScriptError(
+            code,
+            f"{path} is not UTF-8 text (byte {exc.start}: {exc.reason}); a UTF-16 file cannot be "
+            "read",
+            NOT_UTF8_FIX,
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise ScriptError(
+            code,
+            f"{path}:{exc.lineno}: not valid JSON ({exc.msg})",
+            "Pass the file a nim-select command wrote with --out",
+        ) from exc
+    except (ValueError, RecursionError) as exc:  # a number too long, or nesting too deep
+        raise ScriptError(
+            code,
+            f"{path}: not valid JSON ({type(exc).__name__}: {str(exc)[:200]})",
+            "Pass the file a nim-select command wrote with --out",
+        ) from exc
+
+
+def check_private(folder: Path) -> None:
+    """Raise ScriptError out_not_private when another user could replace a file written in
+    `folder`: the folder, or one above it, belongs to another user (root aside), or other users
+    can write in it (others, or a group that is not the user's own) and it has no sticky bit. A
+    sticky folder such as /tmp lets no one replace a file of another user. No check on a system
+    without POSIX owners."""
+    if not hasattr(os, "getuid"):
+        return
+    uid, gid = os.getuid(), os.getgid()
+    resolved = folder.resolve()
+    for part in (resolved, *resolved.parents):
+        info = part.stat()
+        mode = info.st_mode
+        shared = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and info.st_gid != gid)
+        if info.st_uid not in (uid, 0):
+            problem = "belongs to another user"
+        elif shared and not mode & stat.S_ISVTX:
+            problem = "can be written by other users"
+        else:
+            continue
+        raise ScriptError(
+            "out_not_private",
+            f"{part} {problem}, so another user could replace the file written in {folder}",
+            "Pass --out a file in a folder of your own, such as ~/.cache/nim-select/",
+        )
+
+
+def write_json_file(path: Path, data: Any, compact: bool = False) -> None:
+    """Write `data` as indented JSON (`compact`: on one line; a leading ~ in `path` is the home
+    folder). A missing folder is created private (0700); a folder that another user could change
+    is refused (check_private). The JSON goes to a new temporary file (mode 0600) that then
+    replaces `path`, so a symlink at `path` is replaced, never followed. OSError when the folder
+    or the file cannot be written."""
+    path = path.expanduser()
+    folder = path.parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_private(folder)
+    if compact:
+        text = json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n"
+    else:
+        text = json.dumps(data, indent=1, sort_keys=True) + "\n"
+    handle, temporary = tempfile.mkstemp(dir=folder, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+PRIVATE_FOLDER = "~/.cache/nim-select"  # the skill's own folder for its files
+MAX_PRIVATE_FILE = 64_000_000  # bytes read of one private file
+
+
+def full_path(path: str) -> str:
+    """The absolute path of a file named on the command line (a leading ~ is the home folder)."""
+    return str(Path(path).expanduser().resolve())
+
+
+def private_folder() -> Path:
+    """~/.cache/nim-select, the folder SKILL.md keeps the files in; the list keeps its cache here."""
+    return Path(PRIVATE_FOLDER).expanduser()
+
+
+def read_private_json(path: Path) -> tuple[Any, str | None]:
+    """(JSON data, None) of a file write_json_file wrote; (None, None) when there is no file; and
+    (None, why) when it is refused or cannot be used: a symlink, not a regular file, another user's,
+    one that the group or others can write, in a folder another user could change (check_private),
+    larger than MAX_PRIVATE_FILE, or not JSON. The file is opened without following a symlink, and
+    the opened file must be the one checked."""
+    path = path.expanduser()
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"cannot read {path}: {exc.strerror}"
+    if stat.S_ISLNK(info.st_mode):
+        return None, f"{path} is a symlink"
+    if not stat.S_ISREG(info.st_mode):
+        return None, f"{path} is not a regular file"
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return None, f"{path} belongs to another user"
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None, f"{path} can be written by other users"
+    if info.st_size > MAX_PRIVATE_FILE:
+        return None, f"{path} is larger than {MAX_PRIVATE_FILE:,} bytes"
+    try:
+        check_private(path.parent)
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except ScriptError as exc:
+        return None, exc.message
+    except OSError as exc:
+        return None, f"cannot read {path}: {exc.strerror}"
+    with os.fdopen(handle, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            return None, f"{path} was replaced while it was read"
+        raw = stream.read(MAX_PRIVATE_FILE + 1)
+    try:
+        return json.loads(raw.decode("utf-8")), None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, f"{path} is not valid JSON"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect. urllib then raises HTTPError with the 3xx status, which the caller
+    reports: a redirect is a proxy or a portal answering, and following it would send the request
+    to a host the scripts never name (references/security.md)."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def open_url(request: urllib.request.Request, timeout: float) -> Any:
+    """Open `request` without following a redirect (a 3xx answer raises HTTPError). The proxy
+    settings of the environment apply, as with urllib.request.urlopen."""
+    return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+
+
+_VERSION = re.compile(r"^\s*(\d+(?:\.\d+)*)")
+
+
+def parse_version(text: object) -> tuple[int, ...] | None:
+    """Leading dotted integers: '580.126.09' -> (580, 126, 9); None when there are none."""
+    if not isinstance(text, str):
+        return None
+    match = _VERSION.match(text)
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def as_list(value: object) -> list[str]:
+    """A field that may be absent, a string or a list of strings (the API may turn a string into a
+    list later), as a list of non-empty strings."""
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else [value]
+    return [item.strip() for item in items if isinstance(item, str) and item.strip()]
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Shared helpers for the nim-select scripts; import it, do not run it.",
+        epilog='Example: python3 -I "<SKILL_DIR>/scripts/ns_common.py" --help',
+    )
+    parser.parse_args(argv)
+    emit(True, "library", "done", {"note": "import this module; it has no command of its own"})
+
+
+if __name__ == "__main__":
+    main()

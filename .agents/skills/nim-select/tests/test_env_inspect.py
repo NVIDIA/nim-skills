@@ -1,0 +1,754 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for scripts/env_inspect.py and scripts/gpu_pci.json (no real GPUs, Docker or cluster)."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import env_inspect as ei
+import fit
+import ns_common as ns
+import pytest
+from ns_testkit import LOCAL_DOCKER, SCRIPTS, fake_docker, fixture, run_cli
+
+NO_DOCKER: dict[str, str | None] = {"nvidia-smi": "nvidia-smi", "docker": None}
+WITH_DOCKER: dict[str, str | None] = {"nvidia-smi": "nvidia-smi", "docker": "docker"}
+K8S: dict[str, str | None] = {"kubectl": "kubectl"}
+EMPTY_QUOTA = '{"apiVersion": "v1", "items": [], "kind": "List"}'
+# `kubectl config get-contexts -o name`: the contexts these tests name
+CONTEXTS = "c\nctx\ndefault\n"
+
+
+def text(name: str) -> str:
+    return fixture("env", name).read_text(encoding="utf-8")
+
+
+class FakeRunner:
+    """Answers by tool and subcommand; records every argv. `docker context inspect` names the
+    daemon `endpoint` (key "docker-context"); any other docker command answers `docker`.
+    `kubectl config get-contexts` answers `contexts`, `kubectl get nodes` `nodes`, and any other
+    kubectl command `quota`."""
+
+    def __init__(
+        self,
+        smi: str = "",
+        docker: str = "",
+        nodes: str = "",
+        quota: str = EMPTY_QUOTA,
+        fail: dict[str, tuple[int, str, str]] | None = None,
+        endpoint: str = LOCAL_DOCKER,
+        contexts: str = CONTEXTS,
+    ) -> None:
+        self.answers = {
+            "nvidia-smi": smi,
+            "docker": docker,
+            "docker-context": endpoint + "\n",
+            "contexts": contexts,
+            "nodes": nodes,
+            "quota": quota,
+        }
+        self.fail = fail or {}
+        self.calls: list[tuple[list[str], float]] = []
+
+    def __call__(self, argv: list[str], timeout: float) -> tuple[int, str, str]:
+        self.calls.append((argv, timeout))
+        tool = Path(argv[0]).name
+        key = tool
+        if tool == "kubectl":
+            key = "contexts" if argv[1:2] == ["config"] else "nodes" if "nodes" in argv else "quota"
+        if tool == "docker" and argv[1:2] == ["context"]:
+            key = "docker-context"
+        if key in self.fail:
+            return self.fail[key]
+        return 0, self.answers[key], ""
+
+
+def host(
+    smi_file: str,
+    *,
+    meminfo: str = "meminfo-h100nvl.txt",
+    tools: dict[str, str | None] = NO_DOCKER,
+    gpus: str = "all",
+    docker: str = "",
+    environ: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    runner = FakeRunner(smi=text(smi_file), docker=docker)
+    return ei.inspect_host(
+        gpus,
+        None,
+        runner,
+        tools=tools,
+        meminfo=fixture("env", meminfo),
+        environ=environ or {},
+    )
+
+
+def codes(env: dict[str, Any]) -> set[str]:
+    return {item["code"] for item in env["conditions"]}
+
+
+# --- gpu_pci.json ------------------------------------------------------------------------------
+
+
+def test_pci_table_is_sorted_lowercase_and_has_known_ids() -> None:
+    raw = (SCRIPTS / "gpu_pci.json").read_text(encoding="utf-8")
+    table = json.loads(raw)
+    assert list(table) == sorted(table)
+    for key, ids in table.items():
+        assert key == ei.normalise_product(key)
+        assert ids == sorted(ids)
+        assert all(len(i) == 9 and i.endswith(":10de") and i == i.lower() for i in ids)
+    assert ei.pci_ids_for_product("NVIDIA-H100-NVL") == ["2321:10de"]
+    assert "2330:10de" in ei.pci_ids_for_product("NVIDIA-H100-80GB-HBM3")
+    assert ei.pci_ids_for_product("NVIDIA-L40S") == ["26b9:10de"]
+    assert ei.pci_ids_for_product("NVIDIA-NOT-A-GPU") == []
+
+
+@pytest.mark.parametrize(
+    ("product", "ids"),
+    [
+        # pci.ids (2026.11.09): 2bb3 "RTX PRO 5000 Blackwell / RTX PRO 5000 72GB Blackwell";
+        # 2bb4 is the RTX PRO 6000 Blackwell Max-Q Workstation Edition
+        ("NVIDIA-RTX-PRO-5000", ["2bb3:10de"]),
+        ("NVIDIA-RTX-PRO-6000-Blackwell-Max-Q-Workstation-Edition", ["2bb4:10de"]),
+        # 1ff2 "T400 4GB / T400E" (TU117GL); 1fb2 is the Quadro T400 Mobile
+        ("NVIDIA-T400", ["1ff2:10de"]),
+        ("NVIDIA-T400-4GB", ["1ff2:10de"]),
+    ],
+)
+def test_pci_table_names_the_device_of_each_product(product: str, ids: list[str]) -> None:
+    assert ei.pci_ids_for_product(product) == ids
+
+
+def test_normalise_product() -> None:
+    assert ei.normalise_product("NVIDIA-H100-NVL") == "h100nvl"
+    assert ei.normalise_product("H100 NVL") == "h100nvl"
+    assert ei.normalise_product("NVIDIA A100-SXM4-80GB") == "a100sxm480gb"
+
+
+# --- host --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["nvidia-smi-h100nvl-8.csv", "nvidia-smi-h100nvl-8-units.csv"])
+def test_real_h100_nvl_host(name: str) -> None:
+    env = host(name, tools=WITH_DOCKER, docker=text("docker-info-h100nvl.json"))
+    assert env["schema"] == "nim-select/environment/v1"
+    assert env["target"] == "host" and env["gpus_known"] is True
+    [group] = env["groups"]
+    assert group["pci_device_id"] == "2321:10de"
+    assert group["pci_device_ids"] == ["2321:10de"]
+    assert group["pci_source"] == "nvidia-smi"
+    assert group["name"] == "NVIDIA H100 NVL"
+    assert group["memory_mib"] == 95830 and group["memory_gb"] == 100.48
+    assert group["compute_capability"] == "9.0"
+    assert (group["count"], group["idle"], group["indices"]) == (8, 8, list(range(8)))
+    assert group["idle_indices"] == list(range(8))
+    assert group["unified_memory"] is False
+    assert env["driver_version"] == "580.126.09"
+    assert env["memory_gb"] == 2434.69
+    assert env["docker"] == {"present": True, "nvidia_runtime": True, "cdi": False}
+    assert env["conditions"] == []
+    json.dumps(env)
+
+
+def test_smi_command_and_timeouts() -> None:
+    runner = FakeRunner(smi=text("nvidia-smi-h100nvl-8.csv"), docker="{}")
+    ei.inspect_host("all", None, runner, tools=WITH_DOCKER, meminfo=Path("/nonexistent"))
+    (smi_argv, smi_timeout), (context_argv, context_timeout), (docker_argv, docker_timeout) = (
+        runner.calls
+    )
+    assert smi_argv == [
+        "nvidia-smi",
+        "--query-gpu=index,pci.device_id,name,memory.total,memory.used,compute_cap,"
+        "driver_version,mig.mode.current",
+        "--format=csv,noheader,nounits",
+    ]
+    assert context_argv == [
+        "docker",
+        "context",
+        "inspect",
+        "--format",
+        "{{.Endpoints.docker.Host}}",
+    ]
+    assert docker_argv == ["docker", "info", "--format", "{{json .}}"]
+    assert smi_timeout == 10 and context_timeout == 10 and docker_timeout == 10
+
+
+def test_pci_device_id_parsing() -> None:
+    assert ei.parse_pci_device_id("0x232110DE") == "2321:10de"
+    assert ei.parse_pci_device_id(" 0x2E1210DE ") == "2e12:10de"
+    assert ei.parse_pci_device_id("[N/A]") is None
+    assert ei.parse_pci_device_id("garbage") is None
+
+
+def test_mig_enabled_hides_capacity() -> None:
+    env = host("nvidia-smi-mig.csv")
+    assert env["gpus_known"] is False
+    assert "mig_enabled" in codes(env)
+    only_whole = host("nvidia-smi-mig.csv", gpus="1")
+    assert only_whole["gpus_known"] is True
+    assert only_whole["groups"][0]["indices"] == [1]
+
+
+def test_mixed_gpus_make_two_groups() -> None:
+    env = host("nvidia-smi-mixed.csv")
+    names = [(g["name"], g["pci_device_id"], g["count"]) for g in env["groups"]]
+    assert names == [("NVIDIA H100 NVL", "2321:10de", 2), ("NVIDIA L40S", "26b9:10de", 1)]
+    assert [g["idle_indices"] for g in env["groups"]] == [[0, 1], [2]]
+    assert env["groups"][1]["memory_gb"] == 48.3
+    assert "mixed_gpus" in codes(env)
+    assert env["gpus_known"] is True  # [N/A] MIG mode is "not MIG capable", not enabled
+
+
+def test_gb10_unified_memory_uses_meminfo() -> None:
+    env = host("nvidia-smi-gb10.csv", meminfo="meminfo-gb10.txt")
+    [group] = env["groups"]
+    assert group["unified_memory"] is True
+    assert group["memory_mib"] == 127817572 // 1024
+    assert group["memory_gb"] == 130.88
+    assert group["compute_capability"] == "12.1"
+    assert group["pci_device_id"] == "2e12:10de"
+    assert group["idle"] == 1
+    assert "unified_memory" in codes(env)
+
+
+def test_busy_gpu_is_not_idle() -> None:
+    env = host("nvidia-smi-busy.csv")
+    [group] = env["groups"]
+    assert (group["count"], group["idle"]) == (8, 7)
+    assert group["indices"] == list(range(8))
+    assert group["idle_indices"] == [0, 1, 2, 4, 5, 6, 7]  # GPU 3 has 47 GB in use
+    assert "gpus_busy" in codes(env)
+
+
+def test_gpu_selection() -> None:
+    env = host("nvidia-smi-mixed.csv", gpus="2")
+    assert [g["name"] for g in env["groups"]] == ["NVIDIA L40S"]
+    with pytest.raises(ns.ScriptError) as bad:
+        host("nvidia-smi-mixed.csv", gpus="0,9")
+    assert bad.value.code == "gpus_invalid" and bad.value.exit_code == ns.EXIT_INPUT
+    with pytest.raises(ns.ScriptError):
+        ei.parse_gpu_selection("first")
+
+
+def test_nvidia_smi_missing_failing_and_empty() -> None:
+    with pytest.raises(ns.ScriptError) as missing:
+        ei.inspect_host("all", None, FakeRunner(), tools={"nvidia-smi": None})
+    assert (missing.value.code, missing.value.exit_code) == ("nvidia_smi_missing", 3)
+    broken = FakeRunner(fail={"nvidia-smi": (9, "NVIDIA-SMI has failed because it couldn't", "")})
+    with pytest.raises(ns.ScriptError) as failed:
+        ei.inspect_host("all", None, broken, tools=NO_DOCKER)
+    assert (failed.value.code, failed.value.exit_code) == ("nvidia_smi_failed", 4)
+    assert "NVIDIA-SMI has failed" in failed.value.message
+    timeout = FakeRunner(fail={"nvidia-smi": (124, "", "nvidia-smi timed out after 10 s")})
+    with pytest.raises(ns.ScriptError) as slow:
+        ei.inspect_host("all", None, timeout, tools=NO_DOCKER)
+    assert slow.value.code == "nvidia_smi_failed"
+    none = FakeRunner(fail={"nvidia-smi": (6, "No devices were found\n", "")})
+    with pytest.raises(ns.ScriptError) as empty:
+        ei.inspect_host("all", None, none, tools=NO_DOCKER)
+    assert (empty.value.code, empty.value.exit_code) == ("no_gpus", 3)
+
+
+def test_docker_missing_remote_and_unreachable() -> None:
+    assert "docker_missing" in codes(host("nvidia-smi-h100nvl-8.csv"))
+    remote = host(
+        "nvidia-smi-h100nvl-8.csv",
+        tools=WITH_DOCKER,
+        environ={"DOCKER_HOST": "ssh://user@elsewhere"},
+    )
+    assert remote["docker"] is None and "docker_remote" in codes(remote)
+    runner = FakeRunner(
+        smi=text("nvidia-smi-h100nvl-8.csv"),
+        fail={"docker": (1, "", "Cannot connect to the Docker daemon\n")},
+    )
+    env = ei.inspect_host("all", None, runner, tools=WITH_DOCKER, environ={})
+    assert env["docker"] == {"present": True, "nvidia_runtime": False, "cdi": False}
+    assert "docker_unreachable" in codes(env)
+
+
+@pytest.mark.parametrize("endpoint", ["tcp://10.0.0.5:2376", "ssh://user@elsewhere"])
+def test_a_remote_docker_context_is_not_inspected(endpoint: str) -> None:
+    """DOCKER_CONTEXT, or the currentContext of the Docker config, names a remote daemon: its GPUs
+    are not this host's, so `docker info` is not run and no Docker fact is reported."""
+    runner = FakeRunner(smi=text("nvidia-smi-h100nvl-8.csv"), docker="{}", endpoint=endpoint)
+    env = ei.inspect_host("all", None, runner, tools=WITH_DOCKER, environ={})
+    assert env["docker"] is None and "docker_remote" in codes(env)
+    assert [argv[1] for argv, _ in runner.calls if argv[0] == "docker"] == ["context"]
+
+
+def test_a_docker_without_contexts_is_read_as_before() -> None:
+    """`docker context inspect` fails (a docker older than contexts, or another CLI named docker):
+    DOCKER_HOST alone picks the daemon, so a local one is read."""
+    runner = FakeRunner(
+        smi=text("nvidia-smi-h100nvl-8.csv"),
+        docker=text("docker-info-h100nvl.json"),
+        fail={"docker-context": (1, "", "docker: 'context' is not a docker command.\n")},
+    )
+    env = ei.inspect_host("all", None, runner, tools=WITH_DOCKER, environ={})
+    assert env["docker"] == {"present": True, "nvidia_runtime": True, "cdi": False}
+    assert "docker_remote" not in codes(env)
+
+
+@pytest.mark.skipif(ei.resolve_tool("docker") is None, reason="needs the docker CLI on PATH")
+def test_the_real_docker_cli_names_the_context_endpoint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real docker CLI answers docker_endpoint's command for DOCKER_HOST, for DOCKER_CONTEXT
+    and for the default context. It reads only the Docker config of tmp_path; no daemon is
+    contacted."""
+    docker = ei.resolve_tool("docker")
+    assert docker is not None
+    for name in ("DOCKER_HOST", "DOCKER_CONTEXT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path))
+    created = subprocess.run(
+        [docker, "context", "create", "remote", "--docker", "host=tcp://127.0.0.1:9"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+    if created.returncode != 0:  # another CLI named docker (podman's), or one without contexts
+        pytest.skip(f"this docker has no contexts: {created.stderr.strip()[:200]}")
+    local = ei.docker_endpoint(docker, ei.default_runner)
+    assert local is not None and local.startswith(("unix://", "npipe://")), local
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote")
+    assert ei.docker_endpoint(docker, ei.default_runner) == "tcp://127.0.0.1:9"
+    monkeypatch.setenv("DOCKER_HOST", "ssh://user@elsewhere")  # DOCKER_HOST wins over a context
+    assert ei.docker_endpoint(docker, ei.default_runner) == "ssh://user@elsewhere"
+
+
+def test_docker_cdi_device() -> None:
+    info = {
+        "Runtimes": {"runc": {}},
+        "DiscoveredDevices": [{"Source": "cdi", "ID": "nvidia.com/gpu=0"}],
+    }
+    env = host("nvidia-smi-h100nvl-8.csv", tools=WITH_DOCKER, docker=json.dumps(info))
+    assert env["docker"] == {"present": True, "nvidia_runtime": False, "cdi": True}
+    no_gpu = host("nvidia-smi-h100nvl-8.csv", tools=WITH_DOCKER, docker='{"Runtimes": {}}')
+    assert "docker_no_gpu_access" in codes(no_gpu)
+
+
+def test_disk_free_uses_nearest_existing_parent(tmp_path: Path) -> None:
+    runner = FakeRunner(smi=text("nvidia-smi-h100nvl-8.csv"))
+    env = ei.inspect_host("all", str(tmp_path / "not" / "yet"), runner, tools=NO_DOCKER, environ={})
+    assert isinstance(env["disk_free_gb"], float) and env["disk_free_gb"] >= 0
+
+
+def test_arch_normalisation() -> None:
+    assert ei.normalise_arch("x86_64") == "amd64"
+    assert ei.normalise_arch("aarch64") == "arm64"
+    assert ei.normalise_arch("ppc64le") == "ppc64le"
+    assert ei.normalise_arch(None) is None
+
+
+# --- Kubernetes --------------------------------------------------------------------------------
+
+
+def k8s(nodes_file: str, quota: str = EMPTY_QUOTA) -> dict[str, Any]:
+    runner = FakeRunner(nodes=text(nodes_file), quota=quota)
+    return ei.inspect_k8s("ctx", "ns1", runner, tools=K8S)
+
+
+def test_real_k3s_node_with_single_strategy_is_whole() -> None:
+    runner = FakeRunner(nodes=text("kubectl-nodes-h100nvl.json"))
+    env = ei.inspect_k8s("default", "default", runner, tools=K8S)
+    assert [call[0] for call in runner.calls] == [
+        ["kubectl", "config", "get-contexts", "-o", "name"],
+        ["kubectl", "--context", "default", "get", "nodes", "-o", "json"],
+        ["kubectl", "--context", "default", "-n", "default", "get", "resourcequota", "-o", "json"],
+    ]
+    assert all(call[1] == 20 for call in runner.calls)
+    assert env["target"] == "k8s" and env["gpus_known"] is True
+    [group] = env["groups"]
+    assert group["name"] == "NVIDIA-H100-NVL"
+    assert group["pci_device_id"] == "2321:10de" and group["pci_device_ids"] == ["2321:10de"]
+    assert group["pci_source"] == "product-table"
+    assert (group["count"], group["node_count"], group["indices"]) == (8, 1, [])
+    assert group["idle_indices"] == []  # the scheduler picks a pod's GPUs
+    assert group["memory_gb"] == 100.48 and group["compute_capability"] == "9.0"
+    assert group["driver_version"] == "580.126.09" == env["driver_version"]
+    assert env["cpu_count"] == 256 and env["arch"] == "amd64"
+    assert env["memory_gb"] == 2434.69
+    assert env["gpu_quota"] is None and env["docker"] is None
+    assert codes(env) == {"pci_inferred"}
+
+
+def node_like(
+    base: dict[str, Any],
+    name: str,
+    product: str,
+    arch: str,
+    cpus: str,
+    compute: tuple[str, str] = ("9", "0"),
+    memory_mib: str = "95830",
+    ram: str = "2377633344Ki",
+) -> dict[str, Any]:
+    """A copy of the k3s fixture node as another GPU node."""
+    node: dict[str, Any] = json.loads(json.dumps(base))
+    node["metadata"]["name"] = name
+    node["metadata"]["labels"].update(
+        {
+            "kubernetes.io/hostname": name,
+            "kubernetes.io/arch": arch,
+            "beta.kubernetes.io/arch": arch,
+            "nvidia.com/gpu.product": product,
+            "nvidia.com/gpu.memory": memory_mib,
+            "nvidia.com/gpu.compute.major": compute[0],
+            "nvidia.com/gpu.compute.minor": compute[1],
+        }
+    )
+    node["status"]["allocatable"].update({"cpu": cpus, "memory": ram, "nvidia.com/gpu": "4"})
+    return node
+
+
+def mixed_cluster() -> str:
+    """x86 H100 NVL nodes next to Grace (arm64) GB300 nodes, and an L40S type whose own nodes mix
+    both architectures."""
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    gb300 = {"compute": ("10", "3"), "memory_mib": "284208", "ram": "943718400Ki"}
+    l40s = {"compute": ("8", "9"), "memory_mib": "46068"}
+    items = [
+        node_like(base, "x86-1", "NVIDIA-H100-NVL", "amd64", "256"),
+        node_like(base, "x86-2", "NVIDIA-H100-NVL", "amd64", "128"),
+        node_like(base, "grace-1", "NVIDIA-GB300", "arm64", "144", **gb300),
+        node_like(base, "grace-2", "NVIDIA-GB300", "arm64", "144", **gb300),
+        node_like(base, "odd-1", "NVIDIA-L40S", "amd64", "64", **l40s),
+        node_like(base, "odd-2", "NVIDIA-L40S", "arm64", "64", **l40s),
+    ]
+    return json.dumps({"apiVersion": "v1", "kind": "List", "items": items})
+
+
+def test_each_gpu_group_records_its_own_nodes_architecture_cpus_and_memory() -> None:
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=mixed_cluster()), tools=K8S)
+    # cluster-wide: more than one architecture, and the smallest CPU count and memory
+    assert (env["arch"], env["cpu_count"], env["memory_gb"]) == (None, 64, 966.36)
+    groups = {g["name"]: g for g in env["groups"]}
+    h100, gb300, l40s = groups["NVIDIA-H100-NVL"], groups["NVIDIA-GB300"], groups["NVIDIA-L40S"]
+    assert (h100["arch"], h100["cpu_count"], h100["host_memory_gb"]) == ("amd64", 128, 2434.69)
+    assert (gb300["arch"], gb300["cpu_count"], gb300["host_memory_gb"]) == ("arm64", 144, 966.36)
+    assert l40s["arch"] is None  # its own nodes mix amd64 and arm64
+
+
+def test_a_gb300_profile_fits_on_a_cluster_that_also_has_x86_nodes() -> None:
+    """The reported case: a GB300 profile on a cluster with x86 and Grace GPU nodes was always
+    unknown (arch_unknown), as the cluster had no single CPU architecture."""
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=mixed_cluster()), tools=K8S)
+    gb300 = {
+        "profile_id": "gb300-nvfp4",
+        "precision": "nvfp4",
+        "inference_backend": "vllm",
+        "tensor_parallel_size": 1,
+        "pipeline_parallel_size": 1,
+        "min_vram_per_device_gb": 85.0,
+        "gpu_device": "31c2:10de",
+        "tested_gpu_devices": ["31c2:10de"],
+    }
+    meta = {"release_details": {"architecture": ["AMD 64", "ARM 64"]}, "profiles": [gb300]}
+    options = fit.FitOptions(image_architectures=["amd64", "arm64"], arch_required=True)
+    result = fit.evaluate(meta, env, options)
+    assert result["verdict"] == "fits", result
+    [record] = result["shortlist"]
+    assert record["profile_id"] == "gb300-nvfp4" and "arch_unknown" not in record["reasons"]
+
+
+def test_partitioned_node_is_unknown() -> None:
+    env = k8s("kubectl-nodes-mig.json")
+    assert env["groups"] == [] and env["gpus_known"] is False
+    assert "gpus_partitioned" in codes(env)
+
+
+def test_partition_rules() -> None:
+    whole = {"nvidia.com/gpu.product": "NVIDIA-H100-NVL", "nvidia.com/mig.strategy": "single"}
+    assert ei.is_partitioned(whole, {"nvidia.com/gpu": "8"}) is False
+    assert ei.is_partitioned(whole, {"nvidia.com/mig-1g.10gb": "7"}) is True
+    assert ei.is_partitioned({"nvidia.com/gpu.product": "NVIDIA-A100-SXM4-40GB-MIG-1g.5gb"}, {})
+    assert ei.is_partitioned({"nvidia.com/gpu.product": "NVIDIA-L4-SHARED"}, {})
+    assert ei.is_partitioned({"nvidia.com/gpu.replicas": "4"}, {})
+    assert ei.is_partitioned({"nvidia.com/gpu.sharing-strategy": "time-slicing"}, {})
+    assert ei.is_partitioned({}, {"nvidia.com/gpu.shared": "16"})
+    assert not ei.is_partitioned({"nvidia.com/gpu.replicas": "1"}, {})
+
+
+def test_not_ready_nodes() -> None:
+    env = k8s("kubectl-nodes-notready.json")
+    assert env["groups"] == [] and env["gpus_known"] is False
+    assert {"nodes_unschedulable", "nodes_not_ready"} <= codes(env)
+
+
+def test_a_cluster_without_a_schedulable_gpu_node_is_no_gpus() -> None:
+    """As on a host without GPUs, inspect stops: there is nothing to fit."""
+    doc = json.loads(text("kubectl-nodes-cordoned.json"))
+    cordoned = [item for item in doc["items"] if (item.get("spec") or {}).get("unschedulable")]
+    assert cordoned, "the fixture has a cordoned GPU node"
+    cpu_node = {
+        "metadata": {"labels": {"kubernetes.io/arch": "amd64"}},
+        "status": {
+            "allocatable": {"cpu": "8"},
+            "conditions": [{"type": "Ready", "status": "True"}],
+        },
+    }
+    for items, extra in (([cpu_node], ""), ([cpu_node, *cordoned], "cordoned or not Ready")):
+        runner = FakeRunner(nodes=json.dumps({"items": items}))
+        with pytest.raises(ns.ScriptError) as info:
+            ei.inspect_k8s("ctx", "ns1", runner, tools=K8S)
+        assert (info.value.code, info.value.exit_code) == ("no_gpus", ns.EXIT_PRECONDITION)
+        assert "ctx" in info.value.message and extra in info.value.message
+
+
+def test_cordoned_node_is_left_out() -> None:
+    env = k8s("kubectl-nodes-cordoned.json")
+    [group] = env["groups"]
+    assert (group["name"], group["count"], group["node_count"]) == ("NVIDIA-L40S", 4, 2)
+    assert group["pci_device_id"] == "26b9:10de"
+    assert group["driver_version"] == "570.124.06"
+    assert env["cpu_count"] == 63 and env["gpus_known"] is True
+    assert "nodes_unschedulable" in codes(env)
+
+
+def test_node_without_gfd_labels() -> None:
+    env = k8s("kubectl-nodes-no-gfd.json")
+    [group] = env["groups"]
+    assert group["name"] is None and group["count"] == 2
+    assert group["pci_device_ids"] == [] and group["memory_gb"] is None
+    assert "gpu_labels_missing" in codes(env)
+
+
+def test_unknown_product_has_no_pci_ids() -> None:
+    doc = json.loads(text("kubectl-nodes-cordoned.json"))
+    for item in doc["items"]:
+        labels = item["metadata"]["labels"]
+        if "nvidia.com/gpu.product" in labels:
+            labels["nvidia.com/gpu.product"] = "NVIDIA-FUTURE-GPU"
+    env = ei.inspect_k8s("c", "n", FakeRunner(nodes=json.dumps(doc)), tools=K8S)
+    [group] = env["groups"]
+    assert group["pci_device_ids"] == [] and group["pci_device_id"] is None
+    assert group["pci_source"] is None and "pci_unknown" in codes(env)
+
+
+def test_ambiguous_product_keeps_all_ids() -> None:
+    env = ei.inspect_k8s(
+        "c",
+        "n",
+        FakeRunner(nodes=text("kubectl-nodes-cordoned.json")),
+        tools=K8S,
+        pci_table={"l40s": ["26b9:10de", "26ff:10de"]},
+    )
+    [group] = env["groups"]
+    assert group["pci_device_ids"] == ["26b9:10de", "26ff:10de"]
+    assert group["pci_device_id"] is None and group["pci_source"] == "product-table"
+
+
+def test_quota_most_constraining_unscoped() -> None:
+    env = k8s("kubectl-nodes-h100nvl.json", quota=text("kubectl-resourcequota.json"))
+    assert env["gpu_quota"] == {"hard": 4, "used": 1}
+    assert "gpu_quota_scoped" in codes(env)
+    assert ei.parse_quota({"items": []}) == (None, False)
+
+
+def test_quantities() -> None:
+    assert ei.parse_quantity("7900m") == Decimal("7.9")
+    assert ei.parse_quantity("2Ki") == 2048
+    assert ei.parse_quantity("1G") == 10**9
+    assert ei.parse_quantity("bad") is None
+
+
+def test_k8s_requires_context_and_namespace() -> None:
+    for context, namespace in ((None, "ns"), ("ctx", None)):
+        with pytest.raises(ns.ScriptError) as err:
+            ei.inspect_k8s(context, namespace, FakeRunner(), tools=K8S)
+        assert err.value.exit_code == ns.EXIT_INPUT
+
+
+def test_a_named_context_is_checked_before_the_namespace() -> None:
+    """A context named with no namespace is checked against the kubeconfig first: one it lacks
+    stops with context_not_found and the contexts it has, so the user is asked for the context and
+    the namespace at once; one it has asks for the namespace, after only the kubeconfig was read."""
+    lacking = FakeRunner()
+    with pytest.raises(ns.ScriptError) as not_found:
+        ei.inspect_k8s("prod-gpu", None, lacking, tools=K8S)
+    assert (not_found.value.code, not_found.value.exit_code, not_found.value.facts) == (
+        "context_not_found",
+        ns.EXIT_PRECONDITION,
+        {"contexts": ["c", "ctx", "default"]},
+    )
+    found = FakeRunner()
+    with pytest.raises(ns.ScriptError) as no_namespace:
+        ei.inspect_k8s("ctx", None, found, tools=K8S)
+    assert (no_namespace.value.code, no_namespace.value.exit_code) == (
+        "context_required",
+        ns.EXIT_INPUT,
+    )
+    for runner in (lacking, found):
+        assert [call[0] for call in runner.calls] == [
+            ["kubectl", "config", "get-contexts", "-o", "name"]
+        ]
+
+
+def test_kubectl_missing_and_failing() -> None:
+    with pytest.raises(ns.ScriptError) as missing:
+        ei.inspect_k8s("c", "n", FakeRunner(), tools={"kubectl": None})
+    assert (missing.value.code, missing.value.exit_code) == ("kubectl_missing", 3)
+    runner = FakeRunner(fail={"nodes": (1, "", 'error: context "c" does not exist\nmore\n')})
+    with pytest.raises(ns.ScriptError) as failed:
+        ei.inspect_k8s("c", "n", runner, tools=K8S)
+    assert (failed.value.code, failed.value.exit_code) == ("kubectl_failed", 4)
+    assert 'context "c" does not exist' in failed.value.message
+    assert "more" not in failed.value.message
+    unreadable = FakeRunner(fail={"contexts": (1, "", "error: error loading config file\n")})
+    with pytest.raises(ns.ScriptError) as config:
+        ei.inspect_k8s("c", "n", unreadable, tools=K8S)
+    assert (config.value.code, config.value.exit_code) == ("kubectl_failed", 4)
+    assert "config get-contexts" in config.value.message and len(unreadable.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("contexts", "named"),
+    [
+        ("default\n", "; it has default (facts.contexts)"),
+        ("".join(f"ctx-{n:02d}\n" for n in range(12)), "ctx-09 and 2 more (facts.contexts)"),
+    ],
+    ids=["one", "many"],
+)
+def test_a_context_the_kubeconfig_lacks_asks_the_user(contexts: str, named: str) -> None:
+    """A context the user names that the kubeconfig does not have stops inspect before any
+    cluster call, with the contexts it has: the user picks one, never the agent, and never the
+    current context (k3s has only `default`)."""
+    runner = FakeRunner(nodes=text("kubectl-nodes-h100nvl.json"), contexts=contexts)
+    with pytest.raises(ns.ScriptError) as info:
+        ei.inspect_k8s("prod-gpu", "nim", runner, tools=K8S)
+    error = info.value
+    assert (error.code, error.exit_code) == ("context_not_found", ns.EXIT_PRECONDITION)
+    assert error.message.startswith("the kubeconfig has no context 'prod-gpu'")
+    assert error.message.endswith(named)
+    assert error.facts == {"contexts": contexts.split()}
+    assert error.fix == (
+        "Ask the user which context to inspect; never pick one, not even the current context"
+    )
+    assert [call[0] for call in runner.calls] == [
+        ["kubectl", "config", "get-contexts", "-o", "name"]
+    ]
+
+
+def test_no_context_at_all_asks_for_the_kubeconfig() -> None:
+    """kubectl exits 0 and prints no context when it reads no kubeconfig (KUBECONFIG unset or
+    naming a missing file, or k3s's root-only file): naming a context cannot fix that, so the user
+    is asked which kubeconfig to use."""
+    runner = FakeRunner(nodes=text("kubectl-nodes-h100nvl.json"), contexts="")
+    with pytest.raises(ns.ScriptError) as info:
+        ei.inspect_k8s("default", "nim", runner, tools=K8S)
+    error = info.value
+    assert (error.code, error.exit_code, error.facts) == (
+        "context_not_found",
+        ns.EXIT_PRECONDITION,
+        {"contexts": []},
+    )
+    assert "it read no kubeconfig" in error.message and "'default'" in error.message
+    assert error.fix.startswith("Ask the user which kubeconfig to use (the KUBECONFIG variable")
+    assert len(runner.calls) == 1
+
+
+def test_a_context_name_is_kept_as_kubectl_prints_it() -> None:
+    """A context named with spaces around it (` spaced `) matches the name the user gives, spaces
+    included; only line ends and empty lines are dropped."""
+    contexts = " spaced \r\nprod-gpu\n\n"
+    runner = FakeRunner(nodes=text("kubectl-nodes-h100nvl.json"), contexts=contexts)
+    env = ei.inspect_k8s(" spaced ", "nim", runner, tools=K8S)
+    assert env["context"] == " spaced "
+    assert runner.calls[1][0][:3] == ["kubectl", "--context", " spaced "]
+    with pytest.raises(ns.ScriptError) as info:
+        ei.inspect_k8s("spaced", "nim", FakeRunner(contexts=contexts), tools=K8S)
+    assert info.value.facts == {"contexts": [" spaced ", "prod-gpu"]}
+
+
+# --- CLI ---------------------------------------------------------------------------------------
+
+
+def fake_tool(folder: Path, name: str, body: str) -> str:
+    path = folder / name
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
+def on_path(folder: Path) -> str:
+    """A PATH that finds the fake tools in `folder` first (they need /bin for `cat`)."""
+    return str(folder) + os.pathsep + os.defpath
+
+
+@pytest.mark.parametrize("direct", [True, False], ids=["direct", "runner"])
+def test_cli_host(tmp_path: Path, direct: bool) -> None:
+    """Started as SKILL.md starts it (direct) and through the test runner, which also applies the
+    TEST_MEMINFO hook."""
+    fake_tool(tmp_path, "nvidia-smi", f"cat '{fixture('env', 'nvidia-smi-h100nvl-8.csv')}'")
+    fake_tool(tmp_path, "docker", fake_docker(fixture("env", "docker-info-h100nvl.json")))
+    env = {"PATH": on_path(tmp_path), "DOCKER_HOST": ""}
+    if not direct:
+        env["TEST_MEMINFO"] = str(fixture("env", "meminfo-h100nvl.txt"))
+    out = tmp_path / "env.json"
+    code, payload = run_cli("env_inspect.py", "--out", str(out), env=env, direct=direct)
+    assert code == 0 and payload["ok"] and payload["next"] == "run_fit"
+    assert payload["facts"]["groups"][0]["pci_device_id"] == "2321:10de"
+    assert payload["facts"]["docker"] == {"present": True, "nvidia_runtime": True, "cdi": False}
+    if not direct:
+        assert payload["facts"]["memory_gb"] == 2434.69  # the hook's file, not /proc/meminfo
+    assert json.loads(out.read_text(encoding="utf-8")) == payload["facts"]
+
+
+def test_cli_k8s(tmp_path: Path) -> None:
+    nodes = fixture("env", "kubectl-nodes-mig.json")
+    quota = fixture("env", "kubectl-resourcequota.json")
+    body = (
+        f"case \"$*\" in *get-contexts*) printf 'default\\nc\\n';; *nodes*) cat '{nodes}';; "
+        f"*) cat '{quota}';; esac"
+    )
+    fake_tool(tmp_path, "kubectl", body)
+    args = ("--target", "k8s", "--context", "c", "--namespace", "n")
+    code, payload = run_cli("env_inspect.py", *args, env={"PATH": on_path(tmp_path)}, direct=True)
+    assert code == 0 and payload["next"] == "ask_user"
+    assert payload["facts"]["gpus_known"] is False
+    assert payload["facts"]["gpu_quota"] == {"hard": 4, "used": 1}
+    # a context the kubeconfig does not have: exit 3, ask the user, with the contexts it has
+    args = ("--target", "k8s", "--context", "prod-gpu", "--namespace", "nim")
+    code, payload = run_cli("env_inspect.py", *args, env={"PATH": on_path(tmp_path)}, direct=True)
+    assert (code, payload["ok"], payload["next"]) == (3, False, "ask_user")
+    assert payload["errors"][0]["code"] == "context_not_found"
+    assert payload["facts"] == {"contexts": ["default", "c"]}
+
+
+def test_cli_k8s_rejects_gpus(tmp_path: Path) -> None:
+    args = ("--target", "k8s", "--context", "c", "--namespace", "n", "--gpus", "0,1")
+    code, payload = run_cli("env_inspect.py", *args)
+    assert code == 2 and payload["errors"][0]["code"] == "bad_input"
+
+
+def test_cli_missing_context_exits_2(tmp_path: Path) -> None:
+    code, payload = run_cli("env_inspect.py", "--target", "k8s", "--namespace", "n")
+    assert code == 2 and payload["ok"] is False
+    assert payload["errors"][0]["code"] == "context_required"
+
+
+def test_cli_missing_nvidia_smi_exits_3(tmp_path: Path) -> None:
+    code, payload = run_cli("env_inspect.py", env={"PATH": str(tmp_path)})
+    assert code == 3 and payload["errors"][0]["code"] == "nvidia_smi_missing"
+
+
+def test_cli_help_runs_on_any_python() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "env_inspect.py"), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and "Example:" in proc.stdout
