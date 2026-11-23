@@ -760,6 +760,31 @@ def test_a_tag_the_found_tgc_item_lacks_is_not_listed_when_another_detail_fails(
     )
 
 
+def test_a_tag_the_tgc_items_read_lack_is_not_listed_when_the_catalog_has_more_pages(
+    catalogs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the catalog counts more items than its pages read: an unread one may list the tag, so it
+    # is not listed, with a note, never a plain "lists no tag"
+    monkeypatch.setattr(cnd, "TGC_PAGES", 1)
+    catalogs.update(tgc_routes())
+    catalogs[f"{TGCR_HARBOR}/9.9.9"] = LOGIN
+    every = fx("tgc-search-qwen3.6-27b.json")
+    item = {"id": 100350, "name": "Other 100350"}
+    every["data"]["items"].append(item)
+    body = {"code": 200, "data": {**item, "image_tags": [OTHER_REPOSITORY_TAG]}}
+    catalogs[f"{TGC_SEARCH}/100350"] = (200, body)
+    every["data"]["total"] = len(every["data"]["items"]) + 1  # one item past the page read
+    catalogs[f"{TGC_SEARCH}?page=1&size=100"] = (200, every)
+    found = cnd.pick("tgcr", "qwen3.6-27b", cnd.search("tgcr", "qwen3.6-27b"))
+    ref = rl.parse_image(found.image or "")
+    assert ref is not None
+    image = cnd.reader("tgcr").image(ref.with_tag("9.9.9"), found, "amd64")
+    assert image.problems[-1] == (
+        "the TGC catalog (the other catalog items could not all be read) lists no tag 9.9.9 of "
+        f"{ref.repository_ref}"
+    )
+
+
 def test_tgc_tags_of_the_items_read_are_newest_first_whichever_item_lists_them() -> None:
     # the match lists 1.0, and another match of its search the newer 2.0 of the same repository
     repository = "tgcr-gz.turing-agi.com/public/qwen/qwen3.6-27b"

@@ -119,6 +119,30 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
         ) from exc
 
 
+NSSWITCH = Path("/etc/nsswitch.conf")
+LISTED_SOURCES = {"files", "compat", "systemd"}  # account sources that list all their accounts
+
+
+def accounts_all_listed() -> bool:
+    """True when /etc/nsswitch.conf takes the accounts and the groups only from sources that list
+    all of theirs: the local files (also as `compat`) and systemd. A directory service (sss, ldap,
+    winbind) need not list its accounts, so the account list can hold the user yet leave out
+    another account of the same primary group. No file, or no line for them, is not known."""
+    try:
+        text = NSSWITCH.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    sources: dict[str, set[str]] = {}
+    for line in text.splitlines():
+        database, colon, rest = line.split("#", 1)[0].partition(":")
+        if colon:  # the [STATUS=action] items are not sources
+            sources[database.strip()] = set(re.sub(r"\[[^]]*\]", " ", rest).split())
+    return all(
+        bool(sources.get(database)) and sources[database] <= LISTED_SOURCES
+        for database in ("passwd", "group")
+    )
+
+
 def private_group(uid: int, gid: int) -> bool:
     """True when the group `gid` is the private group of the user `uid`, as useradd makes one for
     each user: it has the user's name, lists no other member, and is the primary group of the
@@ -126,8 +150,11 @@ def private_group(uid: int, gid: int) -> bool:
     group it is, so the account list is read). There a umask of 002 makes the user's folders
     group-writable, yet no other user can write in them. A group that other users share (`staff`
     on macOS, `users`), or one that cannot be looked up, is not private. Nor is one when the
-    account list leaves out the user (a directory service that does not list its accounts): it
-    may leave out other accounts of the group too."""
+    account list may be partial: when the accounts or groups come from a directory service
+    (accounts_all_listed), or the list leaves out the user. It could leave out another account
+    of the group too."""
+    if not accounts_all_listed():
+        return False
     try:
         import grp
         import pwd

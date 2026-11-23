@@ -772,8 +772,9 @@ class TgcReader(HarborReader):
         they answer. With a match, a request for them that fails or times out (a catalog page, or
         the detail of one item or of all), or a read longer than SEARCH_BUDGET, keeps the tags
         read: a tag they lack is one the catalog does not list, and `where` notes that the other
-        items were not all read. The catalog answered for the match, so this is never
-        cnd_unreachable. Without a match (`found` None) nothing is known yet: only a detail that
+        items were not all read. A catalog that lists more items than its first TGC_PAGES pages
+        gives the same note when the items read lack the tag. The catalog answered for the
+        match, so this is never cnd_unreachable. Without a match (`found` None) nothing is known yet: only a detail that
         fails among others gives the note, and a search, a catalog page or every detail that
         fails, or SEARCH_BUDGET running out, is cnd_unreachable. The catalog is the only
         anonymous source for tgcr."""
@@ -817,7 +818,7 @@ class TgcReader(HarborReader):
                 ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
             done = {item.item_id for item in named}  # their details are read already
             try:
-                listed = self.items(base, None)[0]
+                listed, more = self.items(base, None)  # more: past its first TGC_PAGES pages
                 items = [item for item in listed if str(item.get("id")) not in done]
                 lookups = [lambda item=item: self.detail(base, item) for item in items]
                 results = self.detail_results(lookups)  # raises when every detail fails
@@ -830,8 +831,9 @@ class TgcReader(HarborReader):
                 return unread(own, f"the TGC catalog item {found.name!r}", NOT_ALL_READ)
             others = [result for result in results if isinstance(result, Found)]
             tags = of_repository(named) + of_repository(others)
-            if not lists(tags) and any(isinstance(result, ns.ScriptError) for result in results):
-                return unread(tags, "the TGC catalog", NOT_ALL_READ)  # a failed detail may list it
+            failed = any(isinstance(result, ns.ScriptError) for result in results)
+            if not lists(tags) and (more or failed):  # an unread item or a failed detail may list it
+                return unread(tags, "the TGC catalog", NOT_ALL_READ)
             return tags, "the TGC catalog"
 
         def late() -> tuple[list[CatalogTag], str]:

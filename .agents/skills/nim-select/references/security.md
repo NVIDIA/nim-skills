@@ -82,10 +82,12 @@ OpenSSL the CA settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
 can write without the sticky bit of `/tmp`, is refused (`out_not_private`). The user's own group
 may write only when it is the user's private group, as `useradd` makes one: it has the user's name,
 lists no other member, and is the primary group of the user's account and of no other. The group's
-member list leaves out the accounts whose primary group it is, so the account list is read too;
-when that list leaves out the user (a directory service that does not list its accounts), it may
-leave out others, and the group may not write. A group other users share, such as `users` or
-`staff` on macOS, may not either. The
+member list leaves out the accounts whose primary group it is, so the account list is read too.
+That list is trusted only when `/etc/nsswitch.conf` takes the accounts and the groups from the
+local files or systemd alone: a directory service such as SSSD or LDAP need not list its accounts,
+so another account of the group could be missing, and then the group may not write. Nor may it
+when the list leaves out the user, or when the group is one other users share, such as `users` or
+`staff` on macOS. The
 JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
 name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
 `--metadata-file` read the file the user names, such as an environment file from another host.

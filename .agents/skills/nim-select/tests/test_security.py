@@ -467,6 +467,9 @@ def test_out_in_a_group_writable_folder_needs_the_users_private_group(
     monkeypatch.setattr(grp, "getgrgid", getgrgid)
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me"))
     monkeypatch.setattr(pwd, "getpwall", getpwall)
+    conf = tmp_path / "nsswitch.conf"
+    conf.write_text("passwd: files systemd\ngroup: files systemd\n", encoding="utf-8")
+    monkeypatch.setattr(ns, "NSSWITCH", conf)  # accounts from local files: the list is whole
     if private:
         ns.write_json_file(folder / "env.json", {"a": 1})
         return
@@ -474,6 +477,51 @@ def test_out_in_a_group_writable_folder_needs_the_users_private_group(
         ns.write_json_file(folder / "env.json", {"a": 1})
     assert f"{folder.resolve()} can be written by other users" in info.value.message
     assert not (folder / "env.json").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+@pytest.mark.parametrize(
+    ("conf", "listed"),
+    [
+        ("passwd: files systemd\ngroup: files systemd\n", True),
+        ("passwd:  compat\ngroup:   files [NOTFOUND=return] # local\n", True),
+        ("passwd: files sss\ngroup: files sss\n", False),  # SSSD lists no accounts by default
+        ("passwd: files\ngroup: files ldap\n", False),
+        ("passwd: files winbind\ngroup: files\n", False),
+        ("group: files\n", False),  # no passwd line: its sources are not known
+        (None, False),  # no nsswitch.conf
+    ],
+)
+def test_a_private_group_needs_an_account_list_that_lists_every_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, conf: str | None, listed: bool
+) -> None:
+    """The account list holds the user, and no other account of the user's group; yet when the
+    accounts come from a directory service that does not list them all, another account whose
+    primary group it is could be missing from it, so the group may not write."""
+    import grp
+    import pwd
+
+    folder = tmp_path / "group"
+    folder.mkdir()
+    folder.chmod(0o770)
+    if folder.stat().st_gid != os.getgid():
+        pytest.skip("a new folder here does not get the user's group")
+    me = SimpleNamespace(pw_name="me", pw_uid=os.getuid(), pw_gid=os.getgid())
+    monkeypatch.setattr(grp, "getgrgid", lambda gid: SimpleNamespace(gr_name="me", gr_mem=[]))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: me)
+    monkeypatch.setattr(pwd, "getpwall", lambda: [me])
+    path = tmp_path / "nsswitch.conf"
+    if conf is not None:
+        path.write_text(conf, encoding="utf-8")
+    monkeypatch.setattr(ns, "NSSWITCH", path)
+    assert ns.accounts_all_listed() is listed
+    assert ns.private_group(os.getuid(), os.getgid()) is listed
+    if listed:
+        ns.write_json_file(folder / "env.json", {"a": 1})
+        return
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(folder / "env.json", {"a": 1})
+    assert f"{folder.resolve()} can be written by other users" in info.value.message
 
 
 def test_out_is_written_in_the_folder_that_was_checked(
