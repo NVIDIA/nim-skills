@@ -250,7 +250,7 @@ def test_busy_gpu_is_not_idle() -> None:
     assert "gpus_busy" in codes(env)
 
 
-def test_a_gpu_without_a_memory_size_is_not_taken_for_unified_memory() -> None:
+def test_a_gpu_without_a_memory_size_is_not_taken_for_unified_memory(tmp_path: Path) -> None:
     """Only a GPU known to share the host's memory takes the host's memory as its VRAM. An H100
     NVL that nvidia-smi gives no memory size or use has unknown memory, so a VRAM floor stays
     unknown instead of passing on the host's 2.4 TB. Whether it is free is unknown too, so the
@@ -258,7 +258,9 @@ def test_a_gpu_without_a_memory_size_is_not_taken_for_unified_memory() -> None:
     smi = "0, 0x232110DE, NVIDIA H100 NVL, [N/A], [N/A], 9.0, 580.126.09, Disabled\n"
     meminfo = fixture("env", "meminfo-h100nvl.txt")
     runner = FakeRunner(smi=smi)
-    env = ei.inspect_host("all", None, runner, tools=NO_DOCKER, meminfo=meminfo, environ={})
+    env = ei.inspect_host(
+        "all", str(tmp_path), runner, tools=NO_DOCKER, meminfo=meminfo, environ={}
+    )
     [group] = env["groups"]
     assert group["unified_memory"] is False
     assert group["memory_mib"] is None and group["memory_gb"] is None
@@ -269,7 +271,7 @@ def test_a_gpu_without_a_memory_size_is_not_taken_for_unified_memory() -> None:
     assert only_record(result)["reasons"] == ["vram_unknown", "gpu_use_unknown"]
 
 
-def test_a_gpu_whose_memory_use_is_unknown_does_not_count_as_idle() -> None:
+def test_a_gpu_whose_memory_use_is_unknown_does_not_count_as_idle(tmp_path: Path) -> None:
     """nvidia-smi gives no memory use for GPU 1, so it is not counted as idle and the condition
     says why; GPU 0, measured at 0 MiB, is idle. A profile that needs GPU 1 too is unknown, not
     rejected; one that needs more GPUs than the host has is rejected. A GB10, which never reports
@@ -280,7 +282,9 @@ def test_a_gpu_whose_memory_use_is_unknown_does_not_count_as_idle() -> None:
     )
     meminfo = fixture("env", "meminfo-h100nvl.txt")
     runner = FakeRunner(smi=smi)
-    env = ei.inspect_host("all", None, runner, tools=NO_DOCKER, meminfo=meminfo, environ={})
+    env = ei.inspect_host(
+        "all", str(tmp_path), runner, tools=NO_DOCKER, meminfo=meminfo, environ={}
+    )
     [group] = env["groups"]
     assert (group["count"], group["idle"], group["idle_indices"]) == (2, 1, [0])
     assert group["unknown_use"] == 1
@@ -308,13 +312,15 @@ def test_a_gpu_whose_memory_use_is_unknown_does_not_count_as_idle() -> None:
     ],
     ids=["jetson-orin", "jetson-thor", "gb10-without-pci-id"],
 )
-def test_a_gpu_built_into_the_system_shares_the_host_memory(smi: str) -> None:
+def test_a_gpu_built_into_the_system_shares_the_host_memory(smi: str, tmp_path: Path) -> None:
     """Jetson Orin and Thor give no memory size, as a GB10 does, and no PCI id to know them by.
     Their compute capability (8.7, 11.0, 12.1) is that of a GPU built into the system, so the
     host's memory is their VRAM and they count as idle."""
     meminfo = fixture("env", "meminfo-gb10.txt")
     runner = FakeRunner(smi=smi)
-    env = ei.inspect_host("all", None, runner, tools=NO_DOCKER, meminfo=meminfo, environ={})
+    env = ei.inspect_host(
+        "all", str(tmp_path), runner, tools=NO_DOCKER, meminfo=meminfo, environ={}
+    )
     [group] = env["groups"]
     assert group["unified_memory"] is True and group["memory_gb"] == 130.88
     assert (group["idle"], group["unknown_use"]) == (1, 0)
@@ -590,6 +596,37 @@ def test_a_larger_node_is_not_hidden_by_a_smaller_one_of_the_same_gpu(
     assert "mixed_gpus" not in codes(env)
     result = fit.evaluate({"profiles": [h100_profile(**need)]}, env, fit.FitOptions())
     assert result["verdict"] == "fits", result
+
+
+def test_a_profile_needs_its_cpus_and_memory_on_one_node() -> None:
+    """The reported case: one H100 NVL node has 64 CPUs and 137.43 GB, another 16 CPUs and
+    549.75 GB. The group's largest CPU count and memory come from different nodes, so a profile
+    that needs 32 CPUs and 256 GB passed, though no node has both. Each node's pair is kept now:
+    the profile does not fit, and it fits once one node has both."""
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    items = [
+        node_like(base, "cpus", "NVIDIA-H100-NVL", "amd64", "64", ram="134217728Ki"),
+        node_like(base, "memory", "NVIDIA-H100-NVL", "amd64", "16", ram="536870912Ki"),
+    ]
+    needs = {"profiles": [h100_profile(min_cpu_count=32, system_memory_per_device_gb=256.0)]}
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=json.dumps({"items": items})), tools=K8S)
+    [group] = env["groups"]
+    assert (group["cpu_count"], group["host_memory_gb"]) == (64, 549.75)
+    assert group["node_sizes"] == [
+        {"cpu_count": 64, "host_memory_gb": 137.43},
+        {"cpu_count": 16, "host_memory_gb": 549.75},
+    ]
+    result = fit.evaluate(needs, env, fit.FitOptions())
+    assert result["verdict"] == "does_not_fit"
+    assert result["rejected"]["counts"] == {"node_too_small": 1}
+    assert (
+        "Needs 32 CPU cores and 256 GB of host memory on one node; no NVIDIA-H100-NVL node has "
+        "both (64 cores with 137.43 GB, 16 cores with 549.75 GB)"
+    ) in only_record(result)["why"]
+    items.append(node_like(base, "both", "NVIDIA-H100-NVL", "amd64", "64", ram="536870912Ki"))
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=json.dumps({"items": items})), tools=K8S)
+    assert env["groups"][0]["node_sizes"] == [{"cpu_count": 64, "host_memory_gb": 549.75}]
+    assert fit.evaluate(needs, env, fit.FitOptions())["verdict"] == "fits"
 
 
 def test_gpu_nodes_that_differ_by_a_few_megabytes_are_one_gpu_type() -> None:

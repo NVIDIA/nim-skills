@@ -350,20 +350,26 @@ def _check_host(
             )
 
     need_cpu = _int(profile.get("min_cpu_count"))
+    have_cpu = _int(_host_value(group, env, "cpu_count"))
     if need_cpu is not None:
-        have_cpu = _int(_host_value(group, env, "cpu_count"))
         if have_cpu is None:
             check.unknown("cpu_unknown", f"Needs {need_cpu} CPU cores; the core count is unknown")
         elif have_cpu < need_cpu:
             check.fail("cpu_count_too_low", f"Needs {need_cpu} CPU cores; there are {have_cpu}")
 
+    per_device = _num(profile.get("system_memory_per_device_gb"))
+    have_memory = _num(_host_value(group, env, "host_memory_gb", "memory_gb"))
     _check_amount(
         check,
-        _num(profile.get("system_memory_per_device_gb")),
+        per_device,
         required,
-        _num(_host_value(group, env, "host_memory_gb", "memory_gb")),
+        have_memory,
         ("memory_unknown", "memory_too_small", "host memory"),
     )
+    if need_cpu is not None and per_device is not None and have_cpu is not None:
+        need_memory = per_device * required
+        if have_memory is not None and have_cpu >= need_cpu and have_memory >= need_memory:
+            _check_one_node(check, group, env, need_cpu, need_memory)
     _check_amount(
         check,
         _num(profile.get("disk_space_per_device_gb")),
@@ -417,6 +423,30 @@ def _check_amount(
         check.unknown(unknown_code, f"Needs {_gb(need)} GB of {label}; the amount is unknown")
     elif have < need:
         check.fail(fail_code, f"Needs {_gb(need)} GB of {label}; there is {_gb(have)} GB")
+
+
+def _check_one_node(
+    check: _Check, group: dict[str, Any], env: dict[str, Any], need_cpu: int, need_memory: float
+) -> None:
+    """On Kubernetes a group's `cpu_count` and `host_memory_gb` are the largest of its nodes, which
+    can be two nodes, and a NIM pod needs its CPU cores and memory on one. Called when both are
+    enough: one node of `node_sizes` must have both. A host is one machine, and a file without
+    `node_sizes` is judged on the largest values alone."""
+    sizes = group.get("node_sizes") if env.get("target") == "k8s" else None
+    pairs = [
+        (_int(size.get("cpu_count")), _num(size.get("host_memory_gb")))
+        for size in (sizes if isinstance(sizes, list) else [])
+        if isinstance(size, dict)
+    ]
+    nodes = [(cpu, memory) for cpu, memory in pairs if cpu is not None and memory is not None]
+    if not nodes or any(cpu >= need_cpu and memory >= need_memory for cpu, memory in nodes):
+        return
+    shown = ", ".join(f"{cpu} cores with {_gb(memory)} GB" for cpu, memory in nodes)
+    check.fail(
+        "node_too_small",
+        f"Needs {need_cpu} CPU cores and {_gb(need_memory)} GB of host memory on one node; no "
+        f"{group.get('name') or 'GPU'} node has both ({shown})",
+    )
 
 
 def _architectures(profile: dict[str, Any], metadata: dict[str, Any]) -> list[str]:

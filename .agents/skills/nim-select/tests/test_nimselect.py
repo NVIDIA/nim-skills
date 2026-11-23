@@ -1821,6 +1821,23 @@ def test_handoff_without_idle_indices(tmp_path: Path) -> None:
     assert any("Which GPUs are idle is not recorded" in w for w in facts["warnings"])
 
 
+def test_handoff_asks_which_gpus_when_too_few_are_known_to_be_idle(tmp_path: Path) -> None:
+    """6 of 8 GPUs are idle and the memory use of 2 is unknown: a TP8 profile is unknown
+    (gpu_use_unknown) and the hand-off names no GPUs. The idle GPUs are recorded, so the warning
+    says too few are known to be idle, not that the idle ones are not recorded."""
+    env = h100_env()
+    env["groups"][0].update(idle=6, idle_indices=list(range(6)), unknown_use=2)
+    facts = fit_profiles(tmp_path, write_env(tmp_path, env), profile("tp8", tp=8))["facts"]
+    assert "gpu_use_unknown" in facts["best_unconfirmed"]["reasons"]
+    handoff = facts["handoff"]
+    assert (handoff["gpus"], handoff["gpu_ids"], handoff["gpu_count"]) == (None, None, 8)
+    assert (
+        "Fewer GPUs are known to be idle than the profile needs; ask the user which GPUs of "
+        "NVIDIA H100 NVL to use before the hand-off."
+    ) in facts["warnings"]
+    assert not any("not recorded" in warning for warning in facts["warnings"])
+
+
 def test_fit_checks_the_cpu_architecture_of_an_older_tag(tmp_path: Path) -> None:
     """NGC's repository records the architectures of latestTag's image only: fit reads the tag's
     own from the image list, and an image no source records stays unknown."""

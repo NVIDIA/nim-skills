@@ -1378,10 +1378,14 @@ def add_fit_result(
         "confirm_with": "list-model-profiles",
     }
     if facts["handoff"]["gpus"] is None:
+        why = (
+            "Fewer GPUs are known to be idle than the profile needs"
+            if "gpu_use_unknown" in chosen["reasons"]
+            else "Which GPUs are idle is not recorded"
+        )
         facts["warnings"] = [
             *facts.get("warnings", []),
-            "Which GPUs are idle is not recorded; ask the user which GPUs of "
-            f"{group.get('name')} to use before the hand-off.",
+            f"{why}; ask the user which GPUs of {group.get('name')} to use before the hand-off.",
         ]
 
 

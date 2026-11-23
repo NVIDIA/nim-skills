@@ -76,12 +76,15 @@ the smallest of: idle GPUs on one node (host: memory used <= 5%, NIM's own rule;
 allocatable GPUs of one node, because usage is unknown), `--max-gpus`, and the namespace GPU quota left
 (the most constraining quota). Profiles span one node only. A host GPU whose memory use `nvidia-smi`
 does not give is neither idle nor known to be busy: it is not available, but it can make a profile
-`unknown`.
+`unknown`. Possible GPUs = the smallest of: the idle GPUs plus the GPUs of unknown use (at most the
+node's GPUs), `--max-gpus`, and the quota left; on Kubernetes they are the available GPUs. With 6
+idle GPUs, 2 of unknown use and `--max-gpus 6`, 6 are possible, so a profile that needs 8 is
+`not_enough_gpus`.
 
 | case | result |
 |---|---|
-| needed > available plus the host GPUs whose memory use is unknown | `not_enough_gpus` |
-| needed > available, but not more than available plus those GPUs | `gpu_use_unknown` (unknown) |
+| needed > possible | `not_enough_gpus` |
+| needed > available, but not more than possible | `gpu_use_unknown` (unknown) |
 | `max_gpu_count` < needed | `max_gpu_count` |
 
 ## 5. Host requirements (only when the field is present)
@@ -90,14 +93,19 @@ does not give is neither idle nor known to be busy: it is not available, but it 
 | `min_driver_version` | driver version, dotted integers | `driver_too_old` | `driver_unknown` |
 | `min_cpu_count` | CPU cores | `cpu_count_too_low` | `cpu_unknown` |
 | `system_memory_per_device_gb` x GPUs | host RAM or node allocatable | `memory_too_small` | `memory_unknown` |
+| both of the two above, on Kubernetes | the CPU cores and memory of one node | `node_too_small` | as above |
 | `disk_space_per_device_gb` x GPUs | free disk at the NIM cache folder | `disk_too_small` | `disk_unknown` |
 | `release_details.architecture`, image architectures | CPU architecture | `cpu_arch_unsupported` | `arch_unknown` |
 
 On Kubernetes, inspect records each GPU type's driver and CPU architecture from its own nodes, and
 the largest CPU count and memory (`host_memory_gb`) among them: a NIM pod needs one node, and the
-scheduler places it on one with room. Nodes of one type that differ only in CPUs or memory (often by
-a few MB) are one group. fit judges each type with those values: one cluster can mix Grace (arm64)
-and x86 GPU nodes. Only a type whose own nodes have more than one architecture, or no
+scheduler places it on one with room. The two largest can be on different nodes, so inspect also
+keeps each node's CPU count and memory as a pair (`node_sizes`; a node that another matches or beats
+on both is left out). When the largest of each is enough for a profile but no one node has both,
+the profile is `node_too_small`: nodes with 64 CPUs and 128 GB, and 16 CPUs and 512 GB, do not fit
+a profile that needs 32 CPUs and 256 GB. Nodes of one type that differ only in CPUs or memory
+(often by a few MB) are one group. fit judges each type with those values: one cluster can mix
+Grace (arm64) and x86 GPU nodes. Only a type whose own nodes have more than one architecture, or no
 `kubernetes.io/arch` label, is `arch_unknown`. An environment file without these values uses the
 cluster-wide ones.
 

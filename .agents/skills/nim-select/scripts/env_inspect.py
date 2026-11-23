@@ -877,11 +877,13 @@ def inspect_k8s(
         )
     for key, (own_cpus, own_memories, own_arches) in group_nodes.items():
         # A NIM pod needs one node, and the scheduler places it on one with room: the group records
-        # the largest CPU count and memory of its nodes, so a smaller node never hides a larger one.
+        # the largest CPU count and memory of its nodes, so a smaller node never hides a larger one,
+        # and each node's two values as a pair, since the two largest can be on different nodes.
         groups[key].update(
             arch=next(iter(own_arches)) if len(own_arches) == 1 else None,
             cpu_count=_largest(own_cpus),
             host_memory_gb=_largest(own_memories),
+            node_sizes=_node_sizes(own_cpus, own_memories),
         )
     group_list = list(groups.values())
     inferred = sorted({g["name"] for g in group_list if g["pci_source"] == "product-table"})
@@ -958,6 +960,17 @@ def _largest(values: list[Any]) -> Any:
     if not values or any(value is None for value in values):
         return None
     return max(values)
+
+
+def _node_sizes(cpus: list[Any], memories: list[Any]) -> list[dict[str, Any]] | None:
+    """Each node's CPU count and memory as a pair, when every node reports both, else None. A node
+    that another node matches or beats on both is left out: it adds no room."""
+    if not cpus or any(value is None for value in [*cpus, *memories]):
+        return None
+    pairs = set(zip(cpus, memories))
+    kept = [p for p in pairs if not any(q != p and q[0] >= p[0] and q[1] >= p[1] for q in pairs)]
+    kept.sort(reverse=True)
+    return [{"cpu_count": cpu, "host_memory_gb": memory} for cpu, memory in kept]
 
 
 # --- CLI ---------------------------------------------------------------------------------------
