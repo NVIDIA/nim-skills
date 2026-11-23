@@ -533,13 +533,18 @@ class Reader:
     def details(self, lookups: list[Callable[[], Found | list[Found] | None]]) -> list[Found]:
         """The matches whose detail could be read, at most PARALLEL requests at a time. One that
         fails, or answers in a shape the scripts do not read, is left out (logged); when every
-        one fails, the first error is raised."""
+        one fails, or none of the others names an image, the first error is raised: a failed
+        lookup is never reported as a name with no image."""
+        results = self.detail_results(lookups)
         found: list[Found] = []
-        for item in self.detail_results(lookups):
+        for item in results:
             if isinstance(item, Found):
                 found.append(item)
             elif isinstance(item, list):
                 found.extend(item)
+        failed = [item for item in results if isinstance(item, ns.ScriptError)]
+        if failed and not found:
+            raise failed[0]
         return found
 
     def detail_results(
@@ -680,9 +685,10 @@ class TgcReader(HarborReader):
 
     source, catalog, catalog_host = "tgcr", "TGC", "tgc.turing-agi.com"
 
-    def items(self, base: str, word: str | None) -> list[dict[str, Any]]:
+    def items(self, base: str, word: str | None) -> tuple[list[dict[str, Any]], bool]:
         """The catalog items whose name has `word` (TGC searches names only), or every item for
-        None: pages of 100, read on while the catalog's total says more, at most TGC_PAGES."""
+        None, and whether the catalog lists more than were read: pages of 100, read on while the
+        catalog's total says more, at most TGC_PAGES."""
         items: list[dict[str, Any]] = []
         for page in range(1, TGC_PAGES + 1):
             query = urllib.parse.urlencode(
@@ -696,12 +702,13 @@ class TgcReader(HarborReader):
             total = _total(body)
             more = len(items) < total if total is not None else len(found) >= 100
             if not found or not more:
-                break
-        return items
+                return items, False
+        ns.log(f"the TGC catalog lists more than its first {len(items)} items: the rest are unread")
+        return items, True
 
     def search(self, words: list[str]) -> tuple[list[Found], int]:
         base = TGC_BASE
-        items = self.items(base, words[0])
+        items = self.items(base, words[0])[0]
         # Names only: a catalog `model_name` can name another model (seen on TGC).
         hits = [item for item in items if matches(words, (_text(item.get("name")),))]
         hits = exact_first(words, hits, lambda item: _text(item.get("name")))
@@ -710,10 +717,17 @@ class TgcReader(HarborReader):
 
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every catalog item (pages of 100, at most TGC_PAGES) with its image tags: one detail
-        request for each item `wanted` keeps, at most PARALLEL at a time."""
+        request for each item `wanted` keeps, at most PARALLEL at a time. When the catalog lists
+        more, the items past those pages are not checked (Catalog.failed): the list is partial."""
         base = TGC_BASE
-        items, left_out = _wanted(self.items(base, None), wanted)
-        return self.catalog_of(items, left_out, lambda item: self.detail(base, item))
+        listed, more = self.items(base, None)
+        items, left_out = _wanted(listed, wanted)
+        catalog = self.catalog_of(items, left_out, lambda item: self.detail(base, item))
+        if more:
+            rest = f"the TGC catalog items after the first {len(listed)}"
+            problem = f"only its first {TGC_PAGES} pages of 100 are read"
+            catalog.failed.append((rest, self.unreachable(problem)))
+        return catalog
 
     def detail(self, base: str, item: dict[str, Any]) -> Found | None:
         item_id = item.get("id")
@@ -745,11 +759,10 @@ class TgcReader(HarborReader):
     ) -> tuple[list[CatalogTag], str]:
         """The catalog's image tags of the tgcr repository of `ref` (either tgcr host), newest
         first, and where they came from: the match `ref` was found as; else the items whose name
-        has the repository name; else, when those list no tag of it (or not `tag`), every item of
-        the catalog, as TGC searches names only and a name need not hold the path (GLM-5.1 is
-        z-ai/glm5_1). The catalog is the only anonymous source for tgcr."""
-        if found is not None and found.tags:
-            return merge_tags(found.tags), f"the TGC catalog item {found.name!r}"
+        has the repository name; else every item of the catalog, each only when the one before
+        lists no tag of it (or not `tag`), as TGC searches names only and a name need not hold the
+        path (GLM-5.1 is z-ai/glm5_1). A tag of another repository is left out, as one item can
+        list several. The catalog is the only anonymous source for tgcr."""
         base = TGC_BASE
         wanted = same_repository(ref)
 
@@ -762,13 +775,19 @@ class TgcReader(HarborReader):
                 and same_repository(image) == wanted
             ]
 
+        def lists(tags: list[CatalogTag]) -> bool:
+            return bool(tags) and (tag is None or any(entry.tag == tag for entry in tags))
+
+        if found is not None and lists(own := of_repository([found])):
+            return merge_tags(own), f"the TGC catalog item {found.name!r}"
+
         def work() -> list[CatalogTag]:
             leaf = ref.repository.rsplit("/", 1)[-1]
             tags = of_repository(self.search(query_words(leaf))[0])
-            if tags and (tag is None or any(entry.tag == tag for entry in tags)):
+            if lists(tags):
                 return tags
             ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
-            items = self.items(base, None)
+            items = self.items(base, None)[0]
             return of_repository(
                 self.details([lambda item=item: self.detail(base, item) for item in items])
             )
@@ -940,9 +959,16 @@ class LichanReader(HarborReader):
         return Catalog(found, [], left_out)
 
     def listing(self, ref: rl.ImageRef, found: Found | None, host_arch: str | None) -> Listing:
-        """The listing the search read, when it has every label; else a new one."""
+        """The listing the search read, when it has every label and they are those of
+        `host_arch`; else a new one. The search reads no architecture (the first image of a
+        multi-arch index), so an index of several architectures is read again for `host_arch`."""
         listing = found.listing if found is not None else None
-        if listing is not None and listing[0] == "read" and all(i.labels_read for i in listing[1]):
+        if (
+            listing is not None
+            and listing[0] == "read"
+            and all(i.labels_read for i in listing[1])
+            and (host_arch is None or all(len(i.architectures) <= 1 for i in listing[1]))
+        ):
             return listing
         return super().listing(ref, found, host_arch)
 
@@ -987,13 +1013,17 @@ def tgc_tags(detail: dict[str, Any]) -> list[CatalogTag]:
 
 def merge_tags(tags: list[CatalogTag]) -> list[CatalogTag]:
     """The tags, once each, and each without an arch given that of another entry with the same
-    digest: TGC lists one image under several items, not all with an arch."""
+    digest: TGC lists one image under several items, not all with an arch. A tag kept without an
+    ngc_url takes that of another entry of the same image and digest, never of another digest."""
     known = {entry.digest: entry.arch for entry in tags if entry.digest and entry.arch}
     merged: dict[tuple[str, str | None], CatalogTag] = {}
     for entry in tags:
         if not entry.arch and entry.digest in known:
             entry = replace(entry, arch=known[entry.digest])
-        merged.setdefault((entry.image, entry.digest), entry)
+        key = (entry.image, entry.digest)
+        kept = merged.setdefault(key, entry)
+        if entry.digest and entry.ngc_url and not kept.ngc_url:
+            merged[key] = replace(kept, ngc_url=entry.ngc_url)
     return list(merged.values())
 
 

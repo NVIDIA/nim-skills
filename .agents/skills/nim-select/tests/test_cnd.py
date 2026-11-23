@@ -469,6 +469,21 @@ def test_a_detail_that_fails_leaves_out_that_match_only(catalogs: dict[str, Any]
     assert caught.value.code == "cnd_unreachable"
 
 
+def test_a_failed_detail_is_never_reported_as_a_name_with_no_image(
+    catalogs: dict[str, Any],
+) -> None:
+    # one detail fails and the others name no image: the failed one may be the model, so the
+    # search is cnd_unreachable, never model_not_found (which offers the other CNDs)
+    catalogs.update(tgc_routes())
+    catalogs[f"{TGC_SEARCH}/100339"] = (500, {})
+    for item_id in ("100341", "100340"):
+        catalogs[f"{TGC_SEARCH}/{item_id}"] = (200, {"code": 200, "data": {"image_tags": []}})
+    with pytest.raises(ns.ScriptError) as caught:
+        cnd.search("tgcr", "qwen3.6-27b")
+    assert (caught.value.code, caught.value.exit_code) == ("cnd_unreachable", ns.EXIT_EXTERNAL)
+    assert "HTTP 500" in caught.value.message
+
+
 def test_the_tgc_catalog_names_the_tags_of_a_tgcr_repository(catalogs: dict[str, Any]) -> None:
     catalogs.update(tgc_routes())
     ref = rl.parse_image("tgcr.turing-agi.com/public/qwen/qwen3.6-27b:1.0")
@@ -599,6 +614,73 @@ def test_the_tgc_reader_asks_its_catalog_when_harbor_needs_a_login(
     assert any("lists no tag 1.0" in problem for problem in other.problems)
 
 
+def test_a_tag_the_found_tgc_item_lacks_is_looked_up_in_the_other_items(
+    catalogs: dict[str, Any],
+) -> None:
+    # TGC can list two tags of one repository as two items, and a name need not hold the path
+    catalogs.update(tgc_routes())
+    catalogs[f"{TGCR_HARBOR}/1.0"] = LOGIN
+    other = {"id": 100350, "name": "Qwen3.6 27B (1.0)"}  # a search for qwen3.6-27b misses it
+    tag = {
+        "docker_url": "tgcr-gz.turing-agi.com/public/qwen/qwen3.6-27b:1.0",
+        "ngc_url": "nvcr.io/nim/qwen/qwen3.6-27b:1.6.0",
+        "create_time": "2026-03-01 10:00:00",
+        "digest": "sha256:" + "2" * 64,
+    }
+    every = fx("tgc-search-qwen3.6-27b.json")
+    every["data"]["items"].append(other)
+    every["data"]["total"] += 1
+    catalogs[f"{TGC_SEARCH}?page=1&size=100"] = (200, every)
+    catalogs[f"{TGC_SEARCH}/100350"] = (200, {"code": 200, "data": {**other, "image_tags": [tag]}})
+    found = cnd.pick("tgcr", "qwen3.6-27b", cnd.search("tgcr", "qwen3.6-27b"))
+    assert [entry.tag for entry in found.tags] == ["latest"]
+    ref = rl.parse_image(found.image or "")
+    assert ref is not None
+    image = cnd.reader("tgcr").image(ref.with_tag("1.0"), found, "amd64")
+    assert image.catalog_ngc_url == "nvcr.io/nim/qwen/qwen3.6-27b:1.6.0"
+
+
+def test_a_tgc_item_gives_an_image_only_the_tags_of_its_own_repository(
+    catalogs: dict[str, Any],
+) -> None:
+    # an item may list the images of two repositories, such as a build and its DGX Spark build
+    image = "tgcr-gz.turing-agi.com/public/qwen/qwen3.6-35b-a3b"
+    tags = [
+        {
+            "docker_url": f"{image}-spark:latest",
+            "arch": "arm64",
+            "create_time": "2026-07-15 20:03:49",
+            "digest": "sha256:" + "1" * 64,
+        },
+        {
+            "docker_url": f"{image}:1.0",
+            "arch": "amd64",
+            "create_time": "2026-04-18 22:59:29",
+            "digest": "sha256:" + "2" * 64,
+        },
+    ]
+    item = {"id": 100370, "name": "Qwen3.6-35B-A3B"}
+    harbor = "/api/v2.0/projects/public/repositories/qwen%252Fqwen3.6-35b-a3b/artifacts"
+    catalogs.update(
+        {
+            TGC_SEARCH: (200, {"code": 200, "data": {"items": [item], "total": 1}}),
+            f"{TGC_SEARCH}/100370": (200, {"code": 200, "data": {**item, "image_tags": tags}}),
+            harbor: LOGIN,
+            f"{harbor}/latest": LOGIN,
+        }
+    )
+    reader = cnd.reader("tgcr")
+    found = cnd.pick("tgcr", "qwen3.6-35b-a3b", cnd.search("tgcr", "qwen3.6-35b-a3b"))
+    ref = rl.parse_image(found.image or "")
+    assert ref is not None and ref.image == f"{image}:1.0"
+    images, _ = reader.images(ref.with_tag(None), found, "amd64")
+    assert [listed.ref.image for listed in images] == [f"{image}:1.0"]
+    # latest is a tag of the Spark build: its digest and arch are not this image's
+    latest = reader.image(ref.with_tag("latest"), found, "amd64")
+    assert (latest.digest, latest.architectures) == (None, ())
+    assert "lists no tag latest" in latest.problems[-1]
+
+
 def test_a_login_on_lichan_leaves_the_image_unknown(catalogs: dict[str, Any]) -> None:
     catalogs.update({f"{LICHAN_QWEN}/1.0.0": LOGIN, LICHAN_QWEN: LOGIN})
     ref = rl.parse_image("io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0")
@@ -620,6 +702,40 @@ def test_the_lichan_reader_reuses_the_tags_its_search_read(catalogs: dict[str, A
     images, problem = reader.images(ref, found, "amd64")
     assert problem is None and len(requests_of(catalogs)) == before
     assert images[0].version == "1.7.0-variant"
+
+
+def test_the_lichan_reader_reads_a_multi_arch_index_again_for_the_host(
+    catalogs: dict[str, Any],
+) -> None:
+    # the search reads the labels of an index's first image; the host's image may differ
+    amd64, arm64 = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    index = {
+        "digest": "sha256:" + "c" * 64,
+        "references": [
+            {"child_digest": amd64, "platform": {"architecture": "amd64", "os": "linux"}},
+            {"child_digest": arm64, "platform": {"architecture": "arm64", "os": "linux"}},
+        ],
+        "tags": [{"name": "1.0.0"}, {"name": "latest"}],
+    }
+
+    def image(arch: str, version: str) -> dict[str, Any]:
+        labels = {rl.VERSION_LABEL: version}
+        return {"extra_attrs": {"architecture": arch, "config": {"Labels": labels}}}
+
+    catalogs.update(
+        {
+            LICHAN_REPOS: (200, fx("lichan-repositories.json")),
+            LICHAN_QWEN: (200, [index]),
+            f"{LICHAN_QWEN}/{amd64}": (200, image("amd64", "1.7.0-variant")),
+            f"{LICHAN_QWEN}/{arm64}": (200, image("arm64", "1.7.1-variant")),
+        }
+    )
+    found = cnd.pick("lichan", "qwen3.5-35b-a3b", cnd.search("lichan", "qwen3.5-35b-a3b"))
+    assert found.listing is not None and found.listing[1][0].version == "1.7.0-variant"
+    ref = rl.parse_image(found.image or "")
+    assert ref is not None
+    images, _ = cnd.reader("lichan").images(ref, found, "arm64")
+    assert images[0].version == "1.7.1-variant"
 
 
 @pytest.mark.parametrize("tag", [None, "1.0"])
@@ -740,6 +856,18 @@ def test_a_tgc_entry_without_an_arch_takes_that_of_the_same_image(
     assert (image.ref.tag, image.architectures) == ("latest", ("arm64",))
 
 
+def test_a_tgc_entry_without_an_ngc_url_takes_that_of_the_same_image_and_digest() -> None:
+    image = "tgcr-gz.turing-agi.com/public/qwen/qwen3.6-35b-a3b-spark:latest"
+    url, digest = "nvcr.io/nim/qwen/qwen3.6-35b-a3b:1.7.0-variant", "sha256:" + "1" * 64
+    newer = cnd.CatalogTag("latest", image, None, "arm64", digest, "2026-07-15 20:03:49")
+    older = cnd.CatalogTag("latest", image, url, "arm64", digest, "2026-04-18 22:59:29")
+    [merged] = cnd.merge_tags([newer, older])  # the newer entry is kept, with the mapping
+    assert (merged.ngc_url, merged.created) == (url, newer.created)
+    # another digest is another build: it lends no mapping
+    other = cnd.CatalogTag("latest", image, url, "arm64", "sha256:" + "2" * 64, older.created)
+    assert [entry.ngc_url for entry in cnd.merge_tags([newer, other])] == [None, url]
+
+
 def test_a_turingcm_item_with_a_dgx_spark_build_first_takes_the_image_named(
     catalogs: dict[str, Any],
 ) -> None:
@@ -827,6 +955,27 @@ def test_tgc_pages_are_read_while_the_total_says_more(catalogs: dict[str, Any]) 
     assert cnd.search("tgcr", "qwen 3.6 27b").found[0].name == "Qwen3.6-27B"
 
 
+def test_a_tgc_catalog_longer_than_its_pages_leaves_the_rest_not_checked(
+    catalogs: dict[str, Any],
+) -> None:
+    filler = [{"id": 1000 + i, "name": f"Other-{i}"} for i in range(100)]
+    page = f"{TGC_SEARCH}?page={{}}&size=100"
+
+    def listed(total: int) -> cnd.Catalog:
+        for number in range(1, cnd.TGC_PAGES + 1):
+            body = {"code": 200, "data": {"items": filler, "total": total}}
+            catalogs[page.format(number)] = (200, body)
+        return cnd.reader("tgcr").list_all(lambda name, kind: False)  # no detail request
+
+    # the catalog counts 301 items: the last one is not checked, so the list is partial
+    [(rest, error)] = listed(301).failed
+    assert rest == "the TGC catalog items after the first 300"
+    assert error.code == "cnd_unreachable" and "only its first 3 pages of 100" in error.message
+    assert len(requests_of(catalogs)) == cnd.TGC_PAGES
+    # 300 items: the pages hold them all
+    assert listed(300).failed == []
+
+
 @pytest.mark.parametrize("value", [5, True, "x", {"docker_url": "a"}, None])
 def test_tgc_image_tags_that_are_no_list_name_no_image(value: object) -> None:
     assert cnd.tgc_tags({"image_tags": value}) == []
@@ -898,6 +1047,8 @@ def test_a_catalog_that_needs_a_login_is_not_retried(
     assert "needs a login, which nim-select never does" in error.message
     assert error.fix.startswith("Do not retry") and "--nim-version" in error.fix
     assert "list-model-profiles" in error.fix
+    # one request: the answer to a second one would be the same 401
+    assert [path.split("?", 1)[0] for path in requests_of(catalogs)] == [route]
 
 
 def test_run_directly_prints_a_notice() -> None:
