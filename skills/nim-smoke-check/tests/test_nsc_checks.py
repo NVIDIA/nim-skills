@@ -925,6 +925,8 @@ def test_models_ambiguous_no_models_and_unreachable_are_errors(ev: nc.Evidence) 
             nc.check_models(ep, None, ev)
     assert info.value.code == "model_ambiguous" and info.value.exit_code == nsc.EXIT_PRECONDITION
     assert info.value.facts["served_models"] == [MODEL, "other/model"]
+    assert "--model ID for each id they pick" in info.value.fix
+    assert info.value.fix.endswith("if they do not know, test none")
     empty = {"/v1/models": (200, {"object": "list", "data": []})}
     with kit.FakeNim(routes=empty) as nim, pytest.raises(nsc.ScriptError) as info:
         nc.check_models(endpoint(nim.url), MODEL, ev)
@@ -934,6 +936,7 @@ def test_models_ambiguous_no_models_and_unreachable_are_errors(ev: nc.Evidence) 
         nc.check_models(endpoint(CLOSED), MODEL, ev)
     assert info.value.code == "endpoint_unreachable"
     assert info.value.exit_code == nsc.EXIT_EXTERNAL
+    assert info.value.fix.endswith("then rerun once, never in a loop")
 
 
 @pytest.mark.parametrize(("route", "reason"), [

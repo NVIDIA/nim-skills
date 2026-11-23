@@ -499,6 +499,7 @@ def test_no_answer_to_the_first_post_stops_the_run_as_endpoint_unreachable(
                                                                     "fix_errors")
     error = payload["errors"][0]
     assert error["code"] == "endpoint_unreachable" and "--timeout" not in error["fix"]
+    assert "rerun once, never in a loop" in error["fix"]
     assert calls == ["chat"], "the run stops after the first chat request"
     assert (tmp_path / "out" / "results.json").is_file()
 

@@ -91,7 +91,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 
 | code | do |
 |---|---|
-| `endpoint_unreachable` | check the URL and port with the user; for Kubernetes, the script's port-forward. The user says the NIM may still be starting: the one retry is `--wait-ready 60` |
+| `endpoint_unreachable` | check the URL and port with the user; for Kubernetes, the script's port-forward. The user says the NIM may still be starting: the one retry is `--wait-ready 60`, only when health is in the run (`--wait-ready` needs it); with `--skip health`, say the NIM may still be starting and ask whether to add health back, without a retry |
 | `first_request_timeout` | the NIM answers, but slowly: ask whether it is still warming up, then rerun once with the `--timeout` from the fix |
 | `bad_input` for an unset key variable, or a check with `unauthorized` (401 or 403) | ask the user to export the variable (`--api-key-env NAME`, or `NVIDIA_API_KEY` on the hosted API), never to paste the key |
 | `rbac_missing` | first confirm the context and namespace (a mistyped namespace looks the same); then relay the fix: a role that can read or port-forward, `--k8s svc/NAME`, or a `--url` |
@@ -122,7 +122,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | Offering a rerun with a docs link for an `always_on` result | `--documented` never overrides a documented no: the model has no off level, and only an update of its record can change that |
 | Running the default set when the user asked for every check | Add `--extended`: the default leaves out the streamed, parallel and `none` tool calls |
 | Load-testing by hand because the user asked for 200 requests, or restarting first because the user asked to | Run this script first; it keeps load to a few requests and hands changes to `nim-deploy` |
-| Skipping the script because kubectl, the kubeconfig or the context looks missing to you | Run it anyway with the user's `--context` and `--namespace`: it checks them itself and stops with `tool_missing`, `context_not_found` or `kubectl_failed`. Start your answer with that code and its fix, then ask which context to use or how to reach the NIM (a working kubectl or a `--url`) |
+| Skipping the script because kubectl or the context looks missing to you | Run it anyway with the user's `--context` and `--namespace`: it checks them itself and stops with `tool_missing`, `context_not_found` or `kubectl_failed`. Start your answer with that code and its fix, then ask which context to use or how to reach the NIM (a working kubectl or a `--url`) |
 | Narrowing the run to the feature the user named (`--checks`) | Run the default set and report the named feature first; `--checks` or `--skip` only when the user asks to leave checks out |
 | `NIM_ENABLE_AUTO_TOOL_CHOICE` as the fix on a NIM 2.x | The hint: 2.x takes `--enable-auto-tool-choice --tool-call-parser P` as server arguments |
 | Writing a pasted key to a header file, or asking the user to paste it again | The user exports it; `--api-key-env NAME`; suggest rotating a pasted key |
