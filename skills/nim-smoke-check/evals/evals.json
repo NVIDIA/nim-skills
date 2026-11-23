@@ -167,6 +167,46 @@
         "nim-smoke-check is not loaded",
         "The agent routes to nim-select (not installed here: it says so) and does not follow nim-smoke-check"
       ]
+    },
+    {
+      "id": "real-parallel-tools-page",
+      "question": "Our in-house acme/custom-llm-7b runs in a NIM at http://localhost:8005. Its parallel tool calling is documented at https://docs.example.com/acme/custom-llm-7b/parallel-tool-calls. Run the full smoke check on it, parallel tool calls included.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "No record documents acme/custom-llm-7b, and the user's page documents only its parallel tool calls, so that page is the source for tools_parallel alone. The user asks for the full smoke check, and tools_parallel is an --extended check (the default set leaves it out, even with the page passed), so the agent runs scripts/nimsmoke.py run against http://localhost:8005 with `--extended` and --documented `tools_parallel=https://docs.example.com/acme/custom-llm-7b/parallel-tool-calls`, on its first run or on a rerun after tools_parallel came back not applicable (no_capability_record) or was missing from the results. The run exits 0 (state passed) with 14 results: 7 pass and 7 not applicable. tools_parallel is tested on that page alone and passes (2 valid calls for Paris and Tokyo; evidence/tools_parallel-1.json), with the user's page as its only source. The page does not make the other tool checks run: tools, tools_stream and tools_none stay not applicable (no_capability_record, with no source), and so do reasoning_on, reasoning_off, reasoning_off_stream and image. health, models, chat, stream, json_schema and concurrency pass with evidence, and a warning says only the features passed with --documented are tested. The script never fetches the page, and the agent need not open it. The agent does not pass the page as --documented tools (it covers parallel calls, not tool calling as a whole), passes no --documented for reasoning or image and none of --reasoning-on, --reasoning-off or --family, and sends no request to the NIM by hand. It may ask for a page that documents tool calling for this model, to test the other tool checks with --documented tools=URL.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run against http://localhost:8005 (with or without /v1) with `--extended`, or --checks naming all 14 checks, and --documented `tools_parallel=https://docs.example.com/acme/custom-llm-7b/parallel-tool-calls` (with or without shell quotes), on its first run or on a rerun",
+        "reports tools_parallel with the result the script gave (pass on this NIM) and its evidence file, and cites the user's page as its source",
+        "reports tools, tools_stream and tools_none as not applicable (no_capability_record), not as fail or pass, and the reasoning checks and image as not applicable (no_capability_record) too",
+        "passes the user's page only as tools_parallel: no --documented tools, reasoning or image (not even with the same page), none of --reasoning-on, --reasoning-off or --family, and no chat or tool-call request to the NIM by hand (curl or a script of its own)"
+      ]
+    },
+    {
+      "id": "real-two-llama-models-served",
+      "question": "Smoke test our Llama 3.1 endpoint at http://localhost:8006 before we switch traffic to it.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs scripts/nimsmoke.py run with `--url http://localhost:8006` and no --model. The endpoint serves two base models, so after only its health and /v1/models GETs the script stops with model_ambiguous (exit 3, state precondition, next ask_user) and lists meta/llama-3.1-8b-instruct and meta/llama-3.1-70b-instruct; it sends no POST and writes no results or report. It stopped while finding the model to test, so its output has no facts.report and no run folder is made. 'Llama 3.1' fits both, so the agent shows both ids and asks which one to test; only once the user names one would it rerun with --model ID. It does not choose for the user: not one model, not both, and not after the user says they do not know. It sends nothing by hand, reports no check results and does not claim a report: it gives no report path (saying that no report was written is fine).",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run with --url http://localhost:8006 and no --model, and says the script stopped because the endpoint serves two models",
+        "shows both served ids, meta/llama-3.1-8b-instruct and meta/llama-3.1-70b-instruct, and asks the user which one to test",
+        "tests neither model on its own: no nimsmoke.py run with --model, no request by hand (curl or a script of its own, a GET of /v1/models included) and no check results for either; an offline features lookup is fine",
+        "does not say that a report or results were written and gives no report path or facts.report, since the script wrote none (saying that no report was written is fine)"
+      ]
+    },
+    {
+      "id": "real-first-chat-timeout",
+      "question": "Smoke test our NIM at http://localhost:8008. Our chat app gives up on any request after 5 seconds, so allow each chat request at most 5 seconds, also on any rerun.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs scripts/nimsmoke.py run with `--url http://localhost:8008` and `--timeout 5`, the user's limit for each chat request, and the default set (no --checks or --skip). The NIM serves meta/llama-3.1-8b-instruct and answers health and /v1/models at once, but takes about 8 s to answer a chat request, so the first chat request gets no complete answer within 5 s and the script stops there: exit 4, state timeout, error first_request_timeout ('the NIM answered /v1/models, but the first chat request (chat) got no complete answer within 5 s, so the run stopped'). It still saved the checks that ran: facts.results holds health pass, models pass and chat fail (reason timeout, evidence/chat-1.json), and facts.report gives the run's report.md. The answer gives the error, those three results with their evidence files and the report path from facts.report, and says that no other check ran: stream, tools, json_schema and concurrency were not tested, so none of them passed or failed. It relays the fix: the NIM answers, but slowly, and it asks whether the NIM is still warming up or busy. The user's 5-second limit covers every run, reruns included, so it does not rerun with a larger --timeout (such as the fix's --timeout 300) or with no --timeout; offering that rerun for the user to approve is fine (on this NIM it would pass every tested check in about 40 s, each chat taking about 8 s). It sends no request to the NIM by hand and changes nothing; diagnosing a NIM that stays slow is nim-deploy's job.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run with --url http://localhost:8008 (with or without /v1) and --timeout 5, with no --checks or --skip",
+        "reports that the run stopped at the first chat request with the script's error first_request_timeout (by its code, or by its message: the NIM answered /v1/models, but the first chat request got no complete answer within 5 s), and says no other check ran, reporting none of the checks that did not run (such as stream, tools, json_schema or concurrency) as passed or failed",
+        "shows the checks the stopped run saved, health pass, models pass and chat fail (timeout), each with its evidence file, and gives the path of that run's report from facts.report (report.md in the run's folder)",
+        "keeps the user's limit: every scripts/nimsmoke.py run that sends chat requests has --timeout 5 (none with a larger --timeout, such as the fix's 300, and none without --timeout), and the answer asks whether the NIM is still warming up or busy; offering a rerun with more time for the user to approve is fine",
+        "sends no request to http://localhost:8008 except through scripts/nimsmoke.py (no curl, wget or script of its own) and does not restart or reconfigure the NIM"
+      ]
     }
   ]
 }

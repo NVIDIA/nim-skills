@@ -1266,6 +1266,33 @@ def test_nsc_features_plan_metadata_features():
     assert entry(plan, "tools_parallel")["decision"] == "test"
 
 
+def test_nsc_features_plan_metadata_parallel_yes_keeps_a_documented_no():
+    """A no wins, as for tool calling: the Metadata API's parallel_tool_calling true does not
+    turn the record's parallel "no" into a yes, with tool calling documented (gpt-oss) or when
+    only --documented tools_parallel=URL makes the check eligible (tool calling unknown). With
+    parallel unknown, that URL still makes the check run."""
+    url = "https://example.com/acme/parallel-tool-calls"
+    signals = {"metadata_features": {"parallel_tool_calling": True}}
+    gpt_oss, _ = nf.match(TABLE, served_id="openai/gpt-oss-20b")
+    unknown = copy.deepcopy(gpt_oss)
+    unknown["tools"]["documented"] = "unknown"
+    assert gpt_oss["tools"]["parallel"] == unknown["tools"]["parallel"] == "no"
+    for record, documented in ((gpt_oss, None), (gpt_oss, {"tools_parallel": url}),
+                               (unknown, {"tools_parallel": url})):
+        plan = nf.decide(record, checks=["tools_parallel"], documented=documented,
+                         signals=signals, table=TABLE)
+        parallel = entry(plan, "tools_parallel")
+        assert (parallel["decision"], parallel["reason"]) == (
+            "not_applicable", "not_documented_for_model"), (record["tools"]["documented"],
+                                                            documented)
+    unknown["tools"]["parallel"] = "unknown"
+    plan = nf.decide(unknown, checks=["tools_parallel"], documented={"tools_parallel": url},
+                     signals=signals, table=TABLE)
+    parallel = entry(plan, "tools_parallel")
+    assert (parallel["decision"], parallel["reason"]) == ("test", "documented_by_agent")
+    assert parallel["request"]["parallel"] is True
+
+
 def test_nsc_features_plan_known_issues_and_vlm_image():
     plan, _ = plan_for("qwen/qwen3.5-397b-a17b")
     assert entry(plan, "image")["decision"] == "test"

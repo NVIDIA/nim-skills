@@ -538,7 +538,7 @@ Errors that stop a run (`errors[0].code`):
 
 | code | exit | when |
 |---|---|---|
-| `model_ambiguous` | 3 | no `--model` and several base models are served; ask which one |
+| `model_ambiguous` | 3 | no `--model` and several base models are served; ask which one, and test none when the user does not know |
 | `no_models` | 3 | `/v1/models` lists no model |
 | `health_port_not_reached` | 3 | `--wait-ready` with `NIM_HEALTH_PORT` on a port this run cannot reach; ask for `--health-url` |
 | `endpoint_unreachable` | 4 | `/v1/models` gets no answer, or the first chat request gets none (refused, reset): the run stops there (state `unreachable`); check the URL and the port. Not when the script's kubectl port-forward exited during that request: the next check restarts the forward, and its request counts as the first |

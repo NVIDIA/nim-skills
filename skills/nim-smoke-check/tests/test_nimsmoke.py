@@ -428,6 +428,10 @@ def test_model_ambiguous_is_exit_3_and_names_the_served_models(tmp_path: Path) -
         assert nim.posts() == []
     assert (code, payload["state"], payload["next"]) == (3, "precondition", "ask_user")
     assert payload["errors"][0]["code"] == "model_ambiguous"
+    # the fix tells the agent to test only the ids the user picks, and none when they do not know
+    fix = payload["errors"][0]["fix"]
+    assert "--model ID for each id they pick" in fix, fix
+    assert fix.endswith("if they do not know, test none"), fix
     assert set(payload["facts"]["served_models"]) == {LLAMA, "meta/llama-3.3-70b-instruct"}
     assert not (tmp_path / "out").exists()
 
@@ -1177,6 +1181,47 @@ def test_no_answer_to_the_first_post_through_a_forward_stops_while_kubectl_runs(
         assert calls == ["chat"], "the run stops after the first chat request"
         assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (
             4, "unreachable", "endpoint_unreachable")
+
+
+@pytest.mark.parametrize(
+    ("reason", "state", "code"),
+    [
+        ("endpoint_unreachable", "unreachable", "endpoint_unreachable"),
+        ("timeout", "timeout", "first_request_timeout"),
+    ],
+)
+def test_no_answer_to_the_first_post_after_a_forward_restart_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    reason: str, state: str, code: str,
+) -> None:
+    """The chat request is answered, then kubectl exits during stream. The next check restarts
+    the forward and its POST counts as the first: no answer to it while kubectl runs stops the
+    run there, so the checks after it do not each wait out their full budget."""
+    calls: list[str] = []
+
+    def chat_then_no_answer(check: str, *args: Any, **options: Any) -> nc.Result:
+        calls.append(check)
+        if check == "chat":
+            return nc.Result(check, nc.PASS, nc.OK, "HTTP 200", attempts=1)
+        return nc.Result(check, nc.FAIL, reason, "no answer", attempts=1)
+
+    exited = iter([True])  # kubectl exits during stream; the restarted one keeps running
+    with kit.FakeNim(LLAMA) as nim:
+        stub = StubForward(AssertionError("the forward is never lost twice here"), fail_at=99)
+        monkeypatch.setattr(stub, "settle", lambda timeout=None: next(exited, False))
+        monkeypatch.setattr(nimsmoke, "open_access",
+                            lambda args: (nsa.from_url(nim.url), stub))
+        monkeypatch.setattr(nimsmoke.nc, "run_check", chat_then_no_answer)
+        checks = "health,models,chat,stream,json_schema,concurrency"
+        with pytest.raises(SystemExit) as info:
+            nimsmoke.main(["run", "--url", nim.url, "--checks", checks, "--out",
+                           str(tmp_path / "out")])
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == ["chat", "stream", "json_schema"], "the first POST after the restart stops"
+    assert stub.calls == 5, "an ensure before each check: health, models and three POSTs"
+    assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (4, state, code)
+    assert any(text.startswith("stream: The port-forward stopped during this check")
+               for text in payload["facts"]["warnings"])
 
 
 def test_wait_ready_on_kubernetes_waits_for_a_ready_pod(

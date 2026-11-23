@@ -1361,9 +1361,10 @@ def _decide_tools(ctx: _Context, check: str) -> dict[str, Any]:
         request.update({"stream": True, "retry": int(ctx.tools.get("stream_retry") or 0)})
     elif check == "tools_parallel":
         parallel = ctx.tools.get("parallel", "unknown") if ctx.record is not None else "unknown"
-        if isinstance((ctx.signals.get("metadata_features") or {}).get("parallel_tool_calling"),
-                      bool):
-            parallel = "yes" if ctx.signals["metadata_features"]["parallel_tool_calling"] else "no"
+        metadata = (ctx.signals.get("metadata_features") or {}).get("parallel_tool_calling")
+        # As for tool calling, a "no" in the record wins over a Metadata API yes.
+        if isinstance(metadata, bool) and parallel != "no":
+            parallel = "yes" if metadata else "no"
         agent = ctx.documented.get("tools_parallel")
         if agent and parallel != "no":
             parallel, reason = "yes", "documented_by_agent"

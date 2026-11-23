@@ -893,6 +893,7 @@ class Run:
             if self.settle_forward(self.results[-1]):
                 # kubectl exited: the forward was lost, not the NIM's answer. The next check
                 # restarts it, and its POST counts as the first
+                posted = False
                 continue
             if not posted and result.status == nc.FAIL and result.reason in UNREACHABLE:
                 stopped = result.reason

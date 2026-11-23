@@ -92,7 +92,7 @@ switches as text:
 | tier | source | how it is used |
 |---|---|---|
 | A | NIM docs for the NIM version: support matrix, per-model guides, model-specific considerations, release notes (support changes, known issues), the 1.15.0 supported-models table, the VLM site pages | decides; an explicit no for this version wins |
-| A | NIM Metadata API `features` for the exact tag (`tool_calling`, `parallel_tool_calling`) | decides when present; absent means unknown; empty today |
+| A | NIM Metadata API `features` for the exact tag (`tool_calling`, `parallel_tool_calling`) | decides when present, but its yes does not override a no in the record; absent means unknown; empty today |
 | B | the image's default `NIM_PASSTHROUGH_ARGS` against the deployment's effective value and container arguments | live signal (`tier_b`): parser on by default, or dropped by an override |
 | C | the hosted endpoint spec of build.nvidia.com | information only; the table does not use it |
 | D | upstream hints: model cards, NGC descriptions, vLLM and SGLang docs | a D yes alone never makes tools or image testable; a D no can support not applicable; reasoning switches and sampling may come from the model card when the NIM docs are silent |
