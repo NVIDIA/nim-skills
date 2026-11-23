@@ -48,6 +48,9 @@ SMI_TIMEOUT = 10.0
 DOCKER_TIMEOUT = 10.0
 KUBECTL_TIMEOUT = 20.0
 IDLE_USED_FRACTION = 0.05  # NIM treats a GPU with at most 5% of its memory in use as free
+# GPUs that share the host's memory, so nvidia-smi reports no memory size for them: the NVIDIA
+# GB10 (DGX Spark). Any other GPU with no memory size has unknown memory, not the host's.
+UNIFIED_MEMORY_GPUS = frozenset({"2e12:10de"})
 SMI_FIELDS = (
     "index,pci.device_id,name,memory.total,memory.used,compute_cap,driver_version,mig.mode.current"
 )
@@ -423,13 +426,18 @@ def inspect_host(
     unified: list[int] = []
     for row in rows:
         total = row["memory_total_mib"]
-        row["unified_memory"] = total is None
-        if total is None:
+        row["unified_memory"] = total is None and row["pci_device_id"] in UNIFIED_MEMORY_GPUS
+        if row["unified_memory"]:
             unified.append(row["index"])
             total = None if mem_kb is None else mem_kb // 1024
         row["memory_mib"] = total
         used = row["memory_used_mib"]
-        row["idle"] = used is None or not total or used / total <= IDLE_USED_FRACTION
+        if used is not None and total:
+            row["idle"] = used / total <= IDLE_USED_FRACTION
+        else:
+            # No memory use to judge. A unified-memory GPU never reports one and counts as idle;
+            # on any other GPU the use is unknown (None), so it does not count as free.
+            row["idle"] = True if row["unified_memory"] else None
     if unified:
         conditions.append(
             condition(
@@ -448,15 +456,13 @@ def inspect_host(
                 "MIG with --gpus, or disable MIG",
             )
         )
-    busy = [row["index"] for row in rows if not row["idle"]]
-    if busy:
-        conditions.append(
-            condition(
-                "gpus_busy",
-                f"GPU {busy} already use more than 5% of their memory; only idle GPUs count as "
-                "free",
-            )
-        )
+    busy = [row["index"] for row in rows if row["idle"] is False]
+    unmeasured = [row["index"] for row in rows if row["idle"] is None]
+    if busy or unmeasured:
+        why = [f"GPU {busy} already use more than 5% of their memory"] if busy else []
+        if unmeasured:
+            why.append(f"the memory use of GPU {unmeasured} is unknown")
+        conditions.append(condition("gpus_busy", "; ".join(why) + "; only idle GPUs count as free"))
     groups = _host_groups(rows)
     if len(groups) > 1:
         conditions.append(
@@ -552,12 +558,14 @@ def _gpu_signal(labels: Mapping[str, str], allocatable: Mapping[str, Any]) -> bo
 
 def is_partitioned(labels: Mapping[str, str], allocatable: Mapping[str, Any]) -> bool:
     """MIG or GPU sharing hides whole-GPU capacity. `nvidia.com/mig.strategy=single` alone does
-    not: the GPU Operator sets it on nodes whose MIG configuration is all-disabled."""
+    not: the GPU Operator sets it on nodes whose MIG configuration is all-disabled. Nor do the
+    MIG slices of the mixed strategy (`nvidia.com/mig-<profile>`) on a node that also advertises
+    whole GPUs as `nvidia.com/gpu`: those whole GPUs count, the slices do not."""
     product = labels.get(_PRODUCT, "")
     replicas = labels.get("nvidia.com/gpu.replicas", "").strip()
     sharing = labels.get("nvidia.com/gpu.sharing-strategy")
     return (
-        _mig_resource(allocatable)
+        (_mig_resource(allocatable) and not _positive(allocatable.get(_GPU)))
         or "-MIG-" in product.upper()
         or _positive(allocatable.get(_SHARED))
         or (replicas.isdigit() and int(replicas) > 1)
@@ -783,7 +791,9 @@ def inspect_k8s(
         drivers.append(driver)
         if product is None:
             no_labels += 1
-        key = (product, memory, cc, count, driver)
+        # A node with another CPU count or memory is another group, so the smallest node of a
+        # group never hides a larger one that can run a profile.
+        key = (product, memory, cc, count, driver, cpus[-1], memories[-1])
         group = groups.get(key)
         if group is None:
             ids = sorted(table.get(normalise_product(product), [])) if product else []
