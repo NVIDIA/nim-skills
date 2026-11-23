@@ -21,3 +21,5 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md); every commit
 ## Security
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability and for what each skill can reach.
+
+Pull requests are reviewed automatically by CodeRabbit (see `.coderabbit.yaml`).
