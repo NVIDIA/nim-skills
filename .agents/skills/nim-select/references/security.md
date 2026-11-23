@@ -77,9 +77,14 @@ Python reads the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) for ev
 OpenSSL the CA settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
 
 ## Files
-`--out` writes only where no other user can change the file. A missing folder is created private
-(`0700`). A folder, or one above it, that belongs to another user (root aside), or that other users
-can write without the sticky bit of `/tmp`, is refused (`out_not_private`). The user's own group
+`--out` writes only where no other user can change the file. Each missing folder on the way is
+created private (`0700`), one level at a time, so a umask of `002` never makes a new `~/.cache`
+group-writable. A folder, or one above it, that belongs to another user (root aside), or that other
+users can write without the sticky bit of `/tmp`, is refused (`out_not_private`). For a folder of
+the user's, the fix names it and the `chmod g-w FOLDER` (`go-w` when others can write) to ask the
+user to run; a file in another folder only the user can write works too. Root gets no chmod in its
+fix: it owns the system folders, and a group shares some of them on purpose (`/var/local` is
+`root:staff 2775` on Debian), so the fix sends root to a folder of its own. The user's own group
 may write only when it is the user's private group, as `useradd` makes one: it has the user's name,
 lists no other member, and is the primary group of the user's account and of no other. The group's
 member list leaves out the accounts whose primary group it is, so the account list is read too.
@@ -113,5 +118,5 @@ Only test code points the scripts at local servers, fake programs, a test memory
 cache folder or a shorter list deadline: `tests/ns_testkit.py` patches the scripts' modules, and its
 runner applies the same patches before it runs a script. `tests/test_security.py` sets each variable listed above as having no effect and
 checks that no request and no program changes, checks that a redirect is not followed and that
-`--out` refuses a shared folder, and parses every script to check that the environment variables
-it reads are the ones in the table above.
+`--out` creates its folders private and refuses a shared folder, and parses every script to check
+that the environment variables it reads are the ones in the table above.

@@ -213,6 +213,7 @@ TRACE = "fl=1f1\nh=www.cloudflare.com\nip=203.0.113.9\nts=1.0\nloc=DE\ncolo=FRA\
         (TRACE, "DE"),
         ("loc=in\n", "IN"),
         (" loc = US \n", "US"),
+        ("loc=XK\n", "XK"),  # Kosovo: a user-assigned code in common use, not in ISO 3166-1
         # Cloudflare's values that name no country: not known, a Tor exit
         ("loc=XX\n", None),
         ("loc=T1\n", None),

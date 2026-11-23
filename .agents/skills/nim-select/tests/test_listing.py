@@ -352,6 +352,7 @@ def test_the_geography_is_read_from_the_card() -> None:
         ("Global, except EU", "India", False),
         ("Global, except EU", "UK", False),
         ("Global, except EU", "switzerland", False),
+        ("Global, except EU", "XK", False),  # Kosovo, as the country command gives it
         ("Global, except EU", "europe", None),  # not only the EU: not judged
         ("Global, except EU", "atlantis", None),
         ("Global, except EU", None, None),

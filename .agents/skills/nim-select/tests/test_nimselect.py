@@ -1090,10 +1090,23 @@ def test_fit_rejects_non_positive_limits(tmp_path: Path) -> None:
 
 
 def test_scripts_run_under_system_python(tmp_path: Path) -> None:
-    """The skill promises Python 3.10+: --help must work under /usr/bin/python3 too."""
+    """The scripts need Python 3.10 or newer (SKILL.md): --help must work under /usr/bin/python3
+    too, when it is that new."""
     python = Path("/usr/bin/python3")
     if not python.exists():
         pytest.skip("no /usr/bin/python3")
+    probe = subprocess.run(
+        [str(python), "-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    version = ns.parse_version(probe.stdout)
+    if version is None or version < (3, 10):
+        found = probe.stdout.strip() or "of an unknown version"
+        pytest.skip(f"/usr/bin/python3 is Python {found}; the scripts need 3.10 or newer")
     proc = subprocess.run(
         [str(python), str(SCRIPTS / "nimselect.py"), "fit", "--help"],
         capture_output=True,

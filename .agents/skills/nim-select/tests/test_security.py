@@ -16,6 +16,8 @@ import ast
 import json
 import os
 import re
+import shlex
+import stat
 import sys
 import textwrap
 import urllib.error
@@ -361,6 +363,40 @@ def test_out_creates_a_private_folder(tmp_path: Path) -> None:
     assert (tmp_path / "new" / "nim-select").stat().st_mode & 0o777 == 0o700
 
 
+def sssd_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A fresh home folder (HOME) on a host whose accounts come from SSSD, as on one joined to
+    LDAP: the account list need not hold every account, so no group is known to be private."""
+    conf = tmp_path / "nsswitch.conf"
+    conf.write_text("passwd: files sss\ngroup: files sss\n", encoding="utf-8")
+    monkeypatch.setattr(ns, "NSSWITCH", conf)
+    home = tmp_path / "home"
+    home.mkdir(mode=0o750)
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_creates_each_missing_folder_private_under_a_umask_of_002(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A umask of 002 is the default for an account with a group of its own. Path.mkdir with
+    parents=True would then make a new ~/.cache 0775, which a host whose accounts come from SSSD
+    refuses: there the group is not known to be private. Each folder --out creates is 0700, one
+    level at a time; the home folder, which exists, is left as it is."""
+    home = sssd_home(monkeypatch, tmp_path)
+    home_mode = home.stat().st_mode
+    umask = os.umask(0o002)
+    try:
+        ns.write_json_file(Path("~/.cache/nim-select/env.json"), {"a": 1})
+    finally:
+        os.umask(umask)
+    out = home / ".cache" / "nim-select" / "env.json"
+    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 1}
+    for folder in (home / ".cache", out.parent):
+        assert folder.stat().st_mode & 0o777 == 0o700, folder
+    assert home.stat().st_mode == home_mode
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
 def test_out_refuses_a_folder_other_users_can_change(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -377,6 +413,10 @@ def test_out_refuses_a_folder_other_users_can_change(
             ns.write_json_file(path, {"a": 1})
         assert (info.value.code, info.value.exit_code) == ("out_not_private", ns.EXIT_INPUT)
         assert f"{shared.resolve()} can be written by other users" in info.value.message
+        # the user's own folder: the fix names it and the chmod that takes that access away
+        # (not as root: test_root_is_never_told_to_chmod_a_folder_a_group_shares)
+        if os.getuid() != 0:
+            assert f"chmod go-w {shlex.quote(str(shared.resolve()))}," in info.value.fix
         assert not path.exists()
     sticky = tmp_path / "sticky"
     sticky.mkdir()
@@ -394,6 +434,7 @@ def test_out_refuses_a_folder_other_users_can_change(
     with pytest.raises(ns.ScriptError) as other:
         ns.write_json_file(tmp_path / "mine" / "env.json", {"a": 1})
     assert other.value.code == "out_not_private" and "belongs to another user" in str(other.value)
+    assert other.value.fix.startswith("Pass --out a file in a folder of your own")
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
@@ -525,6 +566,62 @@ def test_a_private_group_needs_an_account_list_that_lists_every_account(
     with pytest.raises(ns.ScriptError) as info:
         ns.write_json_file(folder / "env.json", {"a": 1})
     assert f"{folder.resolve()} can be written by other users" in info.value.message
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "getuid") or os.getuid() == 0, reason="POSIX owners, as a user other than root"
+)
+def test_a_group_writable_folder_of_the_user_is_refused_with_the_chmod_that_fixes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On a host whose accounts come from SSSD, a ~/.cache that another program made 0775 is
+    refused. The fix names that folder and the chmod g-w that leaves it writable by the user
+    alone, never ~/.cache/nim-select/, which is in it."""
+    cache = sssd_home(monkeypatch, tmp_path) / ".cache"
+    cache.mkdir()
+    cache.chmod(0o775)
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(Path("~/.cache/nim-select/env.json"), {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{cache.resolve()} can be written by other users" in info.value.message
+    assert f"chmod g-w {shlex.quote(str(cache.resolve()))}," in info.value.fix
+    assert "or pass --out a file in a folder only the user can write" in info.value.fix
+    assert "~/.cache/nim-select" not in info.value.fix
+    assert not (cache / "nim-select" / "env.json").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_root_is_never_told_to_chmod_a_folder_a_group_shares(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Root owns the system folders, and a group shares some of them on purpose: /var/local is
+    root:staff 2775 on Debian and Ubuntu. Run as root, --out /var/local/nim-select/env.json is
+    refused, and the fix sends root to a folder of its own, never to chmod g-w /var/local."""
+    local = tmp_path.resolve() / "local"
+    local.mkdir()
+    real_stat = Path.stat
+
+    def stat_as_root(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        info = real_stat(self, follow_symlinks=follow_symlinks)
+        if self != local and local not in self.parents:
+            return info
+        fields = list(info)  # root's, as /var/local and the folders root makes in it
+        fields[stat.ST_UID] = 0
+        if self == local:  # root:staff 2775
+            fields[stat.ST_MODE], fields[stat.ST_GID] = stat.S_IFDIR | 0o2775, 50
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", stat_as_root)
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    monkeypatch.setattr(os, "getgid", lambda: 0)
+    path = local / "nim-select" / "env.json"
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(path, {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{local} can be written by other users" in info.value.message
+    assert info.value.fix.startswith("Pass --out a file in a folder of your own")
+    assert "chmod" not in info.value.fix
+    assert not path.exists()
 
 
 def test_out_is_written_in_the_folder_that_was_checked(

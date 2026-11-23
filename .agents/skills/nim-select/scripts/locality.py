@@ -133,9 +133,9 @@ def google_reachable(url: str | None = None, budget: float = PROBE_BUDGET) -> bo
 
 def trace_country(text: str) -> str | None:
     """The `loc=` value of a trace page, as an upper-case ISO 3166 code, or None when there is
-    none or it is not an assigned country code (listing.ISO_COUNTRIES): Cloudflare's XX (not
-    known) and T1 (a Tor exit) name no country. Every other line, the `ip=` line included, is
-    skipped."""
+    none or it is not a country code (listing.ISO_COUNTRIES: the assigned codes, and XK for
+    Kosovo): Cloudflare's XX (not known) and T1 (a Tor exit) name no country. Every other line,
+    the `ip=` line included, is skipped."""
     for line in text.splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() == "loc":

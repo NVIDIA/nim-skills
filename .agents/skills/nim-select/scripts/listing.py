@@ -244,8 +244,9 @@ OUTSIDE_EU = frozenset(
     }
 )  # fmt: skip
 
-# Every ISO 3166-1 alpha-2 country code (current as of 2024), as `nimselect.py country` gives one:
-# a code that is not an EU member's names a place outside the EU.
+# Every ISO 3166-1 alpha-2 country code (current as of 2024), and XK (Kosovo: a user-assigned
+# code in common use), as `nimselect.py country` gives one: a code that is not an EU member's
+# names a place outside the EU.
 ISO_COUNTRIES = frozenset(
     (
         "ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo "
@@ -256,7 +257,7 @@ ISO_COUNTRIES = frozenset(
         "mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe "
         "pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl "
         "sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um "
-        "us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw"
+        "us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw"
     ).split()
 )
 
@@ -596,10 +597,10 @@ def run_tasks(
                 index = state["next"]
                 state["next"] += 1
                 running.add(index)
-            # recorded and taken out of `running` under one lock: never both ended and cut
             try:
                 result = tasks[index]()
             except BaseException as exc:  # recorded, never raised in a thread
+                # recorded and taken out of `running` under one lock: never both ended and cut
                 with lock:
                     errors[index] = exc
                     limit = stop_on.get(exc.code) if isinstance(exc, ns.ScriptError) else None
@@ -610,7 +611,7 @@ def run_tasks(
                     running.discard(index)
                     lock.notify_all()
             else:
-                with lock:
+                with lock:  # the same: recorded and taken out of `running` under one lock
                     results[index] = result
                     state["failed"] = 0
                     running.discard(index)
