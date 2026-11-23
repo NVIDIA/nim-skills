@@ -11,10 +11,12 @@ other test at a closed port.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -47,6 +49,28 @@ def read(
         set_harbor_base(monkeypatch, server.base.removesuffix("/v2"))
         labels = rl.read_labels(ref, arch)
         return labels, list(server.requests)
+
+
+def count_open_requests(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """[requests open now, the most open at once], counted by the client: from ns.open_url until
+    its answer is closed, all inside the request's slot. (The fake server counts a request until
+    after it sent the answer, when the client may already have given its slot to the next one.)"""
+    real, lock, count = rl.ns.open_url, threading.Lock(), [0, 0]
+
+    @contextlib.contextmanager
+    def counted(request: Any, timeout: float) -> Iterator[Any]:
+        with lock:
+            count[0] += 1
+            count[1] = max(count[1], count[0])
+        try:
+            with real(request, timeout) as response:
+                yield response
+        finally:
+            with lock:
+                count[0] -= 1
+
+    monkeypatch.setattr(rl.ns, "open_url", counted)
+    return count
 
 
 # --- references -------------------------------------------------------------------------------
@@ -259,6 +283,20 @@ def test_an_empty_tag_list_is_checked_against_the_repository_list(
     assert asked[0] == f"{repos}?q=name%3Dcnd%2Fqwen%2Fqwen3.6-27b&page_size=10"
 
 
+@pytest.mark.parametrize("answer", [(503, {}), (200, {"a": 1})])
+def test_an_empty_tag_list_is_unreachable_when_the_repository_list_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, answer: tuple[int, Any]
+) -> None:
+    # whether the repository exists is not known: never an empty listing (cnd.py reads it again)
+    ref = rl.parse_image(QWEN)
+    assert ref is not None
+    with serve({QWEN_REPO: (200, []), "/api/v2.0/projects/cnd/repositories": answer}) as server:
+        set_harbor_base(monkeypatch, server.base.removesuffix("/v2"))
+        status, images, problem = rl.read_repository(ref)
+    assert (status, images) == ("unreachable", [])
+    assert problem and "whether it has that repository could not be read" in problem
+
+
 def test_read_labels_of_an_unreachable_registry() -> None:
     ref = rl.parse_image(QWEN)
     assert ref is not None
@@ -371,6 +409,26 @@ def test_read_repository_lists_tagged_images_and_follows_indexes(
     )
 
 
+def test_an_index_whose_child_image_could_not_be_read_is_listed_without_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # a child that answers 503 was not read: never an image without NIM labels, so a search's
+    # listing that has it is read again (LichanReader.listing)
+    index = cnd("turingcm-artifacts-qwen3.6-27b.json")[0]
+    routes = {QWEN_REPO: (200, [index]), f"{QWEN_REPO}/{CHILD}": (503, {})}
+    ref = rl.parse_image(QWEN)
+    assert ref is not None
+    with serve(routes) as server:
+        set_harbor_base(monkeypatch, server.base.removesuffix("/v2"))
+        status, images, problem = rl.read_repository(ref, "amd64")
+    assert (status, problem) == ("read", None)
+    assert images == [
+        rl.TaggedImage(
+            ("1.0", "1", "latest"), None, None, ("amd64",), index["digest"], labels_read=False
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("answer", "status"),
     [((401, {}), "unauthorized"), ((404, {}), "not_found"), ((200, {"a": 1}), "unreachable")],
@@ -406,9 +464,33 @@ def test_list_repositories_reads_every_page(monkeypatch: pytest.MonkeyPatch) -> 
     assert (status, found) == ("not_found", []) and problem and "no project" in problem
 
 
+def test_list_repositories_says_when_its_page_cap_may_leave_some_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 5 full pages of 100: the 500 names are kept, but they are not proof of the whole project
+    path = "/api/v2.0/projects/cnd/repositories"
+    routes = {
+        f"{path}?page_size=100&page={page}": (
+            200,
+            [{"name": f"cnd/team/repo-{page}-{i}"} for i in range(100)],
+        )
+        for page in range(1, 6)
+    }
+    with serve(routes) as server:
+        set_harbor_base(monkeypatch, server.base.removesuffix("/v2"))
+        status, found, problem = rl.list_repositories("io.chancloud.com", "cnd")
+        requests = list(server.requests)
+    assert (status, len(found), len(requests)) == ("read", 500, 5)
+    assert problem == (
+        "only the first 500 repositories of project 'cnd' on io.chancloud.com were read: "
+        "it may list more"
+    )
+
+
 def test_at_most_four_requests_are_open_even_when_a_deadline_gives_up_on_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    count = count_open_requests(monkeypatch)
     # every answer takes 0.4 s; each read is given up after 0.05 s, but its request stays open
     with serve({QWEN_PATH: (200, with_labels({}))}, delay=0.4) as server:
         url = server.base.removesuffix("/v2") + QWEN_PATH
@@ -422,7 +504,7 @@ def test_at_most_four_requests_are_open_even_when_a_deadline_gives_up_on_them(
         for thread in threads:
             thread.join()
         assert len(server.requests) == 16
-    assert server.peak <= rl.MAX_REQUESTS
+    assert count[1] == 4  # four at a time (references/china-distributors.md), never more
 
 
 def test_a_listing_reads_its_index_images_at_the_same_time(
@@ -440,6 +522,7 @@ def test_a_listing_reads_its_index_images_at_the_same_time(
         routes[f"{QWEN_REPO}/{child}"] = (200, with_labels({rl.VERSION_LABEL: f"1.{n}.0"}))
     routes[QWEN_REPO] = (200, listing)
     monkeypatch.setattr(rl, "LIST_BUDGET", 1.6)
+    count = count_open_requests(monkeypatch)
     ref = rl.parse_image(QWEN)
     assert ref is not None
     with serve(routes, delay=0.3) as server:
@@ -447,7 +530,7 @@ def test_a_listing_reads_its_index_images_at_the_same_time(
         status, images, problem = rl.read_repository(ref, "amd64")
     assert (status, problem) == ("read", None)
     assert [image.version for image in images] == [f"1.{n}.0" for n in range(6)]
-    assert server.peak <= rl.MAX_REQUESTS
+    assert count[1] == 4
 
 
 def test_an_answer_larger_than_the_cap_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:

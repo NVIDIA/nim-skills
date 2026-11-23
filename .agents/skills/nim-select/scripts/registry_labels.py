@@ -17,7 +17,8 @@ REPO has each `/` written as `%252F` (Harbor's double encoding); they sit in
 newest first (one GET of .../artifacts?with_tag=true&with_label=true&q=tags%3D*&sort=-push_time),
 with their labels. list_repositories lists a project's repositories. A missing repository is
 `no_repository`: Harbor says so in the 404 of a tag, but lists no tags (200 []) for it, so an empty
-list is checked against the project's repository list (?q=name=PROJECT/REPO).
+list is checked against the project's repository list (?q=name=PROJECT/REPO); when that list cannot
+be read, the listing is `unreachable`.
 HOST is always a built-in Harbor host (REGISTRIES): no environment variable changes it, and no
 redirect is followed (http_get_json, which the catalog reads of cnd.py use too). lichan (project
 cnd) and turingcm answer without a login; tgcr answers 401, so its labels need a tgcr login.
@@ -455,8 +456,8 @@ def read_repository(
 ) -> tuple[str, list[TaggedImage], str | None]:
     """(status, tagged images newest first, problem) of the repository of `ref` (its tag is
     ignored), within LIST_BUDGET seconds. The child image of at most `max_children` (default
-    MAX_CHILDREN) multi-arch indexes is read; other indexes are listed without labels
-    (labels_read False)."""
+    MAX_CHILDREN) multi-arch indexes is read; other indexes, and one whose child image could not
+    be read, are listed without labels (labels_read False)."""
     limit = MAX_CHILDREN if max_children is None else max_children
     return within(
         LIST_BUDGET,
@@ -473,8 +474,16 @@ def _read_repository(
         return status, [], problem
     if not isinstance(body, list):
         return "unreachable", [], f"the answer of {ref.host} is not a Harbor artifact list"
-    if not body and repository_exists(ref) is False:  # Harbor lists no tags of a missing one
-        return "no_repository", [], f"{ref.host} has no repository {ref.repository_ref}"
+    if not body:  # Harbor lists no tags of a missing repository
+        exists = repository_exists(ref)
+        if exists is None:
+            problem = (
+                f"{ref.host} lists no tagged image of {ref.repository_ref}, and whether it has "
+                "that repository could not be read"
+            )
+            return "unreachable", [], problem
+        if not exists:
+            return "no_repository", [], f"{ref.host} has no repository {ref.repository_ref}"
     tagged = [(artifact, artifact_tags(artifact)) for artifact in map(_mapping, body)]
     tagged = [(artifact, tags) for artifact, tags in tagged if tags]
     wanted = [child for artifact, _ in tagged if (child := child_digest(artifact, host_arch))]
@@ -502,26 +511,31 @@ def _read_repository(
 
 
 def read_children(ref: ImageRef, digests: list[str]) -> dict[str, dict[str, Any]]:
-    """The child images of multi-arch indexes ({} for one that could not be read), read at the
-    same time: one after the other, a slow registry would spend the listing's budget on them."""
+    """The child images of multi-arch indexes that could be read (one that could not is left out,
+    so its index is listed without labels), read at the same time: one after the other, a slow
+    registry would spend the listing's budget on them."""
     found: dict[str, dict[str, Any]] = {}
 
     def read(digest: str) -> None:
-        found[digest] = fetch_artifact(ref, digest)[1] or {}
+        image = fetch_artifact(ref, digest)[1]
+        if image is not None:
+            found[digest] = image
 
     threads = [threading.Thread(target=read, args=(digest,), daemon=True) for digest in digests]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    return {digest: found.get(digest, {}) for digest in digests}
+    return {digest: found[digest] for digest in digests if digest in found}
 
 
 def list_repositories(
     host: str, project: str, budget: float = LIST_BUDGET
 ) -> tuple[str, list[str], str | None]:
     """(status, repository paths such as `cnd/qwen/qwen3.5-35b-a3b`, problem) of one Harbor
-    project on the CND image host `host`, within `budget` seconds."""
+    project on the CND image host `host`, within `budget` seconds. At most REPO_PAGES pages of 100
+    are read: when every one is full, the status is still `read`, and the problem says that the
+    project may list more."""
     source, api_host = REGISTRIES[host]
     ref = ImageRef(host, source, api_host, project, "", None)
 
@@ -546,8 +560,12 @@ def list_repositories(
                 if isinstance(item, dict) and isinstance(item.get("name"), str)
             )
             if len(body) < 100:
-                break
-        return "read", names, None
+                return "read", names, None
+        problem = (
+            f"only the first {REPO_PAGES * 100} repositories of project {project!r} on {host} "
+            "were read: it may list more"
+        )
+        return "read", names, problem
 
     return within(budget, work, lambda why: ("unreachable", [], f"{host} {why}"))
 
