@@ -1109,6 +1109,7 @@ def test_select_checks_the_builds_before_the_newest_before_the_older_lines(
 LIGHTNING = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
 LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
 LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
+LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
 
 
 def lightning_routes(*published: str) -> dict[str, Any]:
@@ -1228,6 +1229,45 @@ def test_a_row_that_fits_is_kept_when_ngc_stops_while_records_are_read(
     assert listed["facts"]["not_checked"] == []
     assert any("(records_unread)" in note for note in listed["facts"]["notes"])
     assert meta_key(LIGHTNING, "2.1.4") not in requested
+
+
+@pytest.mark.parametrize(
+    ("stopped", "profile", "precision", "reasons"),
+    [
+        ("2.1.5", LIGHTNING_BF16, "bf16", []),
+        ("2.1.4", LIGHTNING_NVFP4, "nvfp4", ["tested_in_other_image"]),
+    ],
+    ids=["first_lender", "later_lender"],
+)
+def test_a_row_kept_when_ngc_stops_is_fitted_with_the_records_read(
+    tmp_path: Path, stopped: str, profile: str, precision: str, reasons: list[str]
+) -> None:
+    """2.1.5 records 2.1.6's nvfp4 profile as tested on the GB10, and NGC stops (a 429) while the
+    list reads the other images of the repository for their records. Stopped at 2.1.5, the first
+    of them, the row keeps 2.1.6's own bf16 profile; stopped at 2.1.4, after 2.1.5 was read, the
+    row is 2.1.6 fitted with 2.1.5's record: its nvfp4 profile. Either way it is the profile a
+    select of 2.1.6 gives with the same answers (judged with the records read), and the row is
+    marked records_unread. A stop after 2.1.5 used to keep the bf16 profile too."""
+    routes = {**lightning_routes("2.1.6", "2.1.5"), meta_key(LIGHTNING, stopped): TOO_MANY}
+    args = ("--source", "ngc", "--query", "lightning")
+    code, listed, _ = run_list(tmp_path, routes, *args, env=gb10_env())
+    assert code == 4, listed
+    [row] = every_row(listed)
+    assert (row["image"], row["verdict"], row["records_unread"]) == (
+        f"nvcr.io/{LIGHTNING}:2.1.6",
+        "fits",
+        True,
+    )
+    assert (row["precision"], row["reasons"]) == (precision, reasons)
+    selected = select_on(tmp_path, routes, f"{LIGHTNING}:2.1.6", gb10_env())
+    shown = select_row_profile(selected["facts"], selected["state"])
+    assert shown is not None and shown["profile_id"] == profile
+    assert (row["tier"], row["reasons"], row["gpus_min"], row["precision"]) == (
+        shown["tier"],
+        shown["reasons"],
+        shown["gpus_required"],
+        shown["precision"],
+    )
 
 
 def test_an_earlier_build_that_fits_by_the_record_of_the_next_one_is_the_row(

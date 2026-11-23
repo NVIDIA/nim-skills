@@ -47,9 +47,10 @@ runs and hands off nothing.
    record for the same profile ids could change the row: then it reads every image of the
    repository that select checks and fits each with the others' records, as select does
    (`tested_in_other_image`, `references/fit-rules.md`). When NGC stops answering during those
-   reads after an image read fits that select picks whatever the others record, the row is kept,
-   with `records_unread` true, and the stop still counts as a model that failed (Time and
-   failures). Each repository record gives the tags, CPU architectures, `canGuestPull` and the
+   reads, the images read are fitted with the records read, as select fits them; when one that
+   fits is select's pick whatever the others record, the row is kept, with `records_unread` true,
+   and the stop still counts as a model that failed (Time and failures). Each repository record
+   gives the tags, CPU architectures, `canGuestPull` and the
    card's Deployment Geography; the image list is read when
    the NIM can be pulled without a key. The row
    shows the image select would pick (choose.pick), with its verdict and `kind`, so a row and

@@ -2538,8 +2538,11 @@ def judge_with_records(
     run: ListRun,
 ) -> None:
     """Fit each image of the requested repository a list row read again, with the records of
-    the others (records_for), as select's judge_read does once it has read them all."""
+    the others read (records_for), as select's judge_read does once it has read them all, or
+    when NGC stops before. An image not read (NGC stopped first) is left out."""
     for candidate in own:
+        if candidate.image not in checks:
+            continue
         _, entry, result, repo = checks[candidate.image]
         metadata = documents.get(candidate.image)
         if result is None or not metadata:
@@ -2571,6 +2574,7 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
         return {"skip": "non_llm", "model": rid.removeprefix("nim/")}
     checks: dict[str, ListCheck] = {first.image: (first, entry, result, repo)}
     plan = [first]
+    own: list[choose.Candidate] = []
     complete = False
     stopped: ns.ScriptError | None = None
     records = records_matter(first, result, documents, run)
@@ -2617,12 +2621,14 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
             if not complete and all(candidate.image in checks for candidate in own):
                 judge_with_records(own, checks, documents, run)  # read in full: as select
         except ns.ScriptError as exc:
-            # NGC stopped while the row read images only for the records they lend: when the
-            # images read already give select's pick, the row is kept, marked (RowKept)
-            picked = exc.code in NGC_STOPS and pick_on_stop(
-                plan, checks, documents, run, rid, complete
-            )
-            if not picked:
+            # NGC stopped while the row read images only for the records they lend: the images
+            # read are fitted with the records read, as select fits them when NGC stops, and
+            # when they give select's pick, the row is kept, marked (RowKept)
+            if exc.code not in NGC_STOPS:
+                raise
+            if not complete:
+                judge_with_records(own, checks, documents, run)
+            if not pick_on_stop(plan, checks, documents, run, rid, complete):
                 raise
             stopped = exc
     checked = [checks[candidate.image] for candidate in plan if candidate.image in checks]
@@ -2675,10 +2681,11 @@ def pick_on_stop(
     rid: str,
     complete: bool,
 ) -> bool:
-    """Whether the images a list row read before NGC stopped give select's pick whatever the
-    images not read record: in select's order (plan), one that fits, every image before it read,
-    and none of them able to fit with more records (records_matter: an image of the repository
-    before all were read; another repository's image lends and takes none)."""
+    """Whether the images a list row read before NGC stopped, fitted with the records read
+    (judge_with_records), give select's pick whatever the images not read record: in select's
+    order (plan), one that fits, every image before it read, and none of them able to fit with
+    more records (records_matter: an image of the repository before all were read; another
+    repository's image lends and takes none)."""
     for candidate in plan:
         if candidate.image not in checks:
             return False
