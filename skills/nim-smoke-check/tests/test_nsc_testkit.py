@@ -5,10 +5,14 @@
 
 from __future__ import annotations
 
+import ast
 import base64
+import contextlib
 import http.client
 import json
 import os
+import queue
+import re
 import signal
 import socket
 import subprocess
@@ -252,6 +256,18 @@ def test_canned_routes_win_and_answer_in_order() -> None:
         assert call(nim.url, "/v1/chat/completions", ask(nim, "a"))[0] == 502
         assert call(nim.url, "/v1/chat/completions", ask(nim, "b"))[0] == 429
         assert call(nim.url, "/v1/chat/completions", ask(nim, "c"))[0] == 429
+
+
+def test_canned_json_bodies_keep_a_given_content_type() -> None:
+    """A dict or list body is sent as JSON: application/json by default, or the content type the
+    answer names (a gateway that labels JSON as text/plain)."""
+    cards = {"object": "list", "data": []}
+    routes = {"/v1/models": (200, cards, "text/plain"), "/v1/version": (200, ["x"])}
+    with kit.FakeNim(routes=routes) as nim:
+        status, headers, raw = call(nim.url, "/v1/models")
+        _, default, listed = call(nim.url, "/v1/version")
+    assert (status, headers["content-type"], json.loads(raw)) == (200, "text/plain", cards)
+    assert (default["content-type"], json.loads(listed)) == ("application/json", ["x"])
 
 
 def test_a_misspelt_knob_is_refused() -> None:
@@ -624,7 +640,7 @@ def test_require_key_answers_401_without_the_right_bearer() -> None:
     key = kit.fake_token()
     with kit.FakeNim(require_key=key) as nim:
         missing = call(nim.url, "/v1/models")
-        wrong = call(nim.url, "/v1/models", headers={"Authorization": "Bearer nope"})
+        wrong = call(nim.url, "/v1/models", headers={"Authorization": f"Bearer {key}x"})
         right = call(nim.url, "/v1/models", headers={"Authorization": f"Bearer {key}"})
         posted = chat(nim.url, ask(nim, "hi"), headers={"Authorization": f"Bearer {key}"})
     assert missing[0] == 401 and missing[1]["content-type"] == "text/plain"
@@ -720,6 +736,30 @@ def test_fake_tools_in_turn_answers_each_call_in_order(tmp_path: Path) -> None:
     assert json.loads(third.stdout) == ready and json.loads(fourth.stdout) == ready
     tools = kit.make_fake_tools(tmp_path, kubectl_fixtures=fixtures)
     assert run_tool(tools, "kubectl", *argv).returncode == 1, "new fixtures: the first turn again"
+
+
+def test_assert_scoped_takes_every_spelling_of_the_scope(tmp_path: Path) -> None:
+    tools = kit.make_fake_tools(tmp_path, kubectl_fixtures={"*": "x"})
+    for scope in (SCOPE, ["--context=lab", "--namespace=nim"], ["--context", "lab", "-nnim"],
+                  ["--context", "lab", "-n=nim", "--namespace", "nim"]):
+        run_tool(tools, "kubectl", "get", "pods", "-l", "app=llama", *scope)
+    run_tool(tools, "kubectl", "config", "get-contexts", "-o", "name")  # needs no scope
+    tools.assert_scoped("lab", "nim")
+
+
+@pytest.mark.parametrize("extra", [
+    ["--context", "prod"], ["--context=prod"], ["-n", "default"], ["--namespace", "default"],
+    ["--namespace=default"], ["-ndefault"], ["-n=default"],
+])
+def test_assert_scoped_refuses_a_second_context_or_namespace(
+    tmp_path: Path, extra: list[str]
+) -> None:
+    """kubectl uses the last value of a repeated flag: a call that names the expected scope and
+    then another one runs in the other one."""
+    tools = kit.make_fake_tools(tmp_path, kubectl_fixtures={"*": "x"})
+    run_tool(tools, "kubectl", "get", "pods", *SCOPE, *extra)
+    with pytest.raises(AssertionError, match="and another"):
+        tools.assert_scoped("lab", "nim")
 
 
 @pytest.mark.parametrize(
@@ -990,19 +1030,95 @@ def test_fake_keys_are_built_at_run_time_and_found_in_files(tmp_path: Path) -> N
     assert kit.files_containing(tmp_path, kit.fake_token()) == [tmp_path / "a" / "evidence.json"]
 
 
+def test_these_tests_hold_no_credential_literal() -> None:
+    """Keys, tokens and URL passwords here are built at run time (fake_key, fake_token), so no
+    secret-looking literal sits in the repository: no Authorization value or require_key is a
+    string literal, and no URL holds a password."""
+    password_url = re.compile(r"://[^/@\s:]+:[^/@\s]+@")
+    found = []
+    for path in (Path(kit.__file__), Path(__file__), kit.TESTS / "test_nsc_checks.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.keyword) and node.arg == "require_key":
+                values = [node.value]
+            elif isinstance(node, ast.Dict):
+                values = [value for key, value in zip(node.keys, node.values, strict=True)
+                          if isinstance(key, ast.Constant)
+                          and str(key.value).lower() in ("authorization", "require_key")]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                values = [node] if password_url.search(node.value) else []
+            else:
+                values = []
+            found += [(path.name, value.lineno) for value in values
+                      if isinstance(value, ast.Constant) and isinstance(value.value, str)]
+    assert found == []
+
+
 # --- serve mode -----------------------------------------------------------------------------------
+
+START_TIMEOUT = 30.0  # seconds a server process gets to print its ready line
+
+
+def start_server(argv: list[str], env: dict[str, str] | None = None,
+                 timeout: float = START_TIMEOUT) -> tuple[subprocess.Popen[str], str]:
+    """Start a server process and return it with the "url" of its ready line, the JSON object
+    it prints once it listens. The wait is bounded: on no line in time, an exit before it or a
+    line that is not that JSON, the process is killed and reaped, then the test fails."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=kit.child_env(env))
+    out, err = proc.stdout, proc.stderr
+    assert out is not None and err is not None
+    lines: queue.Queue[str] = queue.Queue()
+    reader = threading.Thread(target=lambda: lines.put(out.readline()), daemon=True)
+    reader.start()
+    url: Any = None
+    try:
+        line = lines.get(timeout=timeout)
+    except queue.Empty:
+        problem = f"no ready line within {timeout:g} s"
+    else:
+        with contextlib.suppress(ValueError, TypeError, KeyError):
+            url = json.loads(line)["url"]
+        problem = f"not a ready line: {line!r}" if line else "it exited before its ready line"
+    finally:
+        if not isinstance(url, str):  # an interrupt too: never leave the child running
+            proc.kill()
+            proc.wait(timeout=10)
+            reader.join(timeout=10)
+    if isinstance(url, str):
+        return proc, url
+    with out, err:
+        raise AssertionError(f"the server did not start: {problem}\n{err.read()}")
 
 
 def serve(*args: str, env: dict[str, str] | None = None) -> tuple[subprocess.Popen[str], str]:
-    proc = subprocess.Popen(
-        [sys.executable, "-I", "-B", kit.__file__, "serve", "--port", "0", *args],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env=kit.child_env(env),
-    )
-    assert proc.stdout is not None
-    line = proc.stdout.readline()
-    assert line, proc.stderr.read() if proc.stderr else ""
-    return proc, json.loads(line)["url"]
+    return start_server(
+        [sys.executable, "-I", "-B", kit.__file__, "serve", "--port", "0", *args], env)
+
+
+def test_start_server_kills_and_reaps_a_child_that_does_not_get_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait for the ready line is bounded. A child that prints nothing in time, prints
+    another line or exits first is killed and reaped before the test fails, so no server is
+    left running; its stderr is in the failure."""
+    started: list[subprocess.Popen[str]] = []
+    real_popen = subprocess.Popen
+
+    def popen(*args: Any, **kwargs: Any) -> subprocess.Popen[str]:
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    sleep = "import time; time.sleep(60)"
+    for code, problem in ((sleep, "no ready line within 1 s"),
+                          (f"print('starting', flush=True); {sleep}", "not a ready line: 'start"),
+                          ("import sys; sys.exit('bad knob')", "exited before its ready line")):
+        began = time.monotonic()
+        with pytest.raises(AssertionError, match=problem) as info:
+            start_server([sys.executable, "-I", "-c", code], timeout=1)
+        assert time.monotonic() - began < 30, code
+        assert started[-1].returncode is not None, code  # killed and reaped
+    assert "bad knob" in str(info.value)
 
 
 def test_serve_mode_answers_with_its_knobs_until_terminated() -> None:
@@ -1022,11 +1138,11 @@ def test_serve_mode_answers_with_its_knobs_until_terminated() -> None:
 
 
 def test_serve_mode_key_from_a_variable_and_bad_knobs() -> None:
-    name = "NSC_FAKE_GATE"
-    proc, url = serve("--model", "m/x", "--require-key-env", name, env={name: "gate-value"})
+    name, key = "NSC_FAKE_GATE", kit.fake_token()
+    proc, url = serve("--model", "m/x", "--require-key-env", name, env={name: key})
     try:
         assert call(url, "/v1/models")[0] == 401
-        assert call(url, "/v1/models", headers={"Authorization": "Bearer gate-value"})[0] == 200
+        assert call(url, "/v1/models", headers={"Authorization": f"Bearer {key}"})[0] == 200
     finally:
         proc.send_signal(signal.SIGINT)
         assert proc.wait(timeout=10) == 0

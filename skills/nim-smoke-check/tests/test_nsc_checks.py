@@ -130,9 +130,29 @@ def evidence_json(ev: nc.Evidence, path: str) -> dict[str, Any]:
     return json.loads((ev.out_dir / path).read_text(encoding="utf-8"))
 
 
+def read_request(conn: socket.socket) -> bool:
+    """Read one HTTP request (the head, then a Content-Length body) from `conn`. False when the
+    client closes the connection first: recv() then returns b"" at once, again and again."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        more = conn.recv(65536)
+        if not more:
+            return False
+        data += more
+    head, _, rest = data.partition(b"\r\n\r\n")
+    found = re.search(rb"(?i)content-length:\s*(\d+)", head)
+    while found and len(rest) < int(found.group(1)):
+        more = conn.recv(65536)
+        if not more:
+            return False
+        rest += more
+    return True
+
+
 @contextlib.contextmanager
 def raw_server(reply: bytes) -> Iterator[str]:
-    """A server that reads one HTTP request per connection, writes `reply` and closes."""
+    """A server that reads one HTTP request per connection, writes `reply` and closes. A
+    connection closed before its request is complete gets no reply."""
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     sock.listen(8)
@@ -147,15 +167,9 @@ def raw_server(reply: bytes) -> Iterator[str]:
                 continue
             with conn:
                 conn.settimeout(2)
-                data = b""
                 with contextlib.suppress(OSError):
-                    while b"\r\n\r\n" not in data:
-                        data += conn.recv(65536)
-                    head, _, rest = data.partition(b"\r\n\r\n")
-                    found = re.search(rb"(?i)content-length:\s*(\d+)", head)
-                    while found and len(rest) < int(found.group(1)):
-                        rest += conn.recv(65536)
-                    conn.sendall(reply)
+                    if read_request(conn):
+                        conn.sendall(reply)
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -633,12 +647,14 @@ def test_evidence_walkers_keep_no_value_nested_past_the_walk_limit() -> None:
 
 def test_evidence_record_is_pure_and_keeps_text_bodies() -> None:
     res = nsc.HttpResult(502, {"content-type": "text/html"}, b"<html>bad gateway</html>", 3.0)
-    request = {"method": "POST", "url": "http://u:p@127.0.0.1:1/v1/chat/completions",
-               "headers": {"authorization": "token-without-bearer", "Accept": "x"},
+    token = kit.fake_token()  # the URL password, and the header value without "Bearer "
+    request = {"method": "POST", "url": f"http://u:{token}@127.0.0.1:1/v1/chat/completions",
+               "headers": {"authorization": token, "Accept": "x"},
                "body": {"messages": [{"content": "data:image/png;base64,iVBORw0KGgo="}]}}
     record = nc.evidence_record("chat", 2, request, res, {"role": "retry"})
     assert record["request"]["url"] == "http://127.0.0.1:1/v1/chat/completions"
     assert record["request"]["headers"]["authorization"] == "***"
+    assert token not in json.dumps(record)
     assert record["request"]["body"]["messages"][0]["content"]["media_type"] == "image/png"
     assert record["response_text"] == "<html>bad gateway</html>"
     assert record["attempt"] == 2 and record["parsed"] == {"role": "retry"}
@@ -755,7 +771,7 @@ def test_the_key_goes_only_to_the_scheme_host_and_port_of_the_url(ev: nc.Evidenc
     saved = [path.read_text("utf-8") for path in ev.folder.glob("*.json")]
     assert saved and not any(key in text for text in saved)
     ep = endpoint("http://gateway.example.com/prefix",
-                  headers={"Authorization": "Bearer x", "X-Other": "1"})
+                  headers={"Authorization": f"Bearer {key}", "X-Other": "1"})
     for url in ("http://gateway.example.com/prefix/v1/models",
                 "http://GATEWAY.example.com:80/other/v1/health/live"):
         assert ep.headers_for(url) == ep.headers and ep.sends_key_to(url), url
@@ -1026,7 +1042,7 @@ def test_chat_reasoning_model_with_a_small_budget_warns(ev: nc.Evidence) -> None
     ({"routes": chat_route((429, {"detail": "Too Many Requests"}))}, "rate_limited"),
     ({"routes": chat_route((410, {"title": "Gone", "detail": "end of life"}))},
      "model_end_of_life"),
-    ({"require_key": "secret-value-0000"}, "unauthorized"),
+    ({"require_key": kit.fake_token()}, "unauthorized"),
 ])
 def test_chat_failures(ev: nc.Evidence, knobs: dict[str, Any], reason: str) -> None:
     with kit.FakeNim(**knobs) as nim:
@@ -1044,12 +1060,14 @@ def test_chat_model_not_served(ev: nc.Evidence) -> None:
 
 
 def test_unauthorized_says_whether_a_key_was_sent(ev: nc.Evidence) -> None:
-    with kit.FakeNim(require_key="right-key-000000") as nim:
+    key = kit.fake_token()
+    with kit.FakeNim(require_key=key) as nim:
         without = nc.check_chat(endpoint(nim.url), ev, nim.model)
-        wrong = nc.check_chat(endpoint(nim.url, headers={"Authorization": "Bearer wrong-key-1"}),
+        wrong = nc.check_chat(endpoint(nim.url, headers={"Authorization": f"Bearer {key}x"}),
                               ev, nim.model)
     assert "--api-key-env" in expect(without, nc.FAIL, "unauthorized").message
     assert "refused" in expect(wrong, nc.FAIL, "unauthorized").message
+    assert kit.files_containing(ev.out_dir, key) == []  # the refused key is masked too
 
 
 # --- transport failures (every check shares them) ------------------------------------------------
@@ -1079,6 +1097,25 @@ def test_transport_connection_lost_on_a_short_body(ev: nc.Evidence) -> None:
              b"Connection: close\r\n\r\n{\"id\": \"chatcmpl-1\", \"obj")
     with raw_server(reply) as url:
         expect(nc.check_chat(endpoint(url), ev, MODEL), nc.FAIL, "connection_lost")
+
+
+def test_raw_server_drops_a_request_cut_short_and_answers_the_next() -> None:
+    """A client that hangs up before its request is complete gets no reply, and the server goes
+    on to the next connection. Before, the read loop took recv()'s b"" as no data yet and spun
+    forever, so the next client got nothing."""
+    reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+    with raw_server(reply) as url:
+        address = ("127.0.0.1", int(url.rsplit(":", 1)[1]))
+        for cut in (b"POST / HTTP/1.1\r\nHost: x",  # in the head
+                    b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}"):  # in the body
+            with socket.create_connection(address, timeout=5) as client:
+                client.sendall(cut)
+                client.shutdown(socket.SHUT_WR)
+                assert client.recv(1024) == b""  # closed, with no reply
+        with socket.create_connection(address, timeout=5) as client:
+            client.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            answer = b"".join(iter(functools.partial(client.recv, 1024), b""))
+    assert answer == reply
 
 
 def test_transport_response_too_large(ev: nc.Evidence, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2139,12 +2176,101 @@ def test_checks_md_routes_rule_lists_every_get_a_run_sends(tmp_path: Path) -> No
     assert {"/health", "/v1/models/ID", "/v1/chat/completions"} <= listed
 
 
+def _strings(node: ast.AST) -> set[str]:
+    return {n.value for n in ast.walk(node) if isinstance(n, ast.Constant)
+            and isinstance(n.value, str)}
+
+
+def _columns(names: list[str], rows: list[ast.expr]) -> dict[str, list[ast.expr]]:
+    """The values each name takes in a literal table of rows."""
+    columns: dict[str, list[ast.expr]] = {name: [] for name in names}
+    for row in rows:
+        if isinstance(row, ast.Call) and getattr(row.func, "attr", None) == "param":
+            values = row.args
+        elif len(names) > 1 and isinstance(row, (ast.Tuple, ast.List)):
+            values = row.elts
+        else:
+            values = [row]
+        for name, value in zip(names, values, strict=False):
+            columns[name].append(value)
+    return columns
+
+
+def _tables(test: ast.FunctionDef) -> list[dict[str, list[ast.expr]]]:
+    """The literal tables a test walks: its parametrize lists and its `for x, y in (...)` loops."""
+    tables = []
+    for decorator in test.decorator_list:
+        if (isinstance(decorator, ast.Call) and getattr(decorator.func, "attr", None)
+                == "parametrize" and len(decorator.args) == 2
+                and isinstance(decorator.args[1], (ast.List, ast.Tuple))):
+            with contextlib.suppress(ValueError):
+                spec = ast.literal_eval(decorator.args[0])
+                names = [n.strip() for n in spec.split(",")] if isinstance(spec, str) else spec
+                tables.append(_columns(list(names), decorator.args[1].elts))
+    for loop in ast.walk(test):
+        if isinstance(loop, ast.For) and isinstance(loop.iter, (ast.List, ast.Tuple)):
+            targets = loop.target.elts if isinstance(loop.target, ast.Tuple) else [loop.target]
+            names = [t.id if isinstance(t, ast.Name) else "" for t in targets]
+            tables.append(_columns(names, loop.iter.elts))
+    return tables
+
+
+def asserted_strings(source: str) -> set[str]:
+    """The string literals the tests in `source` assert: the reason argument of expect(), a
+    literal in an assert statement, and the values a parametrize column or a loop variable
+    takes when the test passes its name to one of those. A docstring or a request input does
+    not count."""
+    found: set[str] = set()
+    for test in ast.walk(ast.parse(source)):
+        if not isinstance(test, ast.FunctionDef):
+            continue
+        checked: list[ast.AST] = []
+        for node in ast.walk(test):
+            if isinstance(node, ast.Assert):
+                checked.append(node.test)
+            elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "expect":
+                checked += node.args[2:3] + [k.value for k in node.keywords if k.arg == "reason"]
+        names = {n.id for part in checked for n in ast.walk(part) if isinstance(n, ast.Name)}
+        for part in checked:
+            found |= _strings(part)
+        for table in _tables(test):
+            for name, values in table.items():
+                if name in names:
+                    found |= {text for value in values for text in _strings(value)}
+    return found
+
+
 def test_every_reason_code_has_a_test() -> None:
-    """Each reason a check reports appears in a test of this file (as an expected reason)."""
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    literals = {node.value for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-    assert set(nc.REASONS) - literals == set()
+    """Each reason a check reports is asserted by a test of this file (see asserted_strings)."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert set(nc.REASONS) - asserted_strings(source) == set()
+
+
+def test_reason_coverage_counts_only_asserted_reasons() -> None:
+    """A reason named only in a docstring, a request input, or a parametrize column or loop
+    variable the test never asserts is not covered: before, any string literal counted."""
+    source = '''
+@pytest.mark.parametrize(("body", "reason"), [({"type": "param_input"}, "param_reason")])
+def test_one(body, reason):
+    """Mentions docstring_only."""
+    result = run(body)
+    expect(result, "fail", reason)
+    expect(run({"type": "request_input"}), "fail", "expect_reason")
+    assert result.reason == "assert_reason"
+    for status, why in ((403, "loop_reason"),):
+        expect(run(status), "fail", why)
+
+
+@pytest.mark.parametrize("reason", ["column_not_asserted"])
+def test_two(reason):
+    run(reason)
+    for body in ({"type": "loop_input"},):
+        run(body)
+'''
+    found = asserted_strings(source)
+    assert {"param_reason", "expect_reason", "assert_reason", "loop_reason"} <= found
+    assert found.isdisjoint({"docstring_only", "param_input", "request_input",
+                             "column_not_asserted", "loop_input", "fail"})
 
 
 def test_reason_table_and_messages_are_consistent() -> None:
