@@ -161,7 +161,8 @@ def get_json(
 
     Retries with back-off (delay, 2*delay) on 429, 5xx (except statuses in `no_retry`), timeouts
     and connection errors; never on other 4xx. After the last attempt an HTTP answer is returned
-    as is; no HTTP answer at all raises ScriptError `ngc_unreachable` (exit 4). A success whose
+    as is; no HTTP answer at all raises ScriptError `ngc_unreachable` (exit 4). An error answer
+    whose body cannot be read still counts by its status (its body is then {}). A success whose
     body is not JSON, or a redirect (never followed), raises `ngc_bad_response` (exit 4), without
     a retry. `timeout` and `attempts` default to SETTINGS'. With SETTINGS.cache, an answer it
     holds is returned without a request, and each answer is offered to it (it keeps what it may).
@@ -196,15 +197,12 @@ def _request(
             time.sleep(delay)
         request = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with _SLOTS, ns.open_url(request, timeout) as response:
-                status, raw = int(response.status), response.read()
-            return status, _parse_ok(raw, url)
-        except urllib.error.HTTPError as exc:
-            status, body = int(exc.code), _parse_body(exc.read())
-            location = exc.headers.get("Location") if exc.headers else None
-            exc.close()
+            status, raw, location = _send(request, timeout)
+            if 200 <= status < 300:
+                return status, _parse_ok(raw, url)
+            body = _parse_body(raw)
             if 300 <= status < 400:
-                raise _redirected(url, status, location) from None
+                raise _redirected(url, status, location)
             if status not in RETRY_STATUSES or status in no_retry or attempt == attempts - 1:
                 return status, body
             last_problem = _with_request_id(f"HTTP {status}", body)
@@ -225,6 +223,26 @@ def _request(
         "then run the command again",
         ns.EXIT_EXTERNAL,
     )
+
+
+def _send(request: urllib.request.Request, timeout: float) -> tuple[int, bytes, str | None]:
+    """(HTTP status, body, Location header) of one request, which keeps its slot until its answer
+    is read and closed. An error answer (urllib's HTTPError) is returned too. Its body is read only
+    for its requestId, so a body that cannot be read (cut short, or timed out after the status
+    line) is b"" and the status still counts."""
+    with _SLOTS:
+        try:
+            with ns.open_url(request, timeout) as response:
+                return int(response.status), response.read(), None
+        except urllib.error.HTTPError as exc:
+            location = exc.headers.get("Location") if exc.headers else None
+            try:
+                raw = exc.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            finally:
+                exc.close()
+            return int(exc.code), raw, location
 
 
 RATE_LIMITED_FIX = (
@@ -464,17 +482,19 @@ def _count(body: dict[str, Any], key: str) -> int | None:
 class Catalog:
     """The NIM containers of the catalog (CONTAINER groups only, one per resource id: resourceId,
     orgName, teamName, name, displayName), how many the catalog says it has, the pages it has that
-    were not read (more than CATALOG_PAGES, or a later page that failed), and how many NIMs it
-    counts but did not give (`missing`)."""
+    were not read (more than CATALOG_PAGES, or a later page that failed), how many NIMs it
+    counts but did not give (`missing`), and how many rows it gave without a resource id, which
+    cannot be checked (`unusable`)."""
 
     resources: list[dict[str, Any]]
     total: int | None
     unread_pages: int = 0
     missing: int = 0
+    unusable: int = 0
 
     @property
     def complete(self) -> bool:
-        return not self.unread_pages and not self.missing
+        return not self.unread_pages and not self.missing and not self.unusable
 
 
 def catalog_resources(body: dict[str, Any]) -> list[dict[str, Any]] | None:
@@ -500,10 +520,12 @@ def list_catalog(page_size: int = CATALOG_PAGE_SIZE, max_pages: int = CATALOG_PA
     counts twice: resultTotal counts what the pages give), says more remain (an empty page does not
     end that), at most `max_pages` in all. Page 0 not answered with 200 is ngc_http_error (exit 4),
     in a shape the scripts do not read ngc_bad_response, and no answer is ngc_unreachable; a later
-    page that fails ends the reading, and what was not read is counted (unread_pages, missing)."""
+    page that fails ends the reading, and what was not read is counted (unread_pages, missing), as
+    are the rows without a resourceId (unusable)."""
     seen: set[str] = set()
     resources: list[dict[str, Any]] = []
     given = 0  # resources the pages gave, before duplicates are dropped
+    unusable = 0  # rows the pages gave without a resourceId: counted in given, never checked
     total: int | None = None
     page_total: int | None = None
     page = 0
@@ -532,7 +554,9 @@ def list_catalog(page_size: int = CATALOG_PAGE_SIZE, max_pages: int = CATALOG_PA
         given += len(found)
         for resource in found:
             rid = resource.get("resourceId")
-            if isinstance(rid, str) and rid not in seen:
+            if not isinstance(rid, str):
+                unusable += 1
+            elif rid not in seen:
                 seen.add(rid)
                 resources.append(resource)
         total = _count(body, "resultTotal") if _count(body, "resultTotal") is not None else total
@@ -543,12 +567,13 @@ def list_catalog(page_size: int = CATALOG_PAGE_SIZE, max_pages: int = CATALOG_PA
             break
     unread = max(page_total - page, 0) if page_total else 0
     missing = max(total - given, 0) if total is not None else 0
-    return Catalog(resources, total, unread, missing)
+    return Catalog(resources, total, unread, missing, unusable)
 
 
 def get_repo(resource_id: str) -> dict[str, Any] | None:
     """The public repository object, or None when NGC has no such repository (404). A 200 with
-    neither a name nor a tags list is `ngc_bad_response`, never a repository with no tags."""
+    neither a name nor a tags list, or with tags that are not a list, is `ngc_bad_response`, never
+    a repository with no tags."""
     status, body = get_json("/repos/" + urllib.parse.quote(resource_id, safe="/"))
     if status == 404:
         return None
@@ -558,7 +583,8 @@ def get_repo(resource_id: str) -> dict[str, Any] | None:
         raise ns.ScriptError(
             "ngc_bad_response",
             _with_request_id(
-                f"NGC answered HTTP 200 for repository {resource_id} without its name or tags",
+                f"NGC answered HTTP 200 for repository {resource_id} without its name or tags, "
+                "or with tags that are not a list",
                 body,
             ),
             BAD_RESPONSE_FIX,
@@ -568,10 +594,15 @@ def get_repo(resource_id: str) -> dict[str, Any] | None:
 
 
 def is_repo_record(body: object) -> bool:
-    """A repository record has a name or a tags list."""
-    return isinstance(body, dict) and (
-        isinstance(body.get("name"), str) or isinstance(body.get("tags"), list)
-    )
+    """A repository record has a name or a tags list, and tags only as a list: a number cannot be
+    read, and a string would be read one character at a time. With no tags (none, or null),
+    choose_tag uses its latestTag."""
+    if not isinstance(body, dict):
+        return False
+    tags = body.get("tags")
+    if tags is not None and not isinstance(tags, list):
+        return False
+    return isinstance(body.get("name"), str) or isinstance(tags, list)
 
 
 def has_envelope(body: object) -> bool:
@@ -785,10 +816,22 @@ def newest_version(tags: list[str], digests: Digests | None = None) -> str | Non
     `1.8` points to `1.8.3-variant`, so it wins over the plain `1.8.1`. Only major.minor aliases
     count here: `1` can point to a build for one GPU (`1.8.0-RTX`). `digests` (tag -> image digest,
     from the public image list) tell what an alias stands for; without them the version numbers do.
+    An alias with a prerelease's digest (`2` is the image of 2.0.0-rc1) counts as that prerelease,
+    so it is chosen only when no plain tag and no tag for any GPU is left.
     """
     ordered = version_tags(tags)
-    plain = [tag for tag in ordered if (key := version_key(tag)) is not None and key[1] == 1]
-    candidates = plain or [tag for tag in ordered if is_general(tag)] or ordered
+    prerelease_aliases = {
+        tag
+        for tag in ordered
+        if not is_build(tag) and is_prerelease(alias_target(tag, tags, digests) or tag)
+    }
+    plain = [
+        tag
+        for tag in ordered
+        if (key := version_key(tag)) is not None and key[1] == 1 and tag not in prerelease_aliases
+    ]
+    general = [tag for tag in ordered if is_general(tag) and tag not in prerelease_aliases]
+    candidates = plain or general or ordered
     if not candidates:
         return None
     chosen = candidates[0]

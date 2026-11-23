@@ -10,7 +10,9 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import ngc_api
@@ -281,6 +283,21 @@ def test_the_image_digests_say_what_an_alias_stands_for() -> None:
     assert ngc_api.alias_target("1.8-RTX", ["1.8.0-RTX", "1.5.2"]) == "1.8.0-RTX"
 
 
+def test_an_alias_with_the_digest_of_a_prerelease_is_not_chosen_on_its_own() -> None:
+    """`2` with the digest of 1.8.2-rc1 is that prerelease, a test build: with no tag asked for,
+    the stable 1.8.1 is chosen. Asked for by its exact tag, the prerelease is still used."""
+    tags = ["2", "1.8.1", "1.8.2-rc1"]
+    digests = {"2": "sha256:rc", "1.8.2-rc1": "sha256:rc", "1.8.1": "sha256:stable"}
+    repo = {"tags": tags}
+    assert ngc_api.newest_version(tags, digests) == "1.8.1"
+    assert ngc_api.choose_tag(repo, None, digests) == ("1.8.1", "newest_version", [])
+    assert ngc_api.choose_tag(repo, "1.8.2-rc1", digests) == ("1.8.2-rc1", "requested", [])
+    # a build for any GPU wins over it too; with no other tag, the prerelease is still chosen
+    other = {"2": "sha256:rc", "2.0.0-rc1": "sha256:rc"}
+    assert ngc_api.newest_version(["2", "1.9.0-variant", "2.0.0-rc1"], other) == "1.9.0-variant"
+    assert ngc_api.newest_version(["2", "2.0.0-rc1"], other) == "2.0.0-rc1"
+
+
 # nim/meta/llama-3.1-8b-instruct-pb6 on 2026-11-04 (latestTag 2.0.4-pb6.10)
 PB6_TAGS = [
     "2.0.4-pb6.10", "2.0.4-pb6.9", "2.0.4-pb6.8", "2.0.4-pb6.8.1", "latest", "2.0.4-pb6.7",
@@ -452,14 +469,57 @@ def test_get_json_retries_429_not_404(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_unreachable_raises_after_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the port stays bound, so no other program can take it, and nothing listens: each attempt
+    # is refused
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    set_ngc_base(monkeypatch, f"http://127.0.0.1:{port}/v2")
-    with pytest.raises(ns.ScriptError) as info:
-        ngc_api.get_json("/repos/x", timeout=2)
+        set_ngc_base(monkeypatch, f"http://127.0.0.1:{sock.getsockname()[1]}/v2")
+        with pytest.raises(ns.ScriptError) as info:
+            ngc_api.get_json("/repos/x", timeout=2)
     assert (info.value.code, info.value.exit_code) == ("ngc_unreachable", ns.EXIT_EXTERNAL)
     assert "3 attempts" in info.value.message
+
+
+@pytest.mark.parametrize("stalls", [False, True], ids=["cut-short", "timed-out"])
+def test_a_503_whose_body_cannot_be_read_is_still_retried(
+    monkeypatch: pytest.MonkeyPatch, stalls: bool
+) -> None:
+    """NGC sends the status line and headers of a 503, then its body is cut short or stops coming
+    (the read times out). The status still counts: the request is retried, and the next answer is
+    used."""
+    release = threading.Event()
+    paths: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            paths.append(self.path)
+            if len(paths) > 1:
+                data = b'{"x": 1}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(503)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b'{"requestStatus"')  # 16 of the 100 bytes
+            if stalls:
+                release.wait(10)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        set_ngc_base(monkeypatch, f"http://127.0.0.1:{server.server_address[1]}/v2")
+        assert ngc_api.get_json("/a", timeout=1) == (200, {"x": 1})
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+    assert paths == ["/v2/a", "/v2/a"]
 
 
 def test_get_repo(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -508,6 +568,29 @@ def test_a_repository_record_needs_a_name_or_tags(monkeypatch: pytest.MonkeyPatc
         with pytest.raises(ns.ScriptError) as info:
             ngc_api.get_repo(REPO_ID)
     assert (info.value.code, info.value.exit_code) == ("ngc_bad_response", ns.EXIT_EXTERNAL)
+
+
+def test_a_repository_record_with_tags_that_are_not_a_list_is_a_bad_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A number cannot be read as tags, and a string would be read one character at a time
+    (`1.2.3` gave the tag `3`). A record with no tags, or null ones, still uses its latestTag."""
+    routes = {
+        "/v2/repos/nim/acme/number": (200, {"name": "number", "tags": 7}),
+        "/v2/repos/nim/acme/text": (200, {"name": "text", "tags": "1.2.3"}),
+        "/v2/repos/nim/acme/none": (200, {"name": "none", "latestTag": "1.0.0"}),
+        "/v2/repos/nim/acme/null": (200, {"name": "null", "tags": None, "latestTag": "1.0.0"}),
+    }
+    with serve(routes) as fake:
+        set_ngc_base(monkeypatch, fake.base)
+        for rid in ("nim/acme/number", "nim/acme/text"):
+            with pytest.raises(ns.ScriptError) as info:
+                ngc_api.get_repo(rid)
+            assert (info.value.code, info.value.exit_code) == ("ngc_bad_response", ns.EXIT_EXTERNAL)
+        for rid in ("nim/acme/none", "nim/acme/null"):
+            repo = ngc_api.get_repo(rid)
+            assert repo is not None
+            assert ngc_api.choose_tag(repo, None)[:2] == ("1.0.0", "latest_tag_field")
 
 
 def test_get_images(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -588,7 +671,7 @@ def test_parse_search_fixture() -> None:
     assert llama == {
         "resource_id": REPO_ID,
         "name": "llama-3.1-8b-instruct",
-        "display_name": llama["display_name"],
+        "display_name": "Llama-3.1-8B-Instruct",
         "latest_tag": "latest",
         "nvaie_supported": True,
         "experimental": False,
@@ -609,6 +692,32 @@ def test_search_request(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent["query"] == "llama 3.1 8b"
     assert sent["filters"] == [{"field": "nvidia_nim", "value": "nimmcro_nvidia_nim"}]
     assert sent["pageSize"] == 25 and sent["page"] == 0
+
+
+CATALOG_ROW = {"resourceId": REPO_ID, "orgName": "nim", "name": "llama-3.1-8b-instruct"}
+
+
+@pytest.mark.parametrize(
+    ("rows", "unusable"),
+    [
+        ([CATALOG_ROW, {"name": "no-id"}, {"resourceId": 7, "name": "id-not-text"}], 2),
+        ([CATALOG_ROW, CATALOG_ROW], 0),
+    ],
+    ids=["rows-without-a-resource-id", "the-same-resource-twice"],
+)
+def test_a_catalog_row_without_a_resource_id_leaves_the_catalog_partial(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], unusable: int
+) -> None:
+    """NGC counts each row it gives. A row without a resourceId cannot be checked, so the catalog
+    is not complete and the list says it is partial; a resource given twice is still read in
+    full."""
+    body = {"results": [{"groupValue": "CONTAINER", "resources": rows}], "resultTotal": len(rows)}
+    with serve({"/v2/search/catalog/resources/CONTAINER": (200, body)}) as fake:
+        set_ngc_base(monkeypatch, fake.base)
+        catalog = ngc_api.list_catalog()
+    assert catalog.resources == [CATALOG_ROW] and len(fake.requests) == 1
+    assert catalog.complete is (unusable == 0)
+    assert catalog.unusable == unusable
 
 
 # --- script entry point --------------------------------------------------------------------------
