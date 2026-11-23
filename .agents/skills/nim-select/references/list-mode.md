@@ -46,8 +46,11 @@ runs and hands off nothing.
    most 6, and no more after the first that fits, unless the tests the repository's other images
    record for the same profile ids could change the row: then it reads every image of the
    repository that select checks and fits each with the others' records, as select does
-   (`tested_in_other_image`, `references/fit-rules.md`). Each repository record gives the tags, CPU
-   architectures, `canGuestPull` and the card's Deployment Geography; the image list is read when
+   (`tested_in_other_image`, `references/fit-rules.md`). When NGC stops answering during those
+   reads after an image read fits that select picks whatever the others record, the row is kept,
+   with `records_unread` true, and the stop still counts as a model that failed (Time and
+   failures). Each repository record gives the tags, CPU architectures, `canGuestPull` and the
+   card's Deployment Geography; the image list is read when
    the NIM can be pulled without a key. The row
    shows the image select would pick (choose.pick), with its verdict and `kind`, so a row and
    select agree (a test holds them to that). When the newest image's metadata cannot be read, only
@@ -70,6 +73,7 @@ runs and hands off nothing.
 | `needs_busy_gpus` | host: the row needs more GPUs than are idle now (How rows are judged) |
 | `geography`, `region_excluded` | the card's Deployment Geography, and whether it excludes `--region` (Region) |
 | `variant_of` | the base model's newest image, when the row shows a hardware variant |
+| `records_unread` | only on a row kept when NGC stopped answering while the list read the repository's other images for their records: true. The image is select's pick, but select reads them all and may recommend another of its profiles; a note says so |
 | `next` | `select`: the step for the row the user picks |
 | `ngc_image`, `registry_gpus` | CND rows only (A CND list) |
 
@@ -81,8 +85,9 @@ order: `fits` (fewest GPUs first), `unknown` (grouped by `reasons`), `does_not_f
 To keep the agent's context small, the JSON object on stdout carries every fact but, in `rows`,
 only the `fits` and `unknown` rows, brief: `model`, `image`, `verdict`, `reasons`, `gpus_min`,
 `gpu_type` (`fits`: also `precision`, `backend`), and only the marks that say something
-(`needs_ngc_key`, `needs_busy_gpus` and `region_excluded` when true, `kind` when not `newest`,
-`variant_of`, `pinned` when false, `geography` when not `Global`, `ngc_image`, `registry_gpus`).
+(`needs_ngc_key`, `needs_busy_gpus`, `region_excluded` and `records_unread` when true, `kind` when
+not `newest`, `variant_of`, `pinned` when false, `geography` when not `Global`, `ngc_image`,
+`registry_gpus`).
 `facts.other_rows` names the models of the other rows, by verdict. `--out FILE` saves every row
 with every field, and `facts.rows_file` names that file: read it only when the user asks about a
 row that was not printed, or for a list from before this conversation (SKILL.md, Locality). On

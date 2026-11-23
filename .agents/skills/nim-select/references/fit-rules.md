@@ -48,10 +48,13 @@ repository, such as `<repo>-dgx-spark`, lends none and takes none) or ids, howev
 profiles. The repository's own tag for a GPU (`1.8.0-RTX`) is an image of that repository: it
 lends and takes records as the others do. A select of one image (a tag named) and `fit` read the
 other images a select without a tag checks, for their records alone, so an image gets the same
-verdict however it is checked; `--max-images` limits those images too. A CND select and `fit
---metadata-file` read none. An image whose metadata could not be read lends nothing, and a note
-says so. A record is a test of that profile on this GPU, not of this image's runtime: the NIM's
-start is still its first real check.
+verdict however it is checked; `--max-images` counts the image named among them (`--max-images
+1`: that image alone). A CND select and `fit --metadata-file` read none. An image whose metadata
+could not be read lends nothing, and a note says so; when NGC stops answering (`ngc_unreachable`,
+`ngc_rate_limited`) while they are looked for or read, no more is asked of it, and the image named
+is still judged, with the records read, and a note says which were not. A record is a test of
+that profile on this GPU, not of this image's runtime: the NIM's start is still its first real
+check.
 
 Only `direct` and `tested` profiles can be `fits`. The metadata is a screen before the pull; only
 the image can confirm a profile, with its `list-model-profiles` after the pull. The hand-off asks for
@@ -278,7 +281,8 @@ VRAM, is `unknown`; on GB10 (arm64), llama-3.1-nemotron-nano-vl-8b-v1:1.3.1 is a
 `image_choice.reason` says why in one sentence, with the checks each unknown image left open
 (`images_considered[].reasons`). No candidate with published metadata: exit 3 `no_metadata`. Every
 candidate's metadata failed: exit 4 with that error. `ngc_unreachable` stops the command (exit 4)
-and keeps the images already checked in `images_considered`.
+and keeps the images already checked in `images_considered`, but not while other images are read
+only for their records (GPU match).
 
 ## The hand-off
 `facts.handoff` is written for the profile that fits, or for `best_unconfirmed` when the verdict is
@@ -315,7 +319,10 @@ is:
   that select checks (`gpu_not_tested`). So it is `unknown`, never `fits`.
 
 A note in `facts.notes` says how to offer it and the select to run on a yes. `facts.alternative`
-null: offer no other profile this way.
+null: offer no other profile this way. With more than one GPU type, no profile of a hardware
+variant in another repository is named, from another image or the chosen one: the select a note
+gives reads that repository's other images for their records, which this select did not read,
+so it could hand the profile off on another GPU type than the one the user confirmed.
 - Report the recommended profile as select gives it. The alternative never replaces it and is
   never counted with the `fits` profiles of the chosen image.
 - Offer it in the confirm question, after the question for the recommended profile, with its

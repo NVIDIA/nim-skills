@@ -2766,6 +2766,68 @@ def test_an_image_whose_metadata_could_not_be_read_lends_no_record_and_a_note_sa
     assert not any(n.startswith("Could not read the metadata") for n in payload["facts"]["notes"])
 
 
+TOO_MANY = (429, {"requestStatus": {"statusCode": "TOO_MANY_REQUESTS", "requestId": "r-429"}})
+
+
+@pytest.mark.parametrize("stop", [CLOSE, TOO_MANY], ids=["unreachable", "rate_limited"])
+@pytest.mark.parametrize("where", ["records", "search"])
+@pytest.mark.parametrize("command", ["select", "fit"])
+def test_ngc_stopping_while_other_images_are_read_for_records_still_checks_the_image(
+    tmp_path: Path, command: str, where: str, stop: Any
+) -> None:
+    """--tag 2.1.6 reads the other images a select without a tag checks only for the records they
+    lend. NGC stops (no answer, or a 429 after the retries) while it looks for them (search) or
+    reads the first, 2.1.5 (records): the image named is still judged, with the records read
+    (none), so 2.1.6 gives its bf16 profile, a note says what was not read, and nothing more is
+    asked of NGC for them. It used to end the command (exit 4) with no hand-off."""
+    routes = lightning_routes("2.1.6")
+    routes[SEARCH_PATH if where == "search" else meta_key(LIGHTNING_ID, "2.1.5")] = stop
+    env_file = write_env(tmp_path, spark_env())
+    with serve(routes) as server:
+        code, payload = run_cli(
+            "nimselect.py",
+            command,
+            LIGHTNING_ID,
+            "--tag",
+            "2.1.6",
+            "--env",
+            str(env_file),
+            env=ngc_env(server),
+        )
+        requested = list(server.requests)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["recommended"]["profile_id"], facts["handoff"]["verdict"]) == (
+        LIGHTNING_BF16,
+        "fits",
+    )
+    if where == "search":
+        [note] = [n for n in facts["notes"] if n.startswith(f"The other images of {LIGHTNING_ID}")]
+        assert "(tested_in_other_image) were not counted" in note
+    else:
+        [note] = [n for n in facts["notes"] if n.startswith("Could not read the metadata")]
+        assert note.startswith(f"Could not read the metadata of nvcr.io/{LIGHTNING_ID}:2.1.5, ")
+    assert meta_key(LIGHTNING_ID, "2.1.4") not in requested
+
+
+def test_max_images_counts_the_image_named_among_those_read_for_records(tmp_path: Path) -> None:
+    """--max-images counts the image named: select --tag 2.1.5 --max-images 1 reads 2.1.5 alone,
+    with no search for the others. With --max-images 2 a select without a tag checks 2.1.6 and
+    2.1.5; --tag 2.1.4, which is not among them, leaves one place, so 2.1.6 alone lends its
+    records (2.1.5 used to be read as well, three images for a limit of two)."""
+    routes = lightning_routes("2.1.6", "2.1.5")
+    routes[meta_key(LIGHTNING_ID, "2.1.4")] = routes[meta_key(LIGHTNING_ID, "2.1.5")]
+    for tag, limit, read in (("2.1.5", "1", ["2.1.5"]), ("2.1.4", "2", ["2.1.4", "2.1.6"])):
+        code, payload, requested = run_select(
+            tmp_path, routes, LIGHTNING_ID, "--tag", tag, "--max-images", limit, env=spark_env()
+        )
+        assert code == 0, payload
+        metadata = [path for path in requested if path.startswith(METADATA_PATH)]
+        assert metadata == [meta_key(LIGHTNING_ID, other) for other in read], limit
+        searched = any(path.startswith(SEARCH_PATH) for path in requested)
+        assert searched is (limit != "1")
+
+
 B200_PCI = OTHER_PCI
 RTX_PRO_PCI = "2bb5:10de"  # RTX PRO 6000 Blackwell Server Edition
 
@@ -2965,6 +3027,61 @@ def test_no_alternative_from_an_image_whose_select_takes_another_gpu_type() -> N
     unknown = fit.evaluate({"profiles": [blackwell("bf16", "bf16", ())]}, env, every)
     assert unknown["verdict"] == "unknown"
     assert nimselect.other_image_alternative(0, entries, [unknown, rtx_only], "throughput") is None
+
+
+def test_no_alternative_from_a_hardware_variant_beside_another_gpu_type() -> None:
+    """The select a note gives for an image of a hardware variant (another repository) also reads
+    that repository's other images for their records, which this select did not read, so with
+    another GPU type in the environment it could hand the profile off on that type: the variant's
+    nvfp4 profile, tested on the RTX PRO 6000 alone, is not offered beside two B200. With the RTX
+    PRO 6000 alone it is."""
+    rtx = {**rtx_pro_env()["groups"][0], "indices": [2], "idle_indices": [2]}
+    every = fit.FitOptions(top=nimselect.LIST_TOP)
+    entries = [
+        {"image": f"nvcr.io/{LLAMA_ID}:2.1.4", "resource_id": LLAMA_ID, "tag": "2.1.4",
+         "kind": "newest"},
+        {"image": f"nvcr.io/{SPARK_ID}:1.0.0-variant", "resource_id": SPARK_ID,
+         "tag": "1.0.0-variant", "kind": "variant"},
+    ]  # fmt: skip
+    for env, offered in ((h100_env(groups=[b200_env(2)["groups"][0], rtx]), False),
+                         (rtx_pro_env(), True)):  # fmt: skip
+        rtx_only = (RTX_PRO_PCI,)
+        chosen = fit.evaluate({"profiles": [blackwell("bf16", "bf16", rtx_only)]}, env, every)
+        variant = fit.evaluate({"profiles": [blackwell("nvfp4", "nvfp4", rtx_only)]}, env, every)
+        assert chosen["group"]["name"] == variant["group"]["name"] == rtx["name"]
+        found = nimselect.other_image_alternative(0, entries, [chosen, variant], "throughput")
+        assert (found is not None) is offered
+        if found is not None:
+            assert (found["image"], found["kind"]) == (entries[1]["image"], "variant")
+
+
+def test_no_alternative_of_a_chosen_hardware_variant_beside_another_gpu_type(
+    tmp_path: Path,
+) -> None:
+    """The base image fits neither GPU type; its dgx-spark variant fits on the RTX PRO 6000 with
+    bf16, and its own nvfp4 profile, tested on no GPU, is faster. The select that would pin it
+    (--tag, --profile) reads the variant repository's other images, which this select did not,
+    so beside two B200 no alternative is named; with the RTX PRO 6000 alone it is."""
+    images = {
+        f"{LLAMA_ID}:2.1.4": meta(profile("h100-only")),
+        f"{SPARK_ID}:1.0.0-variant": meta(
+            blackwell("bf16-rtx", "bf16", (RTX_PRO_PCI,)), blackwell("nvfp4-any", "nvfp4", ())
+        ),
+    }
+    rtx = {**rtx_pro_env()["groups"][0], "indices": [2], "idle_indices": [2]}
+    two = h100_env(groups=[b200_env(2)["groups"][0], rtx])
+    for env, offered in ((two, False), (rtx_pro_env(), True)):
+        code, payload, _ = run_select(tmp_path, select_routes(images), env=env)
+        assert code == 0, payload
+        facts = payload["facts"]
+        assert (facts["image"], facts["recommended"]["profile_id"]) == (
+            f"nvcr.io/{SPARK_ID}:1.0.0-variant",
+            "bf16-rtx",
+        )
+        assert facts["handoff"]["gpu_name"] == rtx["name"]
+        alternative = facts["alternative"]
+        assert (alternative and alternative["profile_id"]) == ("nvfp4-any" if offered else None)
+        assert bool(alternative_notes(payload)) is offered
 
 
 def rtx_pro_env() -> dict[str, Any]:

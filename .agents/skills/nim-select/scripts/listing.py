@@ -709,13 +709,13 @@ FITS_FIELDS = ("precision", "backend")
 def brief(row: dict[str, Any]) -> dict[str, Any]:
     """A row as the list prints it: model, image, verdict, reasons, gpus_min and gpu_type (fits:
     also precision and backend), and only the marks that say something: needs_ngc_key,
-    needs_busy_gpus and region_excluded when true; kind when it is not newest; variant_of;
-    pinned when false; geography when it is not Global; on a CND, ngc_image and registry_gpus.
-    The --out file has every field."""
+    needs_busy_gpus, region_excluded and records_unread when true; kind when it is not newest;
+    variant_of; pinned when false; geography when it is not Global; on a CND, ngc_image and
+    registry_gpus. The --out file has every field."""
     kept = {name: row.get(name) for name in BRIEF_FIELDS}
     if row.get("verdict") == "fits":
         kept.update({name: row.get(name) for name in FITS_FIELDS})
-    for name in ("needs_ngc_key", "needs_busy_gpus", "region_excluded"):
+    for name in ("needs_ngc_key", "needs_busy_gpus", "region_excluded", "records_unread"):
         if row.get(name) is True:
             kept[name] = True
     if row.get("kind") not in (None, "newest"):

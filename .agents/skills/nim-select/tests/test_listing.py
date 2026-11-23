@@ -1198,6 +1198,38 @@ def test_the_dgx_spark_row_counts_the_gb10_test_2_1_5_records_as_select_does(
     assert_row_is_selects(row, select_on(tmp_path, alone, LIGHTNING, gb10_env()))
 
 
+TOO_MANY = (429, {"requestStatus": {"statusCode": "TOO_MANY_REQUESTS", "requestId": "r-429"}})
+
+
+@pytest.mark.parametrize(
+    ("stop", "exit_code"), [(CLOSE, 0), (TOO_MANY, 4)], ids=["unreachable", "rate_limited"]
+)
+def test_a_row_that_fits_is_kept_when_ngc_stops_while_records_are_read(
+    tmp_path: Path, stop: Any, exit_code: int
+) -> None:
+    """2.1.6 fits the DGX Spark with its bf16 profile; the list reads 2.1.5 only for the records
+    it could lend, and NGC stops there. 2.1.6 is select's pick whatever 2.1.5 records, so the row
+    is kept as the images read give it, marked records_unread, with a note; the stop still counts
+    for the list as before: a 429 stops it (exit 4), one model's timeout does not. The model used
+    to be not_checked."""
+    routes = {**lightning_routes("2.1.6"), meta_key(LIGHTNING, "2.1.5"): stop}
+    args = ("--source", "ngc", "--query", "lightning")
+    code, listed, requested = run_list(tmp_path, routes, *args, env=gb10_env())
+    assert code == exit_code, listed
+    [row] = every_row(listed)
+    assert (row["image"], row["verdict"], row["precision"], row["records_unread"]) == (
+        f"nvcr.io/{LIGHTNING}:2.1.6",
+        "fits",
+        "bf16",
+        True,
+    )
+    [shown] = listed["facts"]["rows"]
+    assert shown["records_unread"] is True
+    assert listed["facts"]["not_checked"] == []
+    assert any("(records_unread)" in note for note in listed["facts"]["notes"])
+    assert meta_key(LIGHTNING, "2.1.4") not in requested
+
+
 def test_an_earlier_build_that_fits_by_the_record_of_the_next_one_is_the_row(
     tmp_path: Path,
 ) -> None:

@@ -1314,8 +1314,11 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
         # of the Metadata API), and on a CND, none does.
         records: dict[str, list[fit.OtherRecord]] | None = None
         unread: list[str] = []
+        unlisted: str | None = None
         if source == "published" and repo is not None and listed is not None and not on_cnd:
-            lenders = record_images(resolved, repo, listed, env, choose.DEFAULT_MAX_IMAGES)
+            lenders, unlisted = record_images(
+                resolved, repo, listed, env, choose.DEFAULT_MAX_IMAGES
+            )
             lent: dict[str, dict[str, Any] | None] = {}
             unread = read_records(lenders, lent)
             records = records_for(choose.Candidate(rid, tag, "requested", None), lenders, lent)
@@ -1329,6 +1332,7 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
         notes = [
             *resolved.get("notes", []),
             *([unread_note] if unread_note else []),
+            *([unlisted] if unlisted else []),
             *result.get("notes", []),
         ]
         if source == "file" and resolved.get("tag_source") != "requested":
@@ -1673,37 +1677,58 @@ def record_images(
     listed: ImageList,
     env: dict[str, Any],
     limit: int,
-) -> list[choose.Candidate]:
+) -> tuple[list[choose.Candidate], str | None]:
     """The images whose test records a check of one image (select with a tag, fit) reads beside
     it, so that image gets the verdict a select without a tag gives it: the other images of its
-    repository that such a select checks (build_candidates, within `limit`). Hardware variants
-    are other repositories and lend no record. None when the repository lists no tag."""
+    repository that such a select checks (build_candidates, within `limit`), and a note when they
+    could not be found. Hardware variants are other repositories and lend no record. None when
+    the repository lists no tag. `limit` counts the image checked too: at most `limit` - 1
+    others, and none, with no search for them, for 1. NGC stopping (NGC_STOPS) while they are
+    searched for leaves none: they are only evidence, so the image is still checked."""
     rid, tag = str(resolved["resource_id"]), str(resolved["tag"])
+    if limit <= 1:
+        return [], None
     try:
         newest, source, _ = ngc_api.choose_tag(repo, None, listed.digests)
     except ns.ScriptError:
-        return []
-    plan, _ = build_candidates(
-        {"resource_id": rid, "tag": newest, "tag_source": source}, repo, listed, env, limit
-    )
-    return [c for c in plan if c.resource_id == rid and c.tag != tag]
+        return [], None
+    try:
+        plan, _ = build_candidates(
+            {"resource_id": rid, "tag": newest, "tag_source": source}, repo, listed, env, limit
+        )
+    except ns.ScriptError as exc:
+        if exc.code not in NGC_STOPS:
+            raise
+        ns.log(f"the other images of {rid} were not searched for their records: {exc.message}")
+        return [], (
+            f"The other images of {rid} that a select without a tag checks were not read "
+            f"({exc.message}): the tests recorded there for the same profile ids "
+            "(tested_in_other_image) were not counted, so a select once NGC answers may "
+            "recommend another profile or image."
+        )
+    return [c for c in plan if c.resource_id == rid and c.tag != tag][: limit - 1], None
 
 
 def read_records(
     lenders: Iterable[choose.Candidate], documents: dict[str, dict[str, Any] | None]
 ) -> list[str]:
     """Read the metadata of `lenders` (record_images) into `documents`, by image, for their
-    records alone; the images whose metadata could not be read. An NGC stop stops the command, as
-    in a select of several images."""
+    records alone; the images whose metadata could not be read. They are only evidence: when NGC
+    stops (NGC_STOPS) no more is asked for, and the rest count as not read, so the image checked
+    is still judged, with the records read. An error reading that image itself stops the
+    command, as in a select of several images."""
+    lenders = list(lenders)
     unread: list[str] = []
-    for lender in lenders:
+    for index, lender in enumerate(lenders):
         ns.log(f"reading the test records of {lender.image}")
         try:
             documents[lender.image] = ngc_api.get_metadata(lender.resource_id, lender.tag)
         except ns.ScriptError as exc:
-            if exc.code in NGC_STOPS:
-                raise
             unread.append(lender.image)
+            if exc.code in NGC_STOPS:
+                ns.log(f"NGC stopped ({exc.message}): no other image is read for its records")
+                unread.extend(other.image for other in lenders[index + 1 :])
+                break
     return unread
 
 
@@ -1942,11 +1967,14 @@ def other_image_alternative(
     if chosen is None or chosen["verdict"] != "fits":
         return None
     here = considered[index]
+    base = str(considered[0]["resource_id"])
     for other in offer_order(index, considered):
         entry, result = considered[other], results[other]
         if not result or result["verdict"] != "fits" or not pinnable(entry):
             continue
         if result["group"] != chosen["group"]:  # its select would hand off another GPU type
+            continue
+        if not rerun_keeps_gpu_type(str(entry["resource_id"]), base, result):
             continue
         # a profile whose id select --profile could not take is never offered (add_fit_result)
         usable = [
@@ -1961,6 +1989,16 @@ def other_image_alternative(
         image = {"image": entry["image"], "kind": entry["kind"], "confirmed": True}
         return {**image, **found, "offer": offer}
     return None
+
+
+def rerun_keeps_gpu_type(resource_id: str, base_id: str, result: dict[str, Any]) -> bool:
+    """Whether the select a note on facts.alternative gives for an image of `resource_id` (--tag,
+    --profile) judges it on the records this select judged it with (`result`), and so picks the
+    same GPU type. Yes for an image of the repository asked for (`base_id`): that select reads
+    the same other images of it (record_images). Not for a hardware variant in another
+    repository: this select read none of that repository's other images, that select does, and
+    with more than one GPU type their records could rank another type first. One GPU type: yes."""
+    return resource_id == base_id or len(result.get("groups") or ()) <= 1
 
 
 def offer_order(index: int, considered: list[dict[str, Any]]) -> list[int]:
@@ -2164,6 +2202,7 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
         read: list[tuple[choose.Candidate, dict[str, Any], dict[str, Any] | None]] = []
         lenders: list[choose.Candidate] = []
         unread: list[str] = []
+        unlisted: str | None = None
         try:
             for candidate in candidates:
                 ns.log(f"checking {candidate.image} ({candidate.kind})")
@@ -2173,7 +2212,7 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
                 considered.append(entry)
                 read.append((candidate, entry, metadata))
             if not on_cnd and one_image(resolved) and read[0][2] is not None:
-                lenders = record_images(resolved, repo, listed, env, args.max_images)
+                lenders, unlisted = record_images(resolved, repo, listed, env, args.max_images)
                 unread = read_records(lenders, documents)
         except ns.ScriptError:
             judge_read(read, documents, env, every, args.profile, lenders)
@@ -2188,6 +2227,8 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             unread_note = unread_records_note(unread)
             if unread_note:
                 notes.append(unread_note)
+            if unlisted:
+                notes.append(unlisted)
         index = choose.pick(considered)
         if index is None:
             # --profile names an id no image checked has: an input error, and --out keeps the
@@ -2210,6 +2251,8 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             elsewhere = other_image_alternative(index, considered, results, args.prefer)
             if elsewhere:
                 result = {**result, "alternative": elsewhere}
+            elif not rerun_keeps_gpu_type(chosen.resource_id, base_id, result):
+                result = {**result, "alternative": None}  # its select could take another type
         top = {key: result[key][: args.top] for key in ("shortlist", "unconfirmed")}
         result = {**result, **top}
         unchecked = (
@@ -2528,48 +2571,60 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
         return {"skip": "non_llm", "model": rid.removeprefix("nim/")}
     checks: dict[str, ListCheck] = {first.image: (first, entry, result, repo)}
     plan = [first]
+    complete = False
+    stopped: ns.ScriptError | None = None
     records = records_matter(first, result, documents, run)
     if entry.get("verdict") != "fits" or records:
-        variants = variant_candidates(model)
-        repos = {candidate.resource_id: found for candidate, found in variants}
-        limit = choose.DEFAULT_MAX_IMAGES
-        found = [c for c, _ in variants]
-        later = later_candidates(rid, repo, listed, first.tag, found, run.env, limit)
-        plan = choose.plan([first, *later], limit)[0]
-        own = [candidate for candidate in plan if candidate.resource_id == rid]
-        complete = False
+        try:
+            variants = variant_candidates(model)
+            repos = {candidate.resource_id: found for candidate, found in variants}
+            limit = choose.DEFAULT_MAX_IMAGES
+            found = [c for c, _ in variants]
+            later = later_candidates(rid, repo, listed, first.tag, found, run.env, limit)
+            plan = choose.plan([first, *later], limit)[0]
+            own = [candidate for candidate in plan if candidate.resource_id == rid]
 
-        def check(candidate: choose.Candidate) -> ListCheck:
-            later_entry, later_result = consider(candidate, run.judged, run.options, documents)
-            done = (candidate, later_entry, later_result, repos.get(candidate.resource_id, repo))
-            checks[candidate.image] = done
-            return done
+            def check(candidate: choose.Candidate) -> ListCheck:
+                later_entry, later_result = consider(candidate, run.judged, run.options, documents)
+                repo_of = repos.get(candidate.resource_id, repo)
+                done = (candidate, later_entry, later_result, repo_of)
+                checks[candidate.image] = done
+                return done
 
-        def read_own() -> None:
-            # Every image of the repository select checks, each fitted with the records of the
-            # others, as select fits them. A record only adds fits, so an image that fit still
-            # fits, and none that came before it in select's order can fit now unless its own
-            # outline could change: the walk below stops where select's choice is.
-            nonlocal complete
-            for candidate in own:
+            def read_own() -> None:
+                # Every image of the repository select checks, each fitted with the records of
+                # the others, as select fits them. A record only adds fits, so an image that fit
+                # still fits, and none that came before it in select's order can fit now unless
+                # its own outline could change: the walk below stops where select's choice is.
+                nonlocal complete
+                for candidate in own:
+                    if candidate.image not in checks:
+                        check(candidate)
+                judge_with_records(own, checks, documents, run)
+                complete = True
+
+            if records:
+                read_own()
+            # select's order, up to the first image that fits (select takes it)
+            for candidate in plan:
                 if candidate.image not in checks:
-                    check(candidate)
-            judge_with_records(own, checks, documents, run)
-            complete = True
-
-        if records:
-            read_own()
-        # select's order, up to the first image that fits (select takes it)
-        for candidate in plan:
-            if candidate.image not in checks:
-                _, _, later_result, _ = check(candidate)
-                open_own = candidate.resource_id == rid and not complete
-                if open_own and records_matter(candidate, later_result, documents, run):
-                    read_own()
-            if checks[candidate.image][1].get("verdict") == "fits":
-                break
-        if not complete and all(candidate.image in checks for candidate in own):
-            judge_with_records(own, checks, documents, run)  # read in full: as select, exactly
+                    _, _, later_result, _ = check(candidate)
+                    open_own = candidate.resource_id == rid and not complete
+                    if open_own and records_matter(candidate, later_result, documents, run):
+                        read_own()
+                if checks[candidate.image][1].get("verdict") == "fits":
+                    break
+            if not complete and all(candidate.image in checks for candidate in own):
+                judge_with_records(own, checks, documents, run)  # read in full: as select
+        except ns.ScriptError as exc:
+            # NGC stopped while the row read images only for the records they lend: when the
+            # images read already give select's pick, the row is kept, marked (RowKept)
+            picked = exc.code in NGC_STOPS and pick_on_stop(
+                plan, checks, documents, run, rid, complete
+            )
+            if not picked:
+                raise
+            stopped = exc
     checked = [checks[candidate.image] for candidate in plan if candidate.image in checks]
     index = choose.pick([check[1] for check in checked])
     # The newest image's metadata could not be read: only an image that fits makes a row; any
@@ -2595,7 +2650,45 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
         needs_ngc_key=shown_repo.get("canGuestPull") is not True,
         variant_of=first.image if shown.kind == "variant" else None,
     )
+    if stopped is not None:
+        row["records_unread"] = True
+        raise RowKept(stopped, row)
     return {"row": row}
+
+
+class RowKept(ns.ScriptError):
+    """NGC stopped (NGC_STOPS) while a list row read other images of its repository only for
+    the records they lend, after the images read gave select's pick (pick_on_stop): that stop,
+    which counts for the list as any failed model does (listing.run_tasks), with the row they
+    give (`row`, records_unread true), which list_rows keeps."""
+
+    def __init__(self, stop: ns.ScriptError, row: dict[str, Any]) -> None:
+        super().__init__(stop.code, stop.message, stop.fix, stop.exit_code, stop.facts)
+        self.row = row
+
+
+def pick_on_stop(
+    plan: list[choose.Candidate],
+    checks: dict[str, ListCheck],
+    documents: dict[str, dict[str, Any] | None],
+    run: ListRun,
+    rid: str,
+    complete: bool,
+) -> bool:
+    """Whether the images a list row read before NGC stopped give select's pick whatever the
+    images not read record: in select's order (plan), one that fits, every image before it read,
+    and none of them able to fit with more records (records_matter: an image of the repository
+    before all were read; another repository's image lends and takes none)."""
+    for candidate in plan:
+        if candidate.image not in checks:
+            return False
+        _, entry, result, _ = checks[candidate.image]
+        if entry.get("verdict") == "fits":
+            return True
+        open_own = candidate.resource_id == rid and not complete
+        if open_own and records_matter(candidate, result, documents, run):
+            return False
+    return False
 
 
 def ngc_catalog(deadline_at: float) -> tuple[ngc_api.Catalog, str | None]:
@@ -2841,6 +2934,8 @@ def list_rows(scan: ListScan) -> tuple[list[dict[str, Any]], list[dict[str, Any]
             scan.skipped[answer["skip"]] += 1
         elif answer is not None:
             not_checked.append(answer["not_checked"])
+        elif isinstance(error, RowKept):  # NGC stopped after the images read gave the row
+            rows.append(error.row)
         elif isinstance(error, ns.ScriptError):
             not_checked.append({"model": label, "why": error.code, "message": error.message})
         elif error is not None:
@@ -2997,6 +3092,14 @@ def list_notes(facts: dict[str, Any], run: ListRun, scan: ListScan, on_cnd: bool
         notes.append(
             "Rows marked needs_busy_gpus need more GPUs than are idle now: the list judges every "
             "whole GPU, select judges the idle ones."
+        )
+    unread = [row for row in shown if row.get("records_unread")]
+    if unread:
+        notes.append(
+            f"NGC stopped answering while the list read other images of {named(unread)} only "
+            "for the tests they record for the same profile ids (records_unread): the image of "
+            "each such row is select's pick, but select at the pick reads them all and may "
+            "recommend another of its profiles."
         )
     if run.env.get("target") == "k8s":
         notes.append(
