@@ -596,6 +596,7 @@ def run_tasks(
                 index = state["next"]
                 state["next"] += 1
                 running.add(index)
+            # recorded and taken out of `running` under one lock: never both ended and cut
             try:
                 result = tasks[index]()
             except BaseException as exc:  # recorded, never raised in a thread
@@ -606,12 +607,12 @@ def run_tasks(
                     if limit is not None and state["failed"] >= limit:
                         state["stop"] = True
                         stopped.append(exc)
+                    running.discard(index)
+                    lock.notify_all()
             else:
                 with lock:
                     results[index] = result
                     state["failed"] = 0
-            finally:
-                with lock:
                     running.discard(index)
                     lock.notify_all()
 

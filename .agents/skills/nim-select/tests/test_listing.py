@@ -17,6 +17,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import listing
@@ -633,6 +634,50 @@ def test_the_deadline_stops_the_checks_and_keeps_what_was_read() -> None:
     assert outcome.results[0] == 1 and outcome.results[2] == 3
     assert set(outcome.cut) == {1, 3}
     assert 1 not in outcome.results and 3 not in outcome.results
+
+
+def test_a_task_that_ends_as_the_deadline_passes_is_not_also_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline passes while the worker records a task's result: the outcome has the result
+    and does not also list the task as cut. The worker's next turn at the lock waits until
+    run_tasks has returned, so the outcome is taken right after the result is recorded."""
+    now = [0.0]
+    ended = threading.Event()
+    returned = threading.Event()
+
+    class Gate(threading.Condition):
+        """run_tasks' lock. Once the task has ended, the worker's first turn records it while the
+        clock passes the deadline, and its next turn waits until run_tasks has returned."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.caller = threading.current_thread()
+            self.turns = 0
+
+        def __enter__(self) -> bool:
+            worker = threading.current_thread() is not self.caller
+            if worker and ended.is_set():
+                self.turns += 1
+                if self.turns > 1:
+                    returned.wait(5)
+            entered = super().__enter__()
+            if worker and self.turns == 1:
+                now[0] = 1.0
+            return entered
+
+    def task() -> str:
+        ended.set()
+        return "row"
+
+    threads = SimpleNamespace(Condition=Gate, Thread=threading.Thread)
+    monkeypatch.setattr(listing, "threading", threads)
+    try:
+        outcome = listing.run_tasks([task], 1, 0.05, clock=lambda: now[0])
+    finally:
+        returned.set()
+    assert outcome.results == {0: "row"}
+    assert outcome.cut == []
 
 
 def test_a_stop_code_ends_the_checks_after_the_ones_running() -> None:
