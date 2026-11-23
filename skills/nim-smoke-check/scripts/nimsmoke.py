@@ -23,7 +23,9 @@ Never prompts. Stdlib only.
 Exit codes: 0 every check passed or is not applicable; 2 bad input; 3 precondition failed
 (model_ambiguous, no_models, rbac_missing, ...); 4 a check failed (checks_failed), the
 endpoint, kubectl or docker failed, or the run stopped on an unexpected error (internal_error);
-5 refused; 130 interrupted (Ctrl-C). A run that stops early still writes the checks that ran.
+5 refused; 130 interrupted (Ctrl-C). A run that stops early still writes the checks that ran,
+except a stop while it finds the model to test (model_ambiguous, no_models, no answer from
+/v1/models): that one writes nothing, so the rerun it asks for can use the same --out.
 """
 
 from __future__ import annotations
@@ -57,7 +59,13 @@ HOSTED_KEY_ENV = "NVIDIA_API_KEY"  # read only for integrate.api.nvidia.com, whe
 MAX_RESULTS_BYTES = 20_000_000
 MAX_TIMEOUT = 3600.0
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports a run stopped with Ctrl-C
-UNREACHABLE = ("endpoint_unreachable", "timeout")  # on the first POST: the run stops
+# no answer to the first POST stops the run, unless kubectl exited during it: the next check then
+# restarts the port-forward, and its POST counts as the first
+UNREACHABLE = ("endpoint_unreachable", "timeout")
+# health reasons that end a run with --wait-ready: the NIM still says it is not ready (or live)
+NOT_READY = ("not_ready", "not_live")
+# the tier B signals of the parser flags a deployment runs with (nsc_features.tier_b)
+IN_EFFECT = ("effective", "tools_in_deployment", "reasoning_parser_in_deployment")
 SLOW_DOC = (
     "https://docs.nvidia.com/nim/large-language-models/2.1.5/troubleshooting/requests.html"
     "#requests-exceed-the-client-timeout"
@@ -248,10 +256,15 @@ class BufferedEvidence(nc.Evidence):
         return f"evidence/{name}"
 
     def flush(self, out: Path) -> None:
+        """Write the pending evidence in OUT/evidence/. A record leaves `pending` only once its
+        file is written, so after a failed write the next flush (abort's) writes the rest."""
         with self.lock:
-            pending, self.pending = self.pending, []
-        for name, record in pending:
+            pending = list(self.pending)
+        for item in pending:
+            name, record = item
             nsc.write_json_file(out / "evidence" / name, record)
+            with self.lock:
+                self.pending = [other for other in self.pending if other is not item]
 
 
 # --- run: inputs --------------------------------------------------------------------------------
@@ -433,15 +446,20 @@ def tier_b_signals(access: nsa.Access, warnings: list[str]) -> dict[str, Any]:
     effective = access.effective_passthrough
     if effective == nsa.UNKNOWN:
         warnings.append(
-            "NIM_PASSTHROUGH_ARGS comes from a ConfigMap or a Secret, which is not read; whether "
-            "it replaced the image default is unknown."
+            "NIM_PASSTHROUGH_ARGS comes from a ConfigMap or a Secret (valueFrom), or may come from "
+            "one (envFrom), which is not read; whether it replaced the image default is unknown."
         )
         return nf.tier_b(None, None, access.effective_args)
     if access.place == "docker" and effective is not None:
         # docker merges the image environment into the container's: its value is the image
-        # default unless -e replaced it. Unknown default: nothing can be said about an override.
+        # default unless -e replaced it, and the NIM runs with it either way.
         if default is None:
-            return nf.tier_b(None, None, access.effective_args)
+            # Unknown default: the parser flags the value turns on still count, but nothing is
+            # said about the image default, or whether -e set or replaced the value.
+            seen = nf.tier_b(None, effective, access.effective_args)
+            signals = nf.tier_b(None, None, access.effective_args)
+            signals.update({key: seen[key] for key in IN_EFFECT})
+            return signals
         if effective == default:
             effective = None
     return nf.tier_b(default, effective, access.effective_args)
@@ -676,16 +694,19 @@ class Run:
         health = self.access.health_url
         self.ep.health_base = health if health and health != self.access.url else None
 
-    def settle_forward(self, result: dict[str, Any] | None) -> None:
+    def settle_forward(self, result: dict[str, Any] | None) -> bool:
         """After a check whose requests got no answer through the port-forward: kubectl closes
         the connection first and exits a moment later, so wait for it (PortForward.settle);
-        the next check's follow_forward then restarts it instead of using its dead port."""
+        the next check's follow_forward then restarts it instead of using its dead port. True
+        when kubectl exited: the forward was lost during this check."""
         if self.forward is None or result is None:
-            return
+            return False
         if result.get("status") != nc.FAIL or result.get("reason") not in FORWARD_LOSS:
-            return
-        if self.forward.settle():
-            result.setdefault("warnings", []).append(FORWARD_LOST)
+            return False
+        if not self.forward.settle():
+            return False
+        result.setdefault("warnings", []).append(FORWARD_LOST)
+        return True
 
     def execute(self) -> NoReturn:
         args = self.args
@@ -740,6 +761,9 @@ class Run:
         nsc.log(f"nim-smoke-check: {access.place} {access.url} ({access.how})")
         health = self.health_result(selected)
         self.settle_forward(health)
+        if (self.inputs["wait"] > 0 and not args.dry_run and health is not None
+                and health.get("status") == nc.FAIL and health.get("reason") in NOT_READY):
+            self.stop_not_ready(health)
         self.follow_forward()
         models, chosen, cards = nc.check_models(ep, args.model, self.ev)
         self.model = chosen
@@ -800,6 +824,19 @@ class Run:
             self.finish(stopped=None)
         self.run_checks(plan, health, models.as_dict())
 
+    def stop_not_ready(self, health: dict[str, Any]) -> NoReturn:
+        """--wait-ready ended and the NIM still answers that it is not ready (or not live): no
+        other check runs, as each would fail on that, not on a feature. The run ends as
+        checks_failed with health, its evidence and the checks not run."""
+        self.results = [health]
+        not_run = self.not_run()
+        self.warnings.append(
+            f"--wait-ready {self.inputs['wait']:g} ended and health still fails "
+            f"({health.get('reason')}), so these checks did not run: "
+            f"{', '.join(not_run) or 'none'}."
+        )
+        self.finish(None, not_run=not_run)
+
     def emit_plan(self, plan: Mapping[str, Any]) -> NoReturn:
         assert self.access is not None
         out = self.inputs["out"] or nsc.default_out_dir(self.model, self.now)
@@ -853,7 +890,10 @@ class Run:
             self.results.append(result.as_dict())
             if not testing or result.attempts == 0:
                 continue
-            self.settle_forward(self.results[-1])
+            if self.settle_forward(self.results[-1]):
+                # kubectl exited: the forward was lost, not the NIM's answer. The next check
+                # restarts it, and its POST counts as the first
+                continue
             if not posted and result.status == nc.FAIL and result.reason in UNREACHABLE:
                 stopped = result.reason
                 break
@@ -1101,7 +1141,8 @@ def cmd_features(args: argparse.Namespace) -> None:
 
 def load_results(folder: str) -> dict[str, Any]:
     """results.json of a finished run: a regular file of at most 20 MB, not a symlink, with
-    this skill's schema."""
+    this skill's schema, as facts_of reads it: each result an object, and its warnings and
+    known_issues, and the run's warnings, lists when they are set."""
     path = Path(folder).expanduser() / RESULTS_FILE
     fix = "Pass the --out folder of a finished run (it holds results.json)"
     if path.is_symlink() or not path.is_file():
@@ -1118,6 +1159,13 @@ def load_results(folder: str) -> dict[str, Any]:
         raise bad_input(f"{path} is not a nim-smoke-check results file", fix)
     if not isinstance(doc.get("results"), list):
         raise bad_input(f"{path} has no results list", fix)
+    if not isinstance(doc.get("warnings") or [], list):
+        raise bad_input(f"{path} has warnings that are not a list", fix)
+    for number, result in enumerate(doc["results"], 1):
+        if not (isinstance(result, dict) and all(
+            isinstance(result.get(key) or [], list) for key in ("warnings", "known_issues")
+        )):
+            raise bad_input(f"{path}: result {number} is not a check result", fix)
     return doc
 
 
@@ -1197,7 +1245,8 @@ def build_parser() -> argparse.ArgumentParser:
                      f"{nc.GET_TIMEOUT:g}")
     run.add_argument("--wait-ready", type=float, default=0.0, metavar="S",
                      help="wait up to S seconds for the NIM to be ready before the checks: on "
-                     "Kubernetes for a Running and Ready pod, then /v1/health/ready is polled")
+                     "Kubernetes for a Running and Ready pod, then /v1/health/ready is polled; "
+                     "a NIM still not ready then gets no other check")
     run.add_argument("--out", metavar="DIR", help="a new or empty private folder")
     run.add_argument("--dry-run", action="store_true",
                      help="print the plan and stop: no POST, no file")
