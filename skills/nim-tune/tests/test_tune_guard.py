@@ -275,18 +275,24 @@ def run_hook_command(project: Path, stdin: str, path: str | None = None) -> int:
 
 
 def test_the_documented_hook_command_fails_closed(tmp_path: Path) -> None:
-    project = Path(__file__).resolve().parents[3].parent  # holds .agents/skills/nim-tune
+    # a project with the skill installed where the documented command looks for it, whatever
+    # folder this checkout keeps the skill in
+    project = tmp_path / "project"
+    (project / ".agents" / "skills").mkdir(parents=True)
+    (project / ".agents" / "skills" / "nim-tune").symlink_to(Path(__file__).resolve().parents[1])
     assert (project / ".agents/skills/nim-tune/scripts/tune_guard.py").is_file()
     ls = json.dumps({"tool_input": {"command": "ls"}})
     rm = json.dumps({"tool_input": {"command": "kubectl delete pod x"}})
     assert run_hook_command(project, ls) == 0  # allow stays 0
     assert run_hook_command(project, rm) == 2  # deny stays 2
-    assert run_hook_command(tmp_path, ls) == 2  # the script is missing
-    assert run_hook_command(project, ls, path=str(tmp_path)) == 2  # python3 is missing (127)
-    crashing = tmp_path / ".agents/skills/nim-tune/scripts"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert run_hook_command(empty, ls) == 2  # the script is missing
+    assert run_hook_command(project, ls, path=str(empty)) == 2  # python3 is missing (127)
+    crashing = empty / ".agents/skills/nim-tune/scripts"
     crashing.mkdir(parents=True)
     (crashing / "tune_guard.py").write_text("import sys\nsys.exit(1)\n")  # a plain crash
-    assert run_hook_command(tmp_path, ls) == 2
+    assert run_hook_command(empty, ls) == 2
 
 
 def test_rollout_changes_are_found_behind_unknown_flags() -> None:
