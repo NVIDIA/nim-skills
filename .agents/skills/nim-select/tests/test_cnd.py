@@ -12,6 +12,7 @@ hosts; conftest.py points every other test at a closed port.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -640,6 +641,58 @@ def test_a_tag_the_found_tgc_item_lacks_is_looked_up_in_the_other_items(
     assert image.catalog_ngc_url == "nvcr.io/nim/qwen/qwen3.6-27b:1.6.0"
 
 
+def test_a_tag_the_found_tgc_item_lacks_is_looked_up_without_searching_again(
+    catalogs: dict[str, Any],
+) -> None:
+    # the search that found the item read the items named like it: the rest of the catalog is
+    # read, and no search or detail twice
+    catalogs.update(tgc_routes())
+    catalogs[f"{TGCR_HARBOR}/9.9.9"] = LOGIN
+    found = cnd.pick("tgcr", "qwen3.6-27b", cnd.search("tgcr", "qwen3.6-27b"))
+    ref = rl.parse_image(found.image or "")
+    assert ref is not None
+    before = len(requests_of(catalogs))
+    image = cnd.reader("tgcr").image(ref.with_tag("9.9.9"), found, "amd64")
+    assert requests_of(catalogs)[before:] == [
+        f"{TGCR_HARBOR}/9.9.9?with_label=true",
+        f"{TGC_SEARCH}?page=1&size=100",  # every item: the search read all three
+    ]
+    assert image.problems[-1] == f"the TGC catalog lists no tag 9.9.9 of {ref.repository_ref}"
+
+
+def test_a_tag_the_found_tgc_item_lacks_is_not_listed_when_the_rest_takes_too_long(
+    catalogs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the catalog answered for the item: the tag is one it does not list, with a note, never
+    # cnd_unreachable
+    catalogs.update(tgc_routes())
+    catalogs[f"{TGCR_HARBOR}/9.9.9"] = LOGIN
+    found = cnd.pick("tgcr", "qwen3.6-27b", cnd.search("tgcr", "qwen3.6-27b"))
+    ref = rl.parse_image(found.image or "")
+    assert ref is not None
+    release, real = threading.Event(), cnd.TgcReader.items
+
+    def every_item_never_answers(
+        self: cnd.TgcReader, base: str, word: str | None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        if word is None:
+            release.wait(5)
+            return [], False
+        return real(self, base, word)
+
+    monkeypatch.setattr(cnd.TgcReader, "items", every_item_never_answers)
+    monkeypatch.setattr(cnd, "SEARCH_BUDGET", 0.3)
+    try:
+        image = cnd.reader("tgcr").image(ref.with_tag("9.9.9"), found, "amd64")
+    finally:
+        release.set()
+    assert image.catalog_ngc_url is None
+    assert image.problems[-1] == (
+        "the TGC catalog item 'Qwen3.6-27B' (the other catalog items were not all read within "
+        f"0.3 s) lists no tag 9.9.9 of {ref.repository_ref}"
+    )
+
+
 def test_a_tgc_item_gives_an_image_only_the_tags_of_its_own_repository(
     catalogs: dict[str, Any],
 ) -> None:
@@ -736,6 +789,32 @@ def test_the_lichan_reader_reads_a_multi_arch_index_again_for_the_host(
     assert ref is not None
     images, _ = cnd.reader("lichan").images(ref, found, "arm64")
     assert images[0].version == "1.7.1-variant"
+
+
+def test_a_listed_image_says_why_its_labels_were_not_read(
+    catalogs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = "sha256:" + "a" * 64
+    index = {
+        "digest": "sha256:" + "c" * 64,
+        "references": [
+            {"child_digest": child, "platform": {"architecture": "amd64", "os": "linux"}},
+        ],
+        "tags": [{"name": "1.0.0"}],
+    }
+    catalogs.update({LICHAN_QWEN: (200, [index]), f"{LICHAN_QWEN}/{child}": (503, {})})
+    ref = rl.parse_image("io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b")
+    assert ref is not None
+    reader = cnd.reader("lichan")
+    shown = ref.with_tag("1.0.0").image
+    # the index's image answered 503: that is why, not the index limit
+    images, _ = reader.images(ref, None, "amd64")
+    assert images[0].problems == [
+        f"the labels of {shown} were not read (its image could not be read)"
+    ]
+    monkeypatch.setattr(rl, "MAX_CHILDREN", 0)  # past the limit: its image is not asked for
+    images, _ = reader.images(ref, None, "amd64")
+    assert images[0].problems == [f"the labels of {shown} were not read (index limit)"]
 
 
 @pytest.mark.parametrize("tag", [None, "1.0"])
@@ -974,6 +1053,22 @@ def test_a_tgc_catalog_longer_than_its_pages_leaves_the_rest_not_checked(
     assert len(requests_of(catalogs)) == cnd.TGC_PAGES
     # 300 items: the pages hold them all
     assert listed(300).failed == []
+
+
+def test_a_lichan_project_past_its_500_repositories_leaves_the_rest_not_checked(
+    catalogs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 5 full pages of 100: the project may list more, which are neither listed nor searched
+    for page in range(1, rl.REPO_PAGES + 1):
+        names = [{"name": f"cnd/team/repo-{page}-{i}"} for i in range(100)]
+        catalogs[f"{LICHAN_REPOS}?page_size=100&page={page}"] = (200, names)
+    [(rest, error)] = cnd.reader("lichan").list_all(lambda name, kind: False).failed
+    assert rest == "the cnd repositories after the first 500"
+    assert error.code == "cnd_unreachable"
+    assert "only the first 500 repositories of project 'cnd'" in error.message
+    capsys.readouterr()
+    assert cnd.search("lichan", "no-such-model").found == []
+    assert "only the first 500 repositories of project 'cnd'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", [5, True, "x", {"docker_url": "a"}, None])

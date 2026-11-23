@@ -79,11 +79,12 @@ OpenSSL the CA settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
 ## Files
 `--out` writes only where no other user can change the file. A missing folder is created private
 (`0700`). A folder, or one above it, that belongs to another user (root aside), or that other users
-can write without the sticky bit of `/tmp`, is refused (`out_not_private`); the user's own group
-may write. The JSON goes to a new temporary file that then replaces the named file, so a symlink
-planted at that name is replaced, never followed. SKILL.md keeps the files in
-`~/.cache/nim-select/`. `--env` and `--metadata-file` read the file the user names, such as an
-environment file from another host.
+can write without the sticky bit of `/tmp`, is refused (`out_not_private`). The user's own group
+may write only when it is the user's private group: it has the user's name and no other member, as
+`useradd` makes one. A group other users share, such as `users` or `staff` on macOS, may not. The
+JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
+name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
+`--metadata-file` read the file the user names, such as an environment file from another host.
 
 `list` keeps the NGC answers it reads in `~/.cache/nim-select/ngc-cache.json` (metadata 24 h;
 repository records, image lists, the catalog and 401, 403 or 404 answers 1 h; never a 5xx or a

@@ -205,7 +205,8 @@ class Found:
     (lichan) is the repository's tagged images read during the search. `tag_listed` is False when
     the image's tag is not from a tag list (a TuringCM deploy text names `latest`); `also` are the
     other images the same catalog item names (a TuringCM deploy text can name a DGX Spark build
-    too)."""
+    too). `hits` are the matches of the search that found it (pick): a tgcr tag it does not list
+    is looked up in their tags, never by the same search again."""
 
     source: str
     name: str
@@ -220,6 +221,7 @@ class Found:
     tag_listed: bool = True
     also: tuple[str, ...] = ()
     devices: tuple[str, ...] = ()
+    hits: tuple[Found, ...] = ()
 
     def candidate(self) -> dict[str, Any]:
         image = rl.parse_image(self.image or "")
@@ -266,7 +268,8 @@ def listed_image(ref: rl.ImageRef, item: rl.TaggedImage) -> CndImage:
     shown = ref.with_tag(pinned_tag(item.tags) or item.tags[0])
     problems = []
     if not item.labels_read:
-        problems.append(f"the labels of {shown.image} were not read (index limit)")
+        why = f" ({item.unread})" if item.unread else ""
+        problems.append(f"the labels of {shown.image} were not read{why}")
     elif item.version is None and item.ngc_url is None:
         problems.append(f"{shown.image} has no {rl.VERSION_LABEL} or {rl.NGC_URL_LABEL} label")
     return CndImage(
@@ -758,11 +761,15 @@ class TgcReader(HarborReader):
         self, ref: rl.ImageRef, found: Found | None, tag: str | None = None
     ) -> tuple[list[CatalogTag], str]:
         """The catalog's image tags of the tgcr repository of `ref` (either tgcr host), newest
-        first, and where they came from: the match `ref` was found as; else the items whose name
-        has the repository name; else every item of the catalog, each only when the one before
-        lists no tag of it (or not `tag`), as TGC searches names only and a name need not hold the
-        path (GLM-5.1 is z-ai/glm5_1). A tag of another repository is left out, as one item can
-        list several. The catalog is the only anonymous source for tgcr."""
+        first, and where they came from. First the items already read: the match `ref` was found
+        as and the other matches of its search (Found.hits), else the items whose name has the
+        repository name; then, when those list no tag of it (or not `tag`), every other item of
+        the catalog, as TGC searches names only and a name need not hold the path (GLM-5.1 is
+        z-ai/glm5_1). No search is repeated, and no item is read twice. A tag of another
+        repository is left out, as one item can list several. When the match lacks `tag` and the
+        other items take longer than SEARCH_BUDGET, the tag is one it does not list, with a note:
+        the catalog answered for the match, so this is never cnd_unreachable. The catalog is the
+        only anonymous source for tgcr."""
         base = TGC_BASE
         wanted = same_repository(ref)
 
@@ -778,25 +785,37 @@ class TgcReader(HarborReader):
         def lists(tags: list[CatalogTag]) -> bool:
             return bool(tags) and (tag is None or any(entry.tag == tag for entry in tags))
 
-        if found is not None and lists(own := of_repository([found])):
+        read = [found, *found.hits] if found is not None else []
+        own = of_repository(read)
+        if found is not None and lists(own):
             return merge_tags(own), f"the TGC catalog item {found.name!r}"
 
         def work() -> list[CatalogTag]:
-            leaf = ref.repository.rsplit("/", 1)[-1]
-            tags = of_repository(self.search(query_words(leaf))[0])
-            if lists(tags):
-                return tags
-            ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
-            items = self.items(base, None)[0]
-            return of_repository(
-                self.details([lambda item=item: self.detail(base, item) for item in items])
-            )
+            if found is not None:
+                named = read
+                ns.log(f"the TGC items read for {found.name!r} lack tag {tag}: reading the others")
+            else:
+                leaf = ref.repository.rsplit("/", 1)[-1]
+                named = self.search(query_words(leaf))[0]
+                if lists(tags := of_repository(named)):
+                    return tags
+                ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
+            done = {item.item_id for item in named}  # their details are read already
+            items = [item for item in self.items(base, None)[0] if str(item.get("id")) not in done]
+            lookups = [lambda item=item: self.detail(base, item) for item in items]
+            return of_repository(named) + of_repository(self.details(lookups))
 
-        def late() -> list[CatalogTag]:
-            raise self.unreachable(f"no answer within {SEARCH_BUDGET:g} s")
+        def late() -> tuple[list[CatalogTag], str]:
+            if found is None:
+                raise self.unreachable(f"no answer within {SEARCH_BUDGET:g} s")
+            note = f"the other catalog items were not all read within {SEARCH_BUDGET:g} s"
+            ns.log(f"{note}: tag {tag} of {ref.repository_ref} is taken as not listed")
+            return own, f"the TGC catalog item {found.name!r} ({note})"
 
         try:
-            tags = deadline(SEARCH_BUDGET, lambda: shaped(self, work), late)
+            tags, where = deadline(
+                SEARCH_BUDGET, lambda: (shaped(self, work), "the TGC catalog"), late
+            )
         except ns.ScriptError as exc:
             raise ns.ScriptError(
                 "cnd_unreachable",
@@ -806,7 +825,7 @@ class TgcReader(HarborReader):
                 ns.EXIT_EXTERNAL,
             ) from exc
         tags = sorted(tags, key=lambda entry: entry.created, reverse=True)
-        return merge_tags(tags), "the TGC catalog"
+        return merge_tags(tags), where
 
     def image_behind_login(
         self, ref: rl.ImageRef, found: Found | None, labels: rl.Labels
@@ -913,6 +932,8 @@ class LichanReader(HarborReader):
             raise self.needs_login(problem or status)
         if status != "read":
             raise self.unreachable(problem or status)
+        if problem:  # the project may list more repositories than were read
+            ns.log(f"{problem}: the others are not searched")
         prefix = f"{LICHAN_PROJECT}/"
         paths = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
         hits = exact_first(words, [path for path in paths if matches(words, (path,))], str)
@@ -939,7 +960,9 @@ class LichanReader(HarborReader):
 
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every repository of project cnd that `wanted` keeps, by its path (no request per
-        repository: images() reads its tagged images when it is checked)."""
+        repository: images() reads its tagged images when it is checked). When the project may
+        list more than the REPO_PAGES pages read, the others are not checked (Catalog.failed):
+        the list is partial."""
         status, names, problem = rl.list_repositories(LICHAN_HOST, LICHAN_PROJECT)
         if status == "unauthorized":
             raise self.needs_login(problem or status)
@@ -956,7 +979,11 @@ class LichanReader(HarborReader):
                 found.append(Found(self.source, path, ref.image, texts=(path,)))
             else:
                 left_out.append((path, None))
-        return Catalog(found, [], left_out)
+        catalog = Catalog(found, [], left_out)
+        if problem:  # only the first REPO_PAGES pages were read: the project may list more
+            rest = f"the {LICHAN_PROJECT} repositories after the first {rl.REPO_PAGES * 100}"
+            catalog.failed.append((rest, self.unreachable(problem)))
+        return catalog
 
     def listing(self, ref: rl.ImageRef, found: Found | None, host_arch: str | None) -> Listing:
         """The listing the search read, when it has every label and they are those of
@@ -1105,8 +1132,8 @@ def one_image(items: list[Found]) -> Found:
 def pick(source: str, query: str, result: Search) -> Found:
     """The one match the query names: the only match, or the only one it names exactly (catalog
     items that name the same image count as one; of the images one item names, the one whose
-    repository is the name); else model_ambiguous (exit 3, facts.candidates) or model_not_found
-    (exit 3, facts.other_sources)."""
+    repository is the name), with every match of the search as its `hits`; else model_ambiguous
+    (exit 3, facts.candidates) or model_not_found (exit 3, facts.other_sources)."""
     catalog = CATALOGS[source]
     found = result.found
     if not found:
@@ -1128,10 +1155,10 @@ def pick(source: str, query: str, result: Search) -> Found:
         # one catalog item names several images (a TuringCM deploy text with a DGX Spark build)
         named = [item for item in named if exact(words, (item.image or "",))] or named
     if named and len({item.image for item in named}) == 1:
-        return one_image(named)
+        return replace(one_image(named), hits=tuple(found))
     looked_up = {(item.item_id, item.name) for item in found}
     if len(looked_up) == result.total and len({item.image for item in found}) == 1:
-        return one_image(found)
+        return replace(one_image(found), hits=tuple(found))
     shown = [item.candidate() for item in found]
     more = result.total - min(result.total, MAX_MATCHES)  # names whose image was not looked up
     raise ns.ScriptError(

@@ -405,7 +405,13 @@ def test_read_repository_lists_tagged_images_and_follows_indexes(
         set_harbor_base(monkeypatch, server.base.removesuffix("/v2"))
         _, images, _ = rl.read_repository(ref, "amd64")
     assert images[0] == rl.TaggedImage(
-        ("1.0", "latest"), None, None, ("amd64",), index["digest"], labels_read=False
+        ("1.0", "latest"),
+        None,
+        None,
+        ("amd64",),
+        index["digest"],
+        labels_read=False,
+        unread="index limit",
     )
 
 
@@ -413,7 +419,7 @@ def test_an_index_whose_child_image_could_not_be_read_is_listed_without_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # a child that answers 503 was not read: never an image without NIM labels, so a search's
-    # listing that has it is read again (LichanReader.listing)
+    # listing that has it is read again (LichanReader.listing); the reason is not the index limit
     index = cnd("turingcm-artifacts-qwen3.6-27b.json")[0]
     routes = {QWEN_REPO: (200, [index]), f"{QWEN_REPO}/{CHILD}": (503, {})}
     ref = rl.parse_image(QWEN)
@@ -424,7 +430,13 @@ def test_an_index_whose_child_image_could_not_be_read_is_listed_without_labels(
     assert (status, problem) == ("read", None)
     assert images == [
         rl.TaggedImage(
-            ("1.0", "1", "latest"), None, None, ("amd64",), index["digest"], labels_read=False
+            ("1.0", "1", "latest"),
+            None,
+            None,
+            ("amd64",),
+            index["digest"],
+            labels_read=False,
+            unread="its image could not be read",
         )
     ]
 

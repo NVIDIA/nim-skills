@@ -440,7 +440,9 @@ def _read_labels(ref: ImageRef, tag: str, host_arch: str | None) -> Labels:
 
 @dataclass(frozen=True)
 class TaggedImage:
-    """One tagged image of a CND repository and its NIM labels (None: not set or not read)."""
+    """One tagged image of a CND repository and its NIM labels (None: not set or not read).
+    `unread` says why the labels were not read: `index limit`, or `its image could not be
+    read`."""
 
     tags: tuple[str, ...]
     version: str | None = None
@@ -449,6 +451,7 @@ class TaggedImage:
     digest: str | None = None
     labels_read: bool = True
     category: str | None = None
+    unread: str | None = None
 
 
 def read_repository(
@@ -457,7 +460,7 @@ def read_repository(
     """(status, tagged images newest first, problem) of the repository of `ref` (its tag is
     ignored), within LIST_BUDGET seconds. The child image of at most `max_children` (default
     MAX_CHILDREN) multi-arch indexes is read; other indexes, and one whose child image could not
-    be read, are listed without labels (labels_read False)."""
+    be read, are listed without labels (labels_read False, and `unread` says which)."""
     limit = MAX_CHILDREN if max_children is None else max_children
     return within(
         LIST_BUDGET,
@@ -487,14 +490,16 @@ def _read_repository(
     tagged = [(artifact, artifact_tags(artifact)) for artifact in map(_mapping, body)]
     tagged = [(artifact, tags) for artifact, tags in tagged if tags]
     wanted = [child for artifact, _ in tagged if (child := child_digest(artifact, host_arch))]
-    children = read_children(ref, list(dict.fromkeys(wanted))[:max_children])
+    asked = list(dict.fromkeys(wanted))[:max_children]
+    children = read_children(ref, asked)
     images: list[TaggedImage] = []
     for artifact, tags in tagged:
         archs, digest = architectures(artifact), artifact.get("digest")
         digest = digest if isinstance(digest, str) and digest else None
         child = child_digest(artifact, host_arch)
         if child is not None and child not in children:
-            images.append(TaggedImage(tags, None, None, archs, digest, False))
+            unread = "its image could not be read" if child in asked else "index limit"
+            images.append(TaggedImage(tags, None, None, archs, digest, False, unread=unread))
             continue
         labels = config_labels(children[child] if child is not None else artifact)
         images.append(
