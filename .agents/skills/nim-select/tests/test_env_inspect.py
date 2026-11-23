@@ -251,9 +251,10 @@ def test_busy_gpu_is_not_idle() -> None:
 
 
 def test_a_gpu_without_a_memory_size_is_not_taken_for_unified_memory() -> None:
-    """Only a GPU known to share the host's memory (GB10) takes the host's memory as its VRAM. An
-    H100 NVL that nvidia-smi gives no memory size has unknown memory, so a VRAM floor stays
-    unknown instead of passing on the host's 2.4 TB."""
+    """Only a GPU known to share the host's memory takes the host's memory as its VRAM. An H100
+    NVL that nvidia-smi gives no memory size or use has unknown memory, so a VRAM floor stays
+    unknown instead of passing on the host's 2.4 TB. Whether it is free is unknown too, so the
+    profile is unknown, not rejected for want of GPUs."""
     smi = "0, 0x232110DE, NVIDIA H100 NVL, [N/A], [N/A], 9.0, 580.126.09, Disabled\n"
     meminfo = fixture("env", "meminfo-h100nvl.txt")
     runner = FakeRunner(smi=smi)
@@ -261,16 +262,18 @@ def test_a_gpu_without_a_memory_size_is_not_taken_for_unified_memory() -> None:
     [group] = env["groups"]
     assert group["unified_memory"] is False
     assert group["memory_mib"] is None and group["memory_gb"] is None
+    assert (group["count"], group["idle"], group["unknown_use"]) == (1, 0, 1)
     assert "unified_memory" not in codes(env)
     result = fit.evaluate({"profiles": [h100_profile()]}, env, fit.FitOptions())
-    assert result["verdict"] != "fits"
-    assert "vram_unknown" in only_record(result)["reasons"]
+    assert result["verdict"] == "unknown"
+    assert only_record(result)["reasons"] == ["vram_unknown", "gpu_use_unknown"]
 
 
 def test_a_gpu_whose_memory_use_is_unknown_does_not_count_as_idle() -> None:
-    """nvidia-smi gives no memory use for GPU 1, so it is not counted as free and the condition
-    says why; GPU 0, measured at 0 MiB, is idle. A GB10, which never reports its memory use, still
-    counts as idle (test_gb10_unified_memory_uses_meminfo)."""
+    """nvidia-smi gives no memory use for GPU 1, so it is not counted as idle and the condition
+    says why; GPU 0, measured at 0 MiB, is idle. A profile that needs GPU 1 too is unknown, not
+    rejected; one that needs more GPUs than the host has is rejected. A GB10, which never reports
+    its memory use, still counts as idle (test_gb10_unified_memory_uses_meminfo)."""
     smi = (
         "0, 0x232110DE, NVIDIA H100 NVL, 95830, 0, 9.0, 580.126.09, Disabled\n"
         "1, 0x232110DE, NVIDIA H100 NVL, 95830, [N/A], 9.0, 580.126.09, Disabled\n"
@@ -280,12 +283,42 @@ def test_a_gpu_whose_memory_use_is_unknown_does_not_count_as_idle() -> None:
     env = ei.inspect_host("all", None, runner, tools=NO_DOCKER, meminfo=meminfo, environ={})
     [group] = env["groups"]
     assert (group["count"], group["idle"], group["idle_indices"]) == (2, 1, [0])
+    assert group["unknown_use"] == 1
     [busy] = [item for item in env["conditions"] if item["code"] == "gpus_busy"]
     assert busy["message"] == "the memory use of GPU [1] is unknown; only idle GPUs count as free"
     two_gpus = h100_profile(tensor_parallel_size=2)
     result = fit.evaluate({"profiles": [two_gpus]}, env, fit.FitOptions())
+    assert (result["verdict"], result["group"]["available_gpus"]) == ("unknown", 1)
+    record = only_record(result)
+    assert record["reasons"] == ["gpu_use_unknown"]
+    why = "Needs 2 GPUs on one node; 1 is available, and the memory use of 1 more is unknown"
+    assert why in record["why"]
+    three_gpus = h100_profile(tensor_parallel_size=3)
+    result = fit.evaluate({"profiles": [three_gpus]}, env, fit.FitOptions())
     assert result["verdict"] == "does_not_fit"
     assert result["rejected"]["counts"] == {"not_enough_gpus": 1}
+
+
+@pytest.mark.parametrize(
+    "smi",
+    [
+        "0, [N/A], Orin (nvgpu), [N/A], [N/A], 8.7, 540.4.0, [N/A]\n",
+        "0, [N/A], NVIDIA Thor, [N/A], [N/A], 11.0, 580.00, Disabled\n",
+        "0, [N/A], NVIDIA GB10, [N/A], [N/A], 12.1, 580.95.05, [N/A]\n",
+    ],
+    ids=["jetson-orin", "jetson-thor", "gb10-without-pci-id"],
+)
+def test_a_gpu_built_into_the_system_shares_the_host_memory(smi: str) -> None:
+    """Jetson Orin and Thor give no memory size, as a GB10 does, and no PCI id to know them by.
+    Their compute capability (8.7, 11.0, 12.1) is that of a GPU built into the system, so the
+    host's memory is their VRAM and they count as idle."""
+    meminfo = fixture("env", "meminfo-gb10.txt")
+    runner = FakeRunner(smi=smi)
+    env = ei.inspect_host("all", None, runner, tools=NO_DOCKER, meminfo=meminfo, environ={})
+    [group] = env["groups"]
+    assert group["unified_memory"] is True and group["memory_gb"] == 130.88
+    assert (group["idle"], group["unknown_use"]) == (1, 0)
+    assert codes(env) == {"unified_memory", "docker_missing"}
 
 
 def test_gpu_selection() -> None:
@@ -497,14 +530,12 @@ def test_each_gpu_group_records_its_own_nodes_architecture_cpus_and_memory() -> 
     env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=mixed_cluster()), tools=K8S)
     # cluster-wide: more than one architecture, and the smallest CPU count and memory
     assert (env["arch"], env["cpu_count"], env["memory_gb"]) == (None, 64, 966.36)
-    # the two H100 NVL nodes have 256 and 128 CPUs: a group each
-    h100 = [g for g in env["groups"] if g["name"] == "NVIDIA-H100-NVL"]
-    assert [(g["arch"], g["cpu_count"], g["host_memory_gb"]) for g in h100] == [
-        ("amd64", 256, 2434.69),
-        ("amd64", 128, 2434.69),
-    ]
     groups = {g["name"]: g for g in env["groups"]}
-    gb300, l40s = groups["NVIDIA-GB300"], groups["NVIDIA-L40S"]
+    assert len(groups) == len(env["groups"]) == 3
+    h100, gb300, l40s = groups["NVIDIA-H100-NVL"], groups["NVIDIA-GB300"], groups["NVIDIA-L40S"]
+    # the two H100 NVL nodes have 256 and 128 CPUs: one group, with its largest node's
+    assert (h100["arch"], h100["cpu_count"], h100["host_memory_gb"]) == ("amd64", 256, 2434.69)
+    assert h100["node_count"] == 2
     assert (gb300["arch"], gb300["cpu_count"], gb300["host_memory_gb"]) == ("arm64", 144, 966.36)
     assert gb300["node_count"] == 2
     assert l40s["arch"] is None  # its own nodes mix amd64 and arm64
@@ -544,8 +575,9 @@ def test_a_larger_node_is_not_hidden_by_a_smaller_one_of_the_same_gpu(
     cpus: str, ram: str, need: dict[str, Any]
 ) -> None:
     """The reported case: an H100 NVL node with fewer CPUs or less memory than the others gave
-    their group its smallest values, so a profile the larger nodes can run was rejected. A node of
-    another size is now a group of its own; nodes alike still share one."""
+    their group its smallest values, so a profile the larger nodes can run was rejected. The group
+    now records its largest node's: a NIM pod needs one node, and the scheduler places it on one
+    with room."""
     base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
     items = [
         node_like(base, "small", "NVIDIA-H100-NVL", "amd64", cpus, ram=ram),
@@ -553,11 +585,28 @@ def test_a_larger_node_is_not_hidden_by_a_smaller_one_of_the_same_gpu(
         node_like(base, "large-2", "NVIDIA-H100-NVL", "amd64", "128"),
     ]
     env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=json.dumps({"items": items})), tools=K8S)
-    assert [g["node_count"] for g in env["groups"]] == [1, 2]
-    assert "mixed_gpus" not in codes(env)  # one GPU type, on nodes of two sizes
+    [group] = env["groups"]
+    assert (group["node_count"], group["cpu_count"], group["host_memory_gb"]) == (3, 128, 2434.69)
+    assert "mixed_gpus" not in codes(env)
     result = fit.evaluate({"profiles": [h100_profile(**need)]}, env, fit.FitOptions())
     assert result["verdict"] == "fits", result
-    assert (result["group"]["cpu_count"], result["group"]["node_count"]) == (128, 2)
+
+
+def test_gpu_nodes_that_differ_by_a_few_megabytes_are_one_gpu_type() -> None:
+    """Nodes of one GPU model whose allocatable CPUs and memory differ a little (system
+    reservations) are one group, so fit does not report them as several GPU types."""
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    sizes = (("256", "2377633344Ki"), ("255500m", "2377629248Ki"), ("256", "2377637440Ki"))
+    items = [
+        node_like(base, f"h100-{n}", "NVIDIA-H100-NVL", "amd64", cpus, ram=ram)
+        for n, (cpus, ram) in enumerate(sizes)
+    ]
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=json.dumps({"items": items})), tools=K8S)
+    [group] = env["groups"]
+    assert (group["node_count"], group["cpu_count"], group["host_memory_gb"]) == (3, 256, 2434.7)
+    result = fit.evaluate({"profiles": [h100_profile()]}, env, fit.FitOptions())
+    assert result["verdict"] == "fits"
+    assert not any("GPU types" in note for note in result["notes"])
 
 
 def test_partitioned_node_is_unknown() -> None:
@@ -568,8 +617,8 @@ def test_partitioned_node_is_unknown() -> None:
 
 def test_a_mixed_mig_node_keeps_its_whole_gpus() -> None:
     """The mixed MIG strategy advertises the GPUs without MIG as nvidia.com/gpu next to the MIG
-    slices (nvidia.com/mig-1g.10gb): the 4 whole GPUs count, the slices do not. A node with
-    slices only stays partitioned (test_partitioned_node_is_unknown)."""
+    slices (nvidia.com/mig-1g.10gb): the 4 whole GPUs count, the slices do not, and a condition
+    says so. A node with slices only stays partitioned (test_partitioned_node_is_unknown)."""
     doc = json.loads(text("kubectl-nodes-mig.json"))
     [node] = doc["items"]
     node["metadata"]["labels"].pop("nvidia.com/mig.config")  # all-1g.10gb would put all in MIG
@@ -579,6 +628,10 @@ def test_a_mixed_mig_node_keeps_its_whole_gpus() -> None:
     assert (group["name"], group["count"], group["node_count"]) == ("NVIDIA-A100-SXM4-80GB", 4, 1)
     assert group["pci_device_id"] == "20b2:10de" and group["memory_mib"] == 81920
     assert env["gpus_known"] is True and "gpus_partitioned" not in codes(env)
+    [mixed] = [item for item in env["conditions"] if item["code"] == "mig_mixed"]
+    assert mixed["message"] == (
+        "1 GPU node(s) also have MIG slices; only their whole GPUs are counted"
+    )
 
 
 def test_partition_rules() -> None:
