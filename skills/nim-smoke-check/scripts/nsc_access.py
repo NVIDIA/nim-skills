@@ -63,7 +63,7 @@ import nsc_common as nsc
 
 PROGRAMS = ("kubectl", "docker")
 HOSTED_HOST = "integrate.api.nvidia.com"
-UNKNOWN = "unknown"  # effective_passthrough when the pod takes it from a ConfigMap or a Secret
+UNKNOWN = "unknown"  # a pod setting taken from a ConfigMap or a Secret, which is never read
 DEFAULT_PORT = 8000  # the NIM's API port when NIM_SERVER_PORT is not set
 NIM_ENV = ("NIM_SERVER_PORT", "NIM_HEALTH_PORT", "NIM_SSL_MODE", "NIM_PASSTHROUGH_ARGS")
 OPERATOR_PORT = "api"  # the NIM Operator's Service and container port name
@@ -425,11 +425,12 @@ def _port_number(value: Any) -> int | None:
 
 
 def _first_line(*texts: str | None) -> str:
-    """The first line that says something, cut to MAX_SHOWN characters."""
+    """The first line that says something, masked, then cut to MAX_SHOWN characters
+    (nsc.clip: a cut never keeps the first part of a key that the whole line shows)."""
     for text in texts:
         for line in (text or "").splitlines():
             if line.strip():
-                return " ".join(line.split())[:MAX_SHOWN]
+                return nsc.clip(line, MAX_SHOWN)
     return "no message"
 
 
@@ -476,7 +477,8 @@ class Access:
     effective_passthrough: NIM_PASSTHROUGH_ARGS of the deployment. Docker: the container's value,
       which is the image default unless `-e` replaced it. Kubernetes: the pod spec's literal
       value; None when it does not set it (the image default applies), UNKNOWN when it comes
-      from a ConfigMap or a Secret (valueFrom), which is not read.
+      from a ConfigMap or a Secret (valueFrom), or may come from one (envFrom), which is not
+      read.
     effective_args: the container arguments (Docker: the command after the image).
     config_known: True when the container or pod spec was read. False for a URL: then
       effective_passthrough and effective_args are unknown, not empty (pass args=None to
@@ -635,7 +637,7 @@ def _local_endpoint(endpoint: str) -> bool:
 
 
 def _docker_remote(endpoint: str, where: str) -> nsc.ScriptError:
-    shown = nsc.strip_userinfo(endpoint)[:MAX_SHOWN]
+    shown = nsc.clip(nsc.strip_userinfo(endpoint), MAX_SHOWN)
     try:
         host = urllib.parse.urlsplit(shown).hostname or "HOST"
     except ValueError:
@@ -824,8 +826,12 @@ def from_docker(name: str) -> Access:
 
 
 def _docker_port(docker: str, name: str) -> str:
+    """`docker port NAME`, for a record with no port table. ScriptError docker_failed (exit 4)
+    when docker fails or times out: only an answer that lists no port is port_not_published."""
     proc = run_tool([docker, "port", name], timeout=DOCKER_TIMEOUT)
-    return proc.stdout if proc.returncode == 0 else ""
+    if proc.returncode != 0:
+        raise _docker_error(proc, f"read the published ports of the container {name}")
+    return proc.stdout or ""
 
 
 def running_image(access: Access) -> str | None:
@@ -847,7 +853,7 @@ def image_default_passthrough(image: str | None) -> str | None:
     """The NIM_PASSTHROUGH_ARGS the image itself sets, as the NIM docs check it:
     `docker image inspect --format '{{json .Config.Env}}' IMAGE` on this machine's daemon, where
     IMAGE is best an ID or a digest (running_image). "" when the image sets none; None when
-    unknown (no docker, the image is not on the daemon, or the output cannot be read). Never
+    unknown (no docker, the image is not on the daemon, or no output that can be read). Never
     raises; no other variable of the image is kept."""
     if not isinstance(image, str) or not IMAGE_REF.fullmatch(image):
         return None
@@ -862,8 +868,10 @@ def image_default_passthrough(image: str | None) -> str | None:
     if proc.returncode != 0:
         return None
     lines = (proc.stdout or "").strip().splitlines()
+    if not lines:  # docker printed nothing: no evidence either way
+        return None
     try:
-        entries = json.loads(lines[0]) if lines else None
+        entries = json.loads(lines[0])
     except (ValueError, RecursionError):
         return None
     if entries is None:
@@ -901,10 +909,11 @@ def _read(path: Path | None, tail: bool = False) -> str:
 
 
 def _last_error(text: str) -> str:
-    """kubectl's last `error: ...` line, else its last line, cut to MAX_SHOWN characters."""
+    """kubectl's last `error: ...` line, else its last line, masked, then cut to MAX_SHOWN
+    characters (nsc.clip)."""
     lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
     errors = [line for line in lines if line.lower().startswith("error")]
-    return (errors or lines or ["no message"])[-1][:MAX_SHOWN]
+    return nsc.clip((errors or lines or ["no message"])[-1], MAX_SHOWN)
 
 
 def _no_cluster(text: str, where: str) -> tuple[str, str] | None:
@@ -913,7 +922,7 @@ def _no_cluster(text: str, where: str) -> tuple[str, str] | None:
     may be only a docs URL. None for any other failure."""
     for line in text.splitlines():
         if NO_CLUSTER.search(line.lower()):
-            said = " ".join(line.split())[:MAX_SHOWN]
+            said = nsc.clip(line, MAX_SHOWN)
             fix = CREDENTIALS_FIX if CREDENTIALS.search(line.lower()) else FORWARD_FIX
             return f"kubectl could not reach the cluster to {where}: {said}", fix
     return None
@@ -1498,13 +1507,18 @@ def _selector(service: dict[str, Any], what: str) -> dict[str, str]:
 
 
 def _service_port(service: dict[str, Any], names: tuple[str, ...]) -> tuple[str | int, str | None]:
-    """(targetPort of the first port named in `names`, else of the first port; a note then)."""
+    """(targetPort of the first TCP port named in `names`, else of the first TCP port; a note
+    then). kubectl port-forward carries TCP only, so a UDP or SCTP port is never picked; a port
+    with no protocol is TCP."""
     spec = _dict(service.get("spec"))
-    ports = [port for port in _list(spec.get("ports")) if isinstance(port, dict)]
+    ports = [
+        port for port in _list(spec.get("ports"))
+        if isinstance(port, dict) and port.get("protocol", "TCP") in ("TCP", None)
+    ]
     if not ports:
         raise nsc.ScriptError(
             "target_not_found",
-            f"the Service {_name(service)} has no ports",
+            f"the Service {_name(service)} has no TCP port",
             POD_FIX,
             nsc.EXIT_PRECONDITION,
         )
@@ -1518,7 +1532,7 @@ def _service_port(service: dict[str, Any], names: tuple[str, ...]) -> tuple[str 
         shown = chosen.get("name") or chosen.get("port")
         note = (
             f"The Service {_name(service)} has no port named {' or '.join(names)}; the check uses "
-            f"its first port, {shown}."
+            f"its first TCP port, {shown}."
         )
     target = chosen.get("targetPort")
     if isinstance(target, str) and target and not re.fullmatch(r"[0-9]+", target):
@@ -1612,8 +1626,19 @@ def _resolve_service(kube: _Kube, name: str) -> _Found:
     return found
 
 
+class _PodMissing(nsc.ScriptError):
+    """target_not_found for pod/NAME that kubectl does not find: a StatefulSet pod that is
+    being created again keeps its name, so --wait-ready reads it again (_ready_target)."""
+
+
 def _resolve_pod(kube: _Kube, name: str) -> _Found:
-    pod = kube.get("pod", name, what=f"read the pod {name}")
+    try:
+        pod = kube.get("pod", name, what=f"read the pod {name}")
+    except nsc.ScriptError as exc:
+        # for a pod, target_not_found is kubectl's NotFound for this very name
+        if exc.code != "target_not_found":
+            raise
+        raise _PodMissing(exc.code, exc.message, exc.fix, exc.exit_code) from None
     if not _ready(pod):
         raise nsc.ScriptError(
             "pod_not_ready",
@@ -1647,14 +1672,22 @@ def _declared_ports(container: dict[str, Any]) -> list[tuple[Any, int]]:
 
 
 def _nim_container(pod: dict[str, Any], port: str | int | None) -> dict[str, Any]:
-    """The container that declares the forwarded port by name (the Service's targetPort, then
-    api and http-openai); else the first container."""
+    """The container that serves the forwarded port: for a numeric targetPort, the one container
+    that declares that TCP port; else the one that declares it by name (the Service's
+    targetPort, then api and http-openai); else the first container."""
     containers = _containers(pod)
     if not containers:
         raise nsc.ScriptError(
             "target_not_found", f"the pod {_name(pod)} has no containers",
             "Check the target with the user", nsc.EXIT_PRECONDITION,
         )
+    if isinstance(port, int):
+        serving = [
+            container for container in containers
+            if any(number == port for _, number in _declared_ports(container))
+        ]
+        if len(serving) == 1:
+            return serving[0]
     wanted = [port] if isinstance(port, str) else []
     for name in (*wanted, OPERATOR_PORT, HELM_PORT):
         for container in containers:
@@ -1663,12 +1696,28 @@ def _nim_container(pod: dict[str, Any], port: str | int | None) -> dict[str, Any
     return containers[0]
 
 
+def _not_read(pod: str, name: str, what: str) -> nsc.ScriptError:
+    """setting_not_read (exit 3): the NIM container of `pod` takes `name`, a setting the run
+    needs to reach the NIM, from a ConfigMap or a Secret (valueFrom), which is never read."""
+    return nsc.ScriptError(
+        "setting_not_read",
+        f"the NIM container of pod {pod} takes {name} from a ConfigMap or a Secret (valueFrom), "
+        f"which the smoke check never reads, so it cannot tell {what}",
+        # --client-key stays last: the scrubber masks the word after a flag that names a key
+        "Ask the user for an address that reaches the NIM and pass it with --url (https:// with "
+        "--ca-file when NIM_SSL_MODE is TLS or MTLS, and for MTLS also --client-cert and "
+        "--client-key)",
+        nsc.EXIT_PRECONDITION,
+    )
+
+
 def _container_port(
-    container: dict[str, Any], port: str | int | None, env: dict[str, str]
+    container: dict[str, Any], port: str | int | None, env: dict[str, str], pod: str
 ) -> tuple[int, str | None]:
     """The numeric container port to forward to, from the Service's targetPort (a name is
     looked up in the container's ports); for a pod target, its port api or http-openai, else its
-    first port, else NIM_SERVER_PORT or 8000. A note when it had to fall back."""
+    first port, else NIM_SERVER_PORT or 8000. A note when it had to fall back. setting_not_read
+    when it needs NIM_SERVER_PORT and the pod takes it from valueFrom."""
     if isinstance(port, int):
         return port, None
     declared = _declared_ports(container)
@@ -1686,6 +1735,9 @@ def _container_port(
     if declared:
         number, how = declared[0][1], f"its first port, {declared[0][1]}"
     else:
+        if env.get("NIM_SERVER_PORT") == UNKNOWN:
+            raise _not_read(pod, "NIM_SERVER_PORT", "which port the NIM listens on (the "
+                            "container declares no port)")
         number = _port_number(env.get("NIM_SERVER_PORT")) or DEFAULT_PORT
         how = f"port {number} (NIM_SERVER_PORT, or the NIM default)"
     lead = miss or "The pod names no port api or http-openai"
@@ -1693,8 +1745,9 @@ def _container_port(
 
 
 def _pod_env(container: dict[str, Any]) -> dict[str, str]:
-    """The literal NIM_ENV values of a container spec; NIM_PASSTHROUGH_ARGS from a ConfigMap or
-    a Secret (valueFrom) is UNKNOWN. Every other variable is skipped unread."""
+    """The NIM_ENV values of a container spec: the literal value, or UNKNOWN for one taken from
+    a ConfigMap or a Secret (valueFrom), which is never read, so that a value set there is not
+    taken for one that is not set. Every other variable is skipped unread."""
     found: dict[str, str] = {}
     for item in _list(container.get("env")):
         entry = _dict(item)
@@ -1702,8 +1755,7 @@ def _pod_env(container: dict[str, Any]) -> dict[str, str]:
         if key not in NIM_ENV:
             continue
         if "valueFrom" in entry:
-            if key == "NIM_PASSTHROUGH_ARGS":
-                found[key] = UNKNOWN
+            found[key] = UNKNOWN
             continue
         value = entry.get("value")
         found[key] = value if isinstance(value, str) else ""
@@ -1722,8 +1774,9 @@ def _ready_target(
 ) -> tuple[_Found, dict[str, Any]]:
     """The resolved target and one Running and Ready pod of it. With `wait` > 0 (--wait-ready),
     a target with no such pod yet (pod_not_ready: a NIM still loading its model, or a pod not
-    yet created) is read again every `poll` seconds, with the same read-only gets, until a pod
-    is Ready or `wait` seconds have passed; pod_not_ready then says how long it waited."""
+    yet created; or pod/NAME that kubectl does not find yet) is read again every `poll`
+    seconds, with the same read-only gets, until a pod is Ready or `wait` seconds have passed;
+    the error then says how long it waited. Any other error stops at once."""
     wait = max(float(wait), 0.0)
     deadline = time.monotonic() + wait
     while True:
@@ -1732,7 +1785,8 @@ def _ready_target(
             pod = found.pod if found.pod is not None else kube.ready_pod(found)
             return found, pod
         except nsc.ScriptError as exc:
-            if exc.code != "pod_not_ready" or wait <= 0:
+            waits = exc.code == "pod_not_ready" or isinstance(exc, _PodMissing)
+            if not waits or wait <= 0:
                 raise
             left = deadline - time.monotonic()
             if left <= 0:
@@ -1759,15 +1813,18 @@ def from_k8s(
     target: nimservice/NAME (the NIM Operator: Service NAME, port api; on the KServe platform the
     predictor pod label), helm/RELEASE (the Service labelled app.kubernetes.io/name=HELM_CHART
     and app.kubernetes.io/instance=RELEASE that is not headless, port http-openai), svc/NAME (its
-    selector; port api or http-openai, else the first) or pod/NAME.
+    selector; port api or http-openai, else the first TCP port) or pod/NAME.
     First `kubectl auth can-i create pods --subresource=portforward`; then one Running and Ready
     pod of the selector (nim-llm-role=leader first), waited for up to `wait` seconds
     (--wait-ready; read every `poll` seconds, default POD_POLL) when none is Ready yet; its
-    container's image, args and literal NIM_PASSTHROUGH_ARGS (UNKNOWN from valueFrom); and the
-    numeric container port of the named port. Every kubectl call names --context and -n. The
-    caller stops the forward (with, or PortForward.stop in a finally block). ScriptError:
-    bad_input (exit 2); tool_missing, rbac_missing, context_not_found, target_not_found,
-    pod_not_ready (exit 3); kubectl_failed, port_forward_failed (exit 4)."""
+    container's image, args and literal NIM_PASSTHROUGH_ARGS (UNKNOWN from valueFrom or
+    envFrom); and the numeric container port of the named port. NIM_SSL_MODE from valueFrom
+    (and NIM_SERVER_PORT, when no port is declared) is setting_not_read: http or https, or the
+    port, cannot be told without reading a ConfigMap or a Secret. Every kubectl call names
+    --context and -n. The caller stops the forward (with, or PortForward.stop in a finally
+    block). ScriptError: bad_input (exit 2); tool_missing, rbac_missing, context_not_found,
+    target_not_found, pod_not_ready, setting_not_read (exit 3); kubectl_failed,
+    port_forward_failed (exit 4)."""
     kind, name = parse_target(target)
     _check_scope(context, namespace)
     kube = _Kube(tool("kubectl"), context, namespace)
@@ -1781,7 +1838,9 @@ def from_k8s(
         )
     container = _nim_container(pod, found.port)
     env = _pod_env(container)
-    remote, port_note = _container_port(container, found.port, env)
+    if env.get("NIM_SSL_MODE") == UNKNOWN:  # TLS or MTLS would need https: never guess http
+        raise _not_read(pod_name, "NIM_SSL_MODE", "whether the NIM serves http or https")
+    remote, port_note = _container_port(container, found.port, env, pod_name)
     notes = list(found.notes)
     if port_note:
         notes.append(port_note)
@@ -1797,10 +1856,20 @@ def from_k8s(
             "NIM_PASSTHROUGH_ARGS comes from a ConfigMap or a Secret (valueFrom), which is not "
             "read; its value is unknown."
         )
-    elif passthrough is None and _list(container.get("envFrom")):
+    if env.get("NIM_HEALTH_PORT") == UNKNOWN:
+        notes.append(
+            "NIM_HEALTH_PORT comes from a ConfigMap or a Secret (valueFrom), which is not read: "
+            "if it moved the health routes to another port, the health check does not reach "
+            "them (pass --health-url if another address does)."
+        )
+    unseen = [key for key in NIM_ENV if key not in env]  # an env entry wins over envFrom
+    if unseen and _list(container.get("envFrom")):
+        if passthrough is None:
+            passthrough = UNKNOWN  # envFrom may replace the image default
+        names = f"{', '.join(unseen[:-1])} or {unseen[-1]}" if len(unseen) > 1 else unseen[0]
         notes.append(
             "The container also takes variables from envFrom (a ConfigMap or a Secret), which is "
-            "not read; it may set NIM_PASSTHROUGH_ARGS."
+            f"not read; it may set {names}, which this run cannot see."
         )
     scheme, tls_note = _tls(env.get("NIM_SSL_MODE"), "127.0.0.1")
     if tls_note:

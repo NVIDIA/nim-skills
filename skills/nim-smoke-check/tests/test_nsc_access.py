@@ -9,17 +9,19 @@ import ast
 import contextlib
 import json
 import os
+import queue
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import nsc_access as nsa
 import nsc_common as nsc
@@ -367,7 +369,10 @@ def test_from_url_marks_the_hosted_catalog_and_keeps_other_urls_direct() -> None
     assert (plain.place, plain.url, plain.health_url) == (
         "url", "http://localhost:8000", "http://localhost:8001")
     assert plain.facts()["args"] is None and plain.port_forward is None
-    raises("bad_input", 2, lambda: nsa.from_url("http://user:pw@gateway.example.com"))
+    password = kit.fake_token()  # built at run time: no credential literal in the repo
+    error = raises("bad_input", 2, lambda: nsa.from_url(
+        f"http://user:{password}@gateway.example.com"))
+    assert password not in error.message + error.fix
     raises("bad_input", 2, lambda: nsa.from_url("ftp://gateway.example.com"))
 
 
@@ -459,6 +464,24 @@ def test_from_docker_reads_docker_port_when_the_record_has_no_port_table(
         host_port=8012)}))
     assert nsa.from_docker("llama").url == "http://127.0.0.1:8012"
     assert ["port", "llama"] in tools.argvs("docker")
+
+
+def test_from_docker_a_failed_docker_port_is_docker_failed_not_unpublished(
+    fake: MakeTools,
+) -> None:
+    """With no port table in the record, `docker port NAME` is read. docker failing there (a
+    daemon that stopped answering, a timeout) is docker_failed (exit 4), never
+    port_not_published, whose fix changes the deployment; an answer that lists no port is
+    port_not_published."""
+    record = container()
+    del record[0]["NetworkSettings"]
+    down = kit.ToolReply(stderr="Cannot connect to the Docker daemon at unix:///var/run/docker"
+                         ".sock. Is the docker daemon running?\n", exit=1)
+    fake(docker=docker_fixtures(record, **{"port llama": down}))
+    error = raises("docker_failed", 4, lambda: nsa.from_docker("llama"))
+    assert "published ports" in error.message and "Start the Docker daemon" in error.fix
+    fake(docker=docker_fixtures(record, **{"port llama": ""}))
+    raises("port_not_published", 3, lambda: nsa.from_docker("llama"))
 
 
 def test_parse_port_lines_and_pick_binding() -> None:
@@ -651,6 +674,18 @@ def test_image_default_passthrough(fake: MakeTools, tmp_path: Path,
     assert nsa.image_default_passthrough(IMAGE) is None
 
 
+def test_image_default_passthrough_is_unknown_when_docker_prints_nothing(
+    fake: MakeTools,
+) -> None:
+    """docker exiting 0 with no output says nothing about the image: unknown (None), never ""
+    (the image sets none). A JSON null, an image with no environment, is still ""."""
+    for blank in ("", "\n  \n"):
+        fake(docker={"image inspect": kit.ToolReply(stdout=blank)})
+        assert nsa.image_default_passthrough(IMAGE) is None, repr(blank)
+    fake(docker={"image inspect": kit.ToolReply(stdout="null\n")})
+    assert nsa.image_default_passthrough(IMAGE) == ""
+
+
 # --- Kubernetes -----------------------------------------------------------------------------------
 
 
@@ -690,6 +725,32 @@ def test_from_k8s_maps_a_named_service_port_to_the_container_port(fake: MakeTool
     assert tools.argvs("kubectl")[-1][:3] == ["port-forward", "pod/llama-0", ":8123"]
 
 
+def test_from_k8s_reads_the_container_that_declares_a_numeric_target_port(
+    fake: MakeTools,
+) -> None:
+    """A Service whose targetPort is a number: the one container that declares that TCP port
+    serves the NIM, also behind a sidecar listed first, so its TLS mode, image and args are
+    read, not the sidecar's. The lookup by port name stays as it was."""
+    pod = nim_pod(port=8443, port_name="https", env={"NIM_SSL_MODE": "TLS"},
+                  args=["--max-num-seqs", "8"])
+    sidecar = {"name": "proxy", "image": "registry.example.com/proxy:1.0",
+               "ports": [{"name": "metrics", "containerPort": 9090, "protocol": "TCP"}]}
+    pod["spec"]["containers"].insert(0, sidecar)
+    service = kit.k8s_service("llama", NAMESPACE, selector={"app": "llama"})
+    service["spec"]["ports"] = [{"name": "https", "port": 443, "targetPort": 8443,
+                                 "protocol": "TCP"}]
+    fake(operator(pod, service=service))
+    with reach("nimservice/llama") as (access, forward):
+        assert forward.remote_port == 8443
+        assert access.url == f"https://127.0.0.1:{forward.local_port}"
+        assert access.image == IMAGE and access.effective_args == ["--max-num-seqs", "8"]
+    nim = pod["spec"]["containers"][1]
+    assert nsa._nim_container(pod, 8443) is nim and nsa._nim_container(pod, "https") is nim
+    assert nsa._nim_container(pod, 9090) is sidecar
+    nim["ports"].append({"name": "admin", "containerPort": 9090, "protocol": "TCP"})
+    assert nsa._nim_container(pod, 9090) is sidecar  # two declare it: the first, as before
+
+
 @pytest.mark.parametrize(
     ("value", "port"),
     [("8000", 8000), (" 8443 ", 8443), (8080, 8080), ("\u00b2", None), ("\u0663", None),
@@ -706,6 +767,26 @@ def test_a_service_target_port_of_unicode_digits_is_a_name_not_a_crash() -> None
     assert nsa._service_port(service, ("api",))[0] == "\u00b2"
     service["spec"]["ports"][0]["targetPort"] = "8123"
     assert nsa._service_port(service, ("api",))[0] == 8123
+
+
+def test_service_port_takes_tcp_ports_only() -> None:
+    """kubectl port-forward carries TCP only: a UDP or SCTP Service port is never the API port,
+    by name or as the first port; a port with no protocol is TCP."""
+    service = kit.k8s_service("custom", NAMESPACE, selector={"app": "custom"})
+    service["spec"]["ports"] = [
+        {"name": "statsd", "port": 9125, "targetPort": 9125, "protocol": "UDP"},
+        {"name": "inference", "port": 8000, "targetPort": 8000},
+    ]
+    port, note = nsa._service_port(service, (nsa.OPERATOR_PORT, nsa.HELM_PORT))
+    assert port == 8000 and "its first TCP port, inference" in (note or "")
+    service["spec"]["ports"] = [
+        {"name": nsa.OPERATOR_PORT, "port": 8000, "targetPort": 8000, "protocol": "SCTP"},
+        {"name": "web", "port": 80, "targetPort": 8080, "protocol": "TCP"},
+    ]
+    assert nsa._service_port(service, (nsa.OPERATOR_PORT,))[0] == 8080
+    service["spec"]["ports"] = [{"name": "statsd", "port": 9125, "protocol": "UDP"}]
+    error = raises("target_not_found", 3, lambda: nsa._service_port(service, ("api",)))
+    assert "no TCP port" in error.message
 
 
 def test_from_k8s_helm_finds_the_service_by_labels_and_skips_the_headless_one(
@@ -826,8 +907,51 @@ def test_from_k8s_waits_for_a_ready_pod_with_wait_ready(fake: MakeTools) -> None
         "nimservice/llama", CONTEXT, NAMESPACE, wait=0.4, poll=0.05))
     assert time.monotonic() - started >= 0.4
     assert "Running, not Ready" in error.message and "after waiting 0.4 s" in error.message
-    assert [call["argv"][:2] for call in tools.calls("kubectl")].count(["get", "pods"]) >= 3
     assert "port-forward" not in [call["verb"] for call in tools.calls()]
+    # how many reads fit in the wait is test_wait_ready_reads_until_the_deadline_on_a_fake_clock's
+
+
+class FakeClock:
+    """time.monotonic and time.sleep for nsc_access: the clock moves only when the code sleeps or
+    a stubbed read says it took time, so a slow machine changes no count."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_wait_ready_reads_until_the_deadline_on_a_fake_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--wait-ready reads the target every `poll` seconds, the last time at the deadline, then
+    stops with pod_not_ready that says how long it waited; with no wait, one read. Stubbed
+    reads on a fake clock: no kubectl starts, so the count depends on no machine's speed."""
+    clock = FakeClock()
+    monkeypatch.setattr(nsa, "time", clock)
+    reads: list[float] = []
+
+    def loading(kube: Any, name: str) -> nsa._Found:
+        reads.append(clock.now)
+        clock.now += 0.5  # each read takes half a second
+        raise nsc.ScriptError("pod_not_ready", "no pod of the NIMService llama is Running and "
+                              "Ready (llama-0: Running, not Ready)", nsa.NOT_READY_FIX,
+                              nsc.EXIT_PRECONDITION)
+
+    monkeypatch.setitem(nsa.RESOLVERS, "nimservice", loading)
+    kube = nsa._Kube("/opt/bin/kubectl", CONTEXT, NAMESPACE)
+    error = raises("pod_not_ready", 3, lambda: nsa._ready_target(kube, "nimservice", "llama",
+                                                                 10, 2))
+    assert reads == [0.0, 2.5, 5.0, 7.5, 10.0]
+    assert error.message.endswith("after waiting 10 s (--wait-ready)")
+    reads.clear()
+    error = raises("pod_not_ready", 3, lambda: nsa._ready_target(kube, "nimservice", "llama",
+                                                                 0, 2))
+    assert len(reads) == 1 and "after waiting" not in error.message
 
 
 def test_from_k8s_waits_for_a_pod_target_too(fake: MakeTools) -> None:
@@ -842,6 +966,35 @@ def test_from_k8s_waits_for_a_pod_target_too(fake: MakeTools) -> None:
     assert [call["argv"][:2] for call in tools.calls("kubectl")].count(["get", "pod"]) == 2
 
 
+POD_NOT_FOUND = kit.ToolReply(stderr='Error from server (NotFound): pods "llama-0" not found\n',
+                              exit=1)
+
+
+def test_from_k8s_waits_for_a_pod_target_that_does_not_exist_yet(fake: MakeTools) -> None:
+    """A StatefulSet pod that is being created again keeps its name: with --wait-ready,
+    pod/NAME that kubectl does not find is read again until it is Ready. With no wait it is
+    target_not_found at once, and at the deadline target_not_found says how long it waited."""
+    tools = fake({"auth can-i create pods": kit.can_i(True),
+                  "get pod llama-0": kit.in_turn(POD_NOT_FOUND, nim_pod(ready=False), nim_pod()),
+                  "port-forward pod/llama-0": SERVE})
+    access, forward = nsa.from_k8s("pod/llama-0", CONTEXT, NAMESPACE, wait=20, poll=0.05)
+    try:
+        assert models(access.url) == MODEL
+    finally:
+        forward.stop()
+    assert [call["argv"][:2] for call in tools.calls("kubectl")].count(["get", "pod"]) == 3
+    fixtures = {"auth can-i create pods": kit.can_i(True), "get pod llama-0": POD_NOT_FOUND}
+    tools = fake(fixtures)
+    error = raises("target_not_found", 3, lambda: nsa.from_k8s("pod/llama-0", CONTEXT,
+                                                               NAMESPACE))
+    assert "after waiting" not in error.message
+    assert [call["verb"] for call in tools.calls("kubectl")].count("get") == 1
+    fake(fixtures)
+    error = raises("target_not_found", 3, lambda: nsa.from_k8s(
+        "pod/llama-0", CONTEXT, NAMESPACE, wait=0.3, poll=0.05))
+    assert "after waiting 0.3 s" in error.message and "Check the name" in error.fix
+
+
 def test_from_k8s_wait_ready_does_not_wait_out_other_errors(fake: MakeTools) -> None:
     """Only a pod that is not Ready yet is waited for: a missing NIMService or a refused role
     stops at once, whatever --wait-ready says."""
@@ -853,6 +1006,12 @@ def test_from_k8s_wait_ready_does_not_wait_out_other_errors(fake: MakeTools) -> 
     raises("target_not_found", 3, lambda: nsa.from_k8s("nimservice/llama", CONTEXT, NAMESPACE,
                                                        wait=30, poll=0.05))
     assert time.monotonic() - started < 10
+    assert [call["verb"] for call in tools.calls("kubectl")].count("get") == 1
+    forbidden = kit.ToolReply(stderr='Error from server (Forbidden): pods "llama-0" is '
+                              'forbidden: User "dev" cannot get resource "pods"\n', exit=1)
+    tools = fake({"auth can-i create pods": kit.can_i(True), "get pod llama-0": forbidden})
+    raises("rbac_missing", 3, lambda: nsa.from_k8s("pod/llama-0", CONTEXT, NAMESPACE, wait=30,
+                                                   poll=0.05))
     assert [call["verb"] for call in tools.calls("kubectl")].count("get") == 1
 
 
@@ -1010,8 +1169,63 @@ def test_from_k8s_value_from_passthrough_is_unknown_and_secrets_are_never_kept(
     container["envFrom"] = [{"configMapRef": {"name": "nim-env"}}]
     fake(operator(pod))
     with reach("nimservice/llama") as (access, _):
-        assert access.effective_passthrough is None
-        assert any("envFrom" in note for note in access.notes)
+        # envFrom may set NIM_PASSTHROUGH_ARGS and so replace the image default: unknown, never
+        # "not set", which would let tier B take the image default for the deployment's value
+        assert access.effective_passthrough == nsa.UNKNOWN
+        assert access.facts()["passthrough"] == "unknown"
+        note = next(note for note in access.notes if "envFrom" in note)
+        assert "NIM_SSL_MODE" in note and "NIM_PASSTHROUGH_ARGS" in note
+        assert "NIM_SERVER_PORT" not in note  # set in env, which wins over envFrom
+    container["env"].append({"name": "NIM_PASSTHROUGH_ARGS", "value": TOOL_FLAGS})
+    fake(operator(pod))
+    with reach("nimservice/llama") as (access, _):
+        assert access.effective_passthrough == TOOL_FLAGS
+
+
+def from_config_map(name: str) -> dict[str, Any]:
+    """An env entry of a pod that takes `name` from a ConfigMap (valueFrom)."""
+    return {"name": name,
+            "valueFrom": {"configMapKeyRef": {"name": "nim-settings", "key": name.lower()}}}
+
+
+def test_from_k8s_stops_when_the_tls_mode_comes_from_a_config_map(
+    fake: MakeTools, scrubber: nsc.Scrubber
+) -> None:
+    """NIM_SSL_MODE from a ConfigMap or a Secret (valueFrom) may be TLS, and an http URL would
+    then fail every check for the wrong reason. The script never reads either, so it stops
+    before the port-forward and asks for --url (setting_not_read, exit 3). The fix names the
+    flags an MTLS NIM needs too, and the masked output keeps them all."""
+    pod = nim_pod()
+    pod["spec"]["containers"][0]["env"].append(from_config_map("NIM_SSL_MODE"))
+    tools = fake(operator(pod))
+    error = raises("setting_not_read", 3, lambda: nsa.from_k8s("nimservice/llama", CONTEXT,
+                                                               NAMESPACE))
+    assert "NIM_SSL_MODE" in error.message and "pod llama-0" in error.message
+    assert "http or https" in error.message and "--url" in error.fix
+    assert all(flag in error.fix for flag in ("--ca-file", "--client-cert", "--client-key"))
+    assert scrubber.scrub(error.fix) == error.fix
+    assert "port-forward" not in [call["verb"] for call in tools.calls()]
+    tools.assert_read_only()
+
+
+def test_from_k8s_server_and_health_port_from_a_config_map(fake: MakeTools) -> None:
+    """NIM_SERVER_PORT from valueFrom matters only when the container declares no port: then
+    setting_not_read; a declared port is used as before. NIM_HEALTH_PORT from valueFrom gets a
+    note, and health stays on the forwarded port."""
+    pod = nim_pod()
+    container = pod["spec"]["containers"][0]
+    container["env"] += [from_config_map("NIM_SERVER_PORT"), from_config_map("NIM_HEALTH_PORT")]
+    fake(operator(pod))
+    with reach("nimservice/llama") as (access, forward):
+        assert forward.remote_port == 8000 and access.health_url == access.url
+        assert any("NIM_HEALTH_PORT comes from a ConfigMap" in note for note in access.notes)
+    del container["ports"]
+    tools = fake({"auth can-i create pods": kit.can_i(True), "get pod llama-0": pod,
+                  "port-forward pod/llama-0": SERVE})
+    error = raises("setting_not_read", 3, lambda: nsa.from_k8s("pod/llama-0", CONTEXT,
+                                                               NAMESPACE))
+    assert "NIM_SERVER_PORT" in error.message and "declares no port" in error.message
+    assert "port-forward" not in [call["verb"] for call in tools.calls()]
 
 
 def test_from_k8s_kserve_finds_the_predictor_pod_by_its_label(fake: MakeTools) -> None:
@@ -1327,6 +1541,17 @@ while True:
 """
 
 
+def read_line(stream: IO[str], seconds: float) -> str:
+    """One line from a child's pipe, or "" when none comes within `seconds`: a child that
+    stalls cannot hold the test. The reading thread ends when the child's pipe closes."""
+    lines: queue.Queue[str] = queue.Queue()
+    threading.Thread(target=lambda: lines.put(stream.readline()), daemon=True).start()
+    try:
+        return lines.get(timeout=seconds)
+    except queue.Empty:
+        return ""
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_sigterm_ends_the_script_and_stops_the_forward(fake: MakeTools) -> None:
     tools = fake(forward_to())
@@ -1338,7 +1563,9 @@ def test_sigterm_ends_the_script_and_stops_the_forward(fake: MakeTools) -> None:
     pid = 0
     try:
         assert child.stdout is not None
-        pid = int(child.stdout.readline())
+        line = read_line(child.stdout, 30)  # its own deadline, apart from the SIGTERM one
+        assert line.strip(), "the child printed no port-forward PID within 30 s"
+        pid = int(line)
         assert not gone(pid)
         child.send_signal(signal.SIGTERM)
         assert child.wait(timeout=20) == 128 + signal.SIGTERM
@@ -1346,8 +1573,10 @@ def test_sigterm_ends_the_script_and_stops_the_forward(fake: MakeTools) -> None:
     finally:
         if child.poll() is None:
             child.kill()
-        if pid and not gone(pid):
-            os.kill(pid, signal.SIGKILL)
+            child.wait(timeout=10)  # reap it
+        for left in {pid, *forward_pids(tools)} - {0}:  # a kubectl the child never named too
+            if not gone(left):
+                os.kill(left, signal.SIGKILL)
         if child.stdout is not None:
             child.stdout.close()
 
@@ -1357,6 +1586,48 @@ def wait_for(condition: Callable[[], bool], seconds: float = 10) -> None:
     while not condition():
         assert time.monotonic() < deadline, "timed out waiting"
         time.sleep(0.02)
+
+
+# --- messages of kubectl and docker ---------------------------------------------------------------
+
+
+@pytest.fixture
+def scrubber(monkeypatch: pytest.MonkeyPatch) -> nsc.Scrubber:
+    """A fresh SCRUBBER, so that a value one test registers masks nothing in another."""
+    fresh = nsc.Scrubber()
+    monkeypatch.setattr(nsc, "SCRUBBER", fresh)
+    return fresh
+
+
+def test_tool_messages_are_masked_before_they_are_cut(
+    fake: MakeTools, scrubber: nsc.Scrubber, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key that kubectl, docker or a credential plugin prints across the MAX_SHOWN cut: once
+    cut, neither the registered key nor a known token shape matches its first part, so masking
+    the cut text later (in the log or the JSON) would keep that part. The whole line is masked
+    first, then cut."""
+    scrubber.add(kit.fake_token())
+    for secret in (kit.fake_token(), kit.fake_key()):
+        part = secret[:9]  # what a cut at MAX_SHOWN keeps of it in each line below
+
+        def line(lead: str, end: str = " ", secret: str = secret) -> str:
+            return lead + "x" * (nsa.MAX_SHOWN - 9 - len(lead) - len(end)) + end + secret
+
+        cluster = nsa._no_cluster(line("Unable to connect to the server: "), "read the pod")
+        assert cluster is not None
+        down = kit.ToolReply(stderr=line("Error response from daemon: ") + "\n", exit=1)
+        fake(docker=docker_fixtures(down))
+        shown = [
+            nsa._first_line(line("error: ") + " more"),
+            nsa._last_error("info\n" + line("error: ") + " more\n"),
+            cluster[0],
+            raises("docker_failed", 4, lambda: nsa.from_docker("llama")).message,
+        ]
+        monkeypatch.setenv("DOCKER_HOST", line("tcp://10.0.0.5:2376/", "/"))
+        shown.append(raises("docker_remote", 3, lambda: nsa.from_docker("llama")).message)
+        monkeypatch.delenv("DOCKER_HOST")
+        for text in shown:
+            assert part not in text and nsc.MASK in text, text
 
 
 # --- the module itself ----------------------------------------------------------------------------
