@@ -16,6 +16,7 @@ from pathlib import Path
 
 import nimsmoke
 import nsc_access as nsa
+import nsc_checks as nc
 import nsc_common as nsc
 import nsc_testkit as kit
 import pytest
@@ -382,6 +383,37 @@ def test_a_health_url_elsewhere_never_gets_the_key(tmp_path: Path) -> None:
     assert key not in json.dumps(payload) + stderr
 
 
+def test_a_health_host_with_a_final_dot_never_gets_the_key() -> None:
+    """gw.example.com. is looked up as written, while gw.example.com may get the resolver's
+    search domains first, so the two can reach different servers: a --health-url that differs
+    from --url only by the final dot gets its health GETs without Authorization."""
+    auth = {"Authorization": f"Bearer {kit.fake_key()}"}
+    for base, health in (("https://gw.example.com", "https://gw.example.com."),
+                         ("https://gw.example.com.", "https://gw.example.com")):
+        ep = nc.Endpoint(base=base, health_base=health, headers=dict(auth))
+        for path in ("/v1/health/live", "/v1/health/ready", "/health"):
+            url = ep.health_url(path)
+            assert ep.headers_for(url) == {} and not ep.sends_key_to(url), url
+        assert ep.headers_for(ep.url("/v1/models")) == auth
+
+
+def test_a_key_too_short_to_mask_is_refused_before_any_request(tmp_path: Path) -> None:
+    """The masker skips values shorter than MIN_SECRET characters (they would mask common
+    words), so such a key would show wherever the endpoint echoed it: bad_input before any
+    request, and the key is not shown."""
+    key = ("Qz7" + "a9")[: nsc.MIN_SECRET - 1]
+    with kit.FakeNim(LLAMA, require_key=key) as nim:
+        code, payload, stderr = kit.run_cli(
+            "nimsmoke.py", "run", "--url", nim.url, "--api-key-env", "SMOKE_KEY", "--out",
+            str(tmp_path / "out"), env={"SMOKE_KEY": key},
+        )
+        assert nim.requests == []
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_input"), payload
+    assert f"shorter than {nsc.MIN_SECRET} characters" in payload["errors"][0]["message"]
+    assert key not in json.dumps(payload) + stderr
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("flag", ["--api-key={}", "--api-key {}", "--api {}", "--api-key-e {}"])
 def test_a_short_form_of_a_flag_is_refused_and_the_key_not_echoed(
     tmp_path: Path, flag: str
@@ -421,7 +453,7 @@ def test_the_key_never_appears_in_any_output(tmp_path: Path) -> None:
         assert key not in json.dumps(evidence)
 
 
-@pytest.mark.parametrize("bad", [kit.fake_key(), "Bearer " + "x" * 24, "abc123def456ghi789jkl0",
+@pytest.mark.parametrize("bad", [kit.fake_key(), "Bearer " + "x" * 24, "Mk4" * 7 + "q",
                                  "not a name", "gsk" + "_" + "Ab3" * 17 + "c",
                                  "sk" + "_live_" + "Zx9" * 8, "gw" + "_prod_" + "Kp4" * 13 + "a"])
 def test_a_key_given_as_a_value_is_refused_and_not_echoed(tmp_path: Path, bad: str) -> None:
@@ -434,6 +466,37 @@ def test_a_key_given_as_a_value_is_refused_and_not_echoed(tmp_path: Path, bad: s
     assert (code, payload["errors"][0]["code"]) == (2, "literal_secret")
     assert bad not in json.dumps(payload) and bad not in stderr
     assert not (tmp_path / "out").exists()
+
+
+EVAL_NAMES = ("id", "expected_skill", "expected_script")  # kebab-case names, not text
+EVAL_TEXTS = ("question", "ground_truth")
+
+
+def test_the_evals_hold_no_key_shaped_value() -> None:
+    """evals/evals.json is public, and an eval asks the agent to handle a key without the key:
+    no string in it has a well-known token shape or a bearer token, and no word of a question,
+    a ground truth or an expected behavior looks like a key (nsc.looks_like_key). Words with
+    / . : = or $, or that start with -, are URLs, model ids, files, flags or variables. A hit
+    names the case and the field, never the word."""
+    cases = json.loads((kit.SKILL / "evals" / "evals.json").read_text(encoding="utf-8"))["cases"]
+    hits = []
+    for case in cases:
+        fields = [(name, case.get(name)) for name in (*EVAL_NAMES, *EVAL_TEXTS)]
+        fields += [(f"expected_behavior[{number}]", item)
+                   for number, item in enumerate(case.get("expected_behavior") or [])]
+        for name, value in fields:
+            if not isinstance(value, str):
+                continue
+            if nsc.TOKEN_SHAPES.search(value) or nsc.BEARER.search(value):
+                hits.append((case.get("id"), name, "a token shape"))
+            if name in EVAL_NAMES:
+                continue
+            for word in value.split():
+                word = word.strip("\"'`()[]{}<>,;!?").rstrip(".")
+                if (word and not word.startswith("-") and not set("/.:=$") & set(word)
+                        and nsc.looks_like_key(word)):
+                    hits.append((case.get("id"), name, f"a key of {len(word)} characters"))
+    assert len(cases) >= 7 and hits == []
 
 
 def _longest_prefix(secret: str, text: str) -> int:
@@ -523,13 +586,18 @@ def test_the_hosted_api_over_http_is_refused_before_any_key_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """http://integrate.api.nvidia.com would send NVIDIA_API_KEY in clear text: bad input from
-    the input checks, before the key is read or a name is resolved (sockets are blocked)."""
+    the input checks, before the key is read (the key readers fail when called) or a name is
+    resolved (sockets are blocked)."""
     def no_network(*args: object, **kwargs: object) -> None:
         raise AssertionError("no network in this test")
 
+    def no_key(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the key was read before the URL was refused")
+
     monkeypatch.setattr(socket, "getaddrinfo", no_network)
     monkeypatch.setattr(socket, "create_connection", no_network)
-    monkeypatch.setenv(nimsmoke.HOSTED_KEY_ENV, kit.fake_key())
+    monkeypatch.setattr(nsc, "read_key", no_key)
+    monkeypatch.setattr(nimsmoke, "read_key", no_key)
     for argv in (["--url", "http://integrate.api.nvidia.com/v1"],
                  ["--url", "HTTP://Integrate.API.nvidia.com."],
                  ["--url", "https://integrate.api.nvidia.com/v1", "--health-url",
