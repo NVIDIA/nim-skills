@@ -684,15 +684,18 @@ class Run:
             port_forward=self.forward is not None,
         )
 
-    def follow_forward(self) -> None:
+    def follow_forward(self) -> bool:
         """Before each check: a stopped port-forward is restarted once (port_forward_lost the
-        second time), and the endpoint follows its local port."""
+        second time), and the endpoint follows its local port. True when this call restarted
+        it: the next request through it then counts as the first."""
         if self.forward is None or self.ep is None or self.access is None:
-            return
+            return False
+        before = getattr(self.forward, "restarts", 0)
         self.forward.ensure()
         self.ep.base = self.access.url
         health = self.access.health_url
         self.ep.health_base = health if health and health != self.access.url else None
+        return getattr(self.forward, "restarts", 0) != before
 
     def settle_forward(self, result: dict[str, Any] | None) -> bool:
         """After a check whose requests got no answer through the port-forward: kubectl closes
@@ -879,7 +882,8 @@ class Run:
             testing = entry.get("decision") == "test"
             if testing and halted is None:
                 try:
-                    self.follow_forward()
+                    if self.follow_forward():
+                        posted = False  # a restarted forward: its first POST counts as the first
                 except nsc.ScriptError as exc:
                     halted = exc
             if testing and halted is not None:

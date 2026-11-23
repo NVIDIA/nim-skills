@@ -1224,6 +1224,58 @@ def test_no_answer_to_the_first_post_after_a_forward_restart_stops_the_run(
                for text in payload["facts"]["warnings"])
 
 
+class RestartingForward(StubForward):
+    """A port-forward that kubectl restarts on its `restart_at`-th ensure() call."""
+
+    def __init__(self, restart_at: int) -> None:
+        super().__init__(AssertionError("the forward is never lost twice here"), fail_at=99)
+        self.restart_at, self.restarts = restart_at, 0
+
+    def ensure(self) -> int:
+        port = super().ensure()
+        if self.calls == self.restart_at:
+            self.restarts += 1
+        return port
+
+
+@pytest.mark.parametrize(
+    ("reason", "state", "code"),
+    [
+        ("endpoint_unreachable", "unreachable", "endpoint_unreachable"),
+        ("timeout", "timeout", "first_request_timeout"),
+    ],
+)
+def test_no_answer_after_a_restart_between_checks_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    reason: str, state: str, code: str,
+) -> None:
+    """The chat request is answered, then kubectl exits between checks, so the next check's
+    ensure() restarts the forward before it sends anything. That check's POST counts as the
+    first: no answer to it while kubectl runs stops the run there, so the checks after it do
+    not each wait out their full budget."""
+    calls: list[str] = []
+
+    def chat_then_no_answer(check: str, *args: Any, **options: Any) -> nc.Result:
+        calls.append(check)
+        if check == "chat":
+            return nc.Result(check, nc.PASS, nc.OK, "HTTP 200", attempts=1)
+        return nc.Result(check, nc.FAIL, reason, "no answer", attempts=1)
+
+    with kit.FakeNim(LLAMA) as nim:
+        stub = RestartingForward(restart_at=4)  # ensure() before health, models, chat, stream
+        monkeypatch.setattr(nimsmoke, "open_access",
+                            lambda args: (nsa.from_url(nim.url), stub))
+        monkeypatch.setattr(nimsmoke.nc, "run_check", chat_then_no_answer)
+        checks = "health,models,chat,stream,json_schema,concurrency"
+        with pytest.raises(SystemExit) as info:
+            nimsmoke.main(["run", "--url", nim.url, "--checks", checks, "--out",
+                           str(tmp_path / "out")])
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == ["chat", "stream"], "the first POST after the restart stops the run"
+    assert (stub.restarts, stub.calls) == (1, 4)
+    assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (4, state, code)
+
+
 def test_wait_ready_on_kubernetes_waits_for_a_ready_pod(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
