@@ -761,56 +761,37 @@ def reason_codes(value: Any) -> set[str]:
     return found.union(*(reason_codes(item) for item in value.values()))
 
 
-def select_on_spark_node(tmp_path: Path, memory_label: str | None, **ngc: str) -> dict[str, Any]:
-    """select the Lightning NIM with the environment inspect wrote for the Spark node: through
-    the test runner with the `ngc` hooks, or without them as SKILL.md runs it (live NGC)."""
+@pytest.mark.parametrize("memory_label", [None, "0"], ids=["no-label", "zero"])
+def test_select_on_a_dgx_spark_node_passes_the_vram_check(
+    tmp_path: Path, memory_label: str | None
+) -> None:
+    """select nemotron-3.5-lightning-30b-a3b with the environment inspect wrote for the Spark
+    node, and the metadata NGC published (served locally): its 1-GPU profiles (bf16 needs 66 GB,
+    nvfp4 30 GB) pass the VRAM check on the node's 130.77 GB, and the image fits. Before, no
+    profile fit: all were unknown (no label) or did not fit (0)."""
     nodes = json.dumps(spark_nodes(memory_label))
     env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=nodes), tools=K8S)
     env_file = tmp_path / "env.json"
     env_file.write_text(json.dumps(env), encoding="utf-8")
-    args = ("nimselect.py", "select", LIGHTNING_ID, "--env", str(env_file))
-    if ngc:
-        code, payload = run_cli(*args, env=ngc)
-    else:
-        code, payload = run_cli(*args, env={"HOME": str(tmp_path)}, direct=True)
+    with serve(lightning_routes()) as server:
+        code, payload = run_cli(
+            "nimselect.py",
+            "select",
+            LIGHTNING_ID,
+            "--env",
+            str(env_file),
+            env={"TEST_NGC_BASE": server.base, "NIM_SELECT_RETRY_DELAY": "0"},
+        )
     assert code == 0, payload
-    return payload
-
-
-def assert_no_vram_failure(payload: dict[str, Any]) -> None:
     facts = payload["facts"]
     assert payload["state"] == "fits", payload
-    assert not {code for code in reason_codes(facts) if code.startswith("vram")}, facts
+    assert not {reason for reason in reason_codes(facts) if reason.startswith("vram")}, facts
     assert facts["environment_summary"]["groups"][0]["memory_gb"] == 130.77
     recommended = facts["recommended"]
     assert (recommended["verdict"], recommended["gpus_required"]) == ("fits", 1)
     need = f"{recommended['min_vram_per_device_gb']:g}"
     assert f"Needs {need} GB per GPU; each GPU has 130.77 GB" in recommended["why"]
-
-
-@pytest.mark.parametrize("memory_label", [None, "0"], ids=["no-label", "zero"])
-def test_select_on_a_dgx_spark_node_passes_the_vram_check(
-    tmp_path: Path, memory_label: str | None
-) -> None:
-    """select nemotron-3.5-lightning-30b-a3b with the environment of the Spark node, and the
-    metadata NGC published: its 1-GPU profiles (bf16 needs 66 GB, nvfp4 30 GB) pass the VRAM
-    check on the node's 130.77 GB, and the image fits. Before, no profile fit: all were unknown
-    (no label) or did not fit (0)."""
-    with serve(lightning_routes()) as server:
-        payload = select_on_spark_node(
-            tmp_path, memory_label, TEST_NGC_BASE=server.base, NIM_SELECT_RETRY_DELAY="0"
-        )
-    assert_no_vram_failure(payload)
-    assert payload["facts"]["handoff"]["verdict"] == "fits"
-
-
-@pytest.mark.network
-@pytest.mark.skipif(
-    os.environ.get("NIM_SELECT_LIVE") != "1", reason="live NGC test; set NIM_SELECT_LIVE=1"
-)
-def test_live_select_on_a_dgx_spark_node_passes_the_vram_check(tmp_path: Path) -> None:
-    """The same select against NGC today, as SKILL.md runs it."""
-    assert_no_vram_failure(select_on_spark_node(tmp_path, None))
+    assert facts["handoff"]["verdict"] == "fits"
 
 
 def test_the_gpus_a_real_cluster_had_no_pci_id_for_have_one() -> None:

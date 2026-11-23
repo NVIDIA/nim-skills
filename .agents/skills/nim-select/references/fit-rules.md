@@ -193,6 +193,9 @@ leaves them unknown, is never named. Of the two rules below, the first that find
    check is `gpu_not_tested`: no failure, and no other unknown (`vram_not_recorded`,
    `arch_not_recorded`, `driver_unknown`, `capability_unknown`, `pci_unknown` and the like rule it
    out). Notes such as `pci_inferred` are fine. The first such profile in the ranking is named.
+   It is not offered (`facts.alternative` null) when its select could not check the same image
+   and profiles: an NGC image without a fixed version tag (`latest`, an alias with no build), or
+   fit with `--metadata-file` (select reads the metadata NGC publishes, not the file).
 
 `alternative` has the profile's record (`profile_id`, `verdict`, `tier`, `precision`, `backend`,
 `gpus_required`, `reasons`, `why`), its `image` with the version tag (null for a CND image listed

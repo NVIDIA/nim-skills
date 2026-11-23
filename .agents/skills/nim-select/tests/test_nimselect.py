@@ -3354,9 +3354,10 @@ def test_fit_offers_the_alternative_with_the_select_that_pins_it(tmp_path: Path)
     )
     pinned = f"run select {LIGHTNING_ID} --tag 2.1.6 --profile {LIGHTNING_NVFP4}"
     assert sum(f"{pinned} with the other options as before, and" in n for n in facts["notes"]) == 1
-    # select takes no --metadata-file: the note says to drop it
-    published = fixture("ngc", "metadata-nemotron-3.5-lightning-30b-a3b-2.1.6.json")
-    with serve(lightning_routes()) as server:
+    # With --metadata-file nothing is offered: that select reads the metadata NGC publishes, not
+    # the file. Here NGC publishes none for 2.1.6, so it would check no profile at all.
+    document = fixture("ngc", "metadata-nemotron-3.5-lightning-30b-a3b-2.1.6.json")
+    with serve(lightning_routes("2.1.5")) as server:
         code, payload = run_cli(
             "nimselect.py",
             "fit",
@@ -3366,19 +3367,30 @@ def test_fit_offers_the_alternative_with_the_select_that_pins_it(tmp_path: Path)
             "--env",
             str(env_file),
             "--metadata-file",
-            str(published),
+            str(document),
             env=ngc_env(server),
         )
-    assert code == 0, payload
-    assert (payload["facts"]["metadata"], payload["facts"]["alternative"]["profile_id"]) == (
-        "file",
-        LIGHTNING_NVFP4,
-    )
-    kept = (
-        f"{pinned} with the other options as before but --metadata-file (select reads the "
-        "metadata NGC publishes), and"
-    )
-    assert sum(kept in note for note in payload["facts"]["notes"]) == 1
+        assert code == 0, payload
+        facts = payload["facts"]
+        assert (facts["metadata"], facts["recommended"]["profile_id"], facts["alternative"]) == (
+            "file",
+            LIGHTNING_BF16,
+            None,
+        )
+        assert not any(note.startswith("facts.alternative") for note in facts["notes"])
+        code, payload = run_cli(
+            "nimselect.py",
+            "select",
+            LIGHTNING_ID,
+            "--tag",
+            "2.1.6",
+            "--profile",
+            LIGHTNING_NVFP4,
+            "--env",
+            str(env_file),
+            env=ngc_env(server),
+        )
+    assert (code, payload["state"]) == (ns.EXIT_PRECONDITION, "no_metadata"), payload
 
 
 def test_select_profile_keeps_the_gpu_type_of_the_select_it_came_from(tmp_path: Path) -> None:
@@ -3491,6 +3503,34 @@ def test_an_alternative_whose_id_a_command_line_cannot_carry_is_not_offered() ->
         offered = facts["alternative"] is not None
         assert offered == (not changes), changes
         assert any(note.startswith("facts.alternative") for note in facts["notes"]) == offered
+
+
+def test_no_alternative_of_an_ngc_image_whose_tag_can_move() -> None:
+    """The note pins the image's tag in a select command: `latest` (the repository lists no
+    version tag) or an alias with no build can move to another build, which that select would
+    check instead, so nothing is offered. A fixed build is."""
+    tested = {
+        "profile_id": "tested",
+        "precision": "bf16",
+        "min_vram_per_device_gb": 20.0,
+        "tested_gpu_devices": [H100_PCI],
+    }
+    untested = {**tested, "profile_id": "fp8", "precision": "fp8", "tested_gpu_devices": []}
+    env = h100_env()
+    result = fit.evaluate({"profiles": [tested, untested]}, env, fit.FitOptions())
+    assert result["alternative"]["profile_id"] == "fp8"
+    for tag, offered in (("latest", False), ("2.1", False), ("2.1.4", True)):
+        facts: dict[str, Any] = {
+            "source": "ngc",
+            "resource_id": LLAMA_ID,
+            "model": "meta/llama-3.1-8b-instruct",
+            "tag": tag,
+            "image": f"nvcr.io/{LLAMA_ID}:{tag}",
+        }
+        nimselect.add_fit_result(facts, result, env, "published", [])
+        assert (facts["alternative"] is not None) == offered, tag
+        assert any(note.startswith("facts.alternative") for note in facts["notes"]) == offered
+        assert facts["handoff"]["model_profile"] == "tested"
 
 
 def test_a_confirmed_alternative_names_an_image_select_checked() -> None:

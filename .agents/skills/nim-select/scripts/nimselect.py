@@ -1468,9 +1468,11 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
     checked, whose select gives fits; else it is a profile of this image that only lacks a test on
     this GPU, whose select gives unknown. None when there is no alternative, when a confirmed one
     names an image that facts.images_considered does not list (select never offers one) or that
-    is not pinnable, or when a command line cannot carry the repository or tag."""
+    is not pinnable, when the profiles came from fit --metadata-file (the select reads what NGC
+    publishes, which may lack the image or the profile), when an NGC image's tag is no fixed build
+    (latest, an alias: it can move), or when a command line cannot carry the repository or tag."""
     alternative = facts.get("alternative")
-    if not alternative:
+    if not alternative or facts.get("metadata") == "file":
         return None
     pid = alternative["profile_id"]
     if alternative.get("confirmed"):
@@ -1501,14 +1503,13 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
     on_cnd = facts.get("source") in cnd.CNDS
     model = facts["cnd_repository"] if on_cnd else facts["resource_id"]
     tag = facts["cnd_tag"] if on_cnd else facts["tag"]
+    if not on_cnd and not ngc_api.is_build(str(tag)):
+        return None  # latest, or an alias with no build: no profile is pinned to it (hard rule 5)
     if not (COMMAND_WORD.fullmatch(str(model)) and COMMAND_WORD.fullmatch(str(tag))):
         return None  # the command line could not carry them: never offered
-    kept = "the other options as before"
-    if facts.get("metadata") == "file":  # fit --metadata-file, an option select does not take
-        kept += " but --metadata-file (select reads the metadata NGC publishes)"
     return (
-        f"{offer} On a yes, run select {model} --tag {tag} --profile {pid} with {kept}, and hand "
-        "off that result (verdict unknown: say the profile is unconfirmed)."
+        f"{offer} On a yes, run select {model} --tag {tag} --profile {pid} with the other options "
+        "as before, and hand off that result (verdict unknown: say the profile is unconfirmed)."
     )
 
 

@@ -788,12 +788,19 @@ def test_the_alternative_has_fewer_bits_than_every_profile_that_fits() -> None:
 )
 def test_no_alternative_of_the_same_width(prefer: str, recommended: str, offered: str) -> None:
     """The order ranks one before the other, but neither is faster or more accurate: no offer
-    would be true."""
-    meta = {
-        "profiles": [profile("tested", precision=recommended), untested("x", precision=offered)]
-    }
-    result = run(meta, prefer=prefer)
+    would be true. On a B200, which runs all of these precisions, the other profile lacks only a
+    test on this GPU, so the width alone keeps it from being offered."""
+    b200 = group(name="NVIDIA B200", pci_device_id="2901:10de", pci_device_ids=["2901:10de"],
+                 memory_mib=183359, memory_gb=192.26, compute_capability="10.0", count=1, idle=1,
+                 indices=[0])  # fmt: skip
+    tested = profile("tested", precision=recommended, tested_gpu_devices=["2901:10de"])
+    other = profile("x", precision=offered)  # tested on the H100 NVL only
+    result = run({"profiles": [tested, other]}, environment(b200), prefer=prefer)
     assert result["recommended"]["profile_id"] == "tested"
+    assert (by_id(result)["x"]["verdict"], by_id(result)["x"]["reasons"]) == (
+        "unknown",
+        ["gpu_not_tested"],
+    )
     assert result["alternative"] is None
 
 
