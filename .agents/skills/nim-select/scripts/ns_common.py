@@ -120,14 +120,16 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
 
 
 NSSWITCH = Path("/etc/nsswitch.conf")
-LISTED_SOURCES = {"files", "compat", "systemd"}  # account sources that list all their accounts
+LISTED_SOURCES = {"files", "systemd"}  # account sources that list all their accounts
 
 
 def accounts_all_listed() -> bool:
     """True when /etc/nsswitch.conf takes the accounts and the groups only from sources that list
-    all of theirs: the local files (also as `compat`) and systemd. A directory service (sss, ldap,
-    winbind) need not list its accounts, so the account list can hold the user yet leave out
-    another account of the same primary group. No file, or no line for them, is not known."""
+    all of theirs: the local files and systemd. A directory service (sss, ldap, winbind) need not
+    list its accounts, so the account list can hold the user yet leave out another account of the
+    same primary group. `compat` is not trusted either: it reads the local files but hands their
+    `+` entries to another source (passwd_compat or group_compat, NIS when they are unset), which
+    need not list its accounts. No file, or no line for them, is not known."""
     try:
         text = NSSWITCH.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -150,9 +152,9 @@ def private_group(uid: int, gid: int) -> bool:
     group it is, so the account list is read). There a umask of 002 makes the user's folders
     group-writable, yet no other user can write in them. A group that other users share (`staff`
     on macOS, `users`), or one that cannot be looked up, is not private. Nor is one when the
-    account list may be partial: when the accounts or groups come from a directory service
-    (accounts_all_listed), or the list leaves out the user. It could leave out another account
-    of the group too."""
+    account list may be partial: when the accounts or groups may come from a directory service,
+    directly or through the `+` entries of `compat` (accounts_all_listed), or the list leaves out
+    the user. It could leave out another account of the group too."""
     if not accounts_all_listed():
         return False
     try:

@@ -484,7 +484,10 @@ def test_out_in_a_group_writable_folder_needs_the_users_private_group(
     ("conf", "listed"),
     [
         ("passwd: files systemd\ngroup: files systemd\n", True),
-        ("passwd:  compat\ngroup:   files [NOTFOUND=return] # local\n", True),
+        ("passwd:  files\ngroup:   files [NOTFOUND=return] # local\n", True),
+        # compat hands its + entries to passwd_compat or group_compat (NIS when they are unset)
+        ("passwd:  compat\ngroup:   files [NOTFOUND=return] # local\n", False),
+        ("passwd: compat\npasswd_compat: sss\ngroup: compat\ngroup_compat: sss\n", False),
         ("passwd: files sss\ngroup: files sss\n", False),  # SSSD lists no accounts by default
         ("passwd: files\ngroup: files ldap\n", False),
         ("passwd: files winbind\ngroup: files\n", False),
