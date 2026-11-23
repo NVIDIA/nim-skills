@@ -1,0 +1,631 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""An inherited environment variable can neither redirect a request of the scripts nor pick a
+program they run, a redirect is never followed, and --out writes only where no other user can
+change the file (references/security.md).
+
+Each variable test points one variable that earlier versions of the scripts read at a rogue
+target, then shows that the requests still go to the built-in host, or that the program still
+comes from PATH. No request leaves this machine: the `sent` fixture stops every urllib request
+before it connects and records its URL, and the other tests use local servers."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import textwrap
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import cnd
+import env_inspect
+import locality
+import ngc_api
+import ns_common as ns
+import pytest
+import registry_labels as rl
+from ns_testkit import (
+    CLOSED,
+    SCRIPTS,
+    TESTS,
+    fake_docker,
+    fixture,
+    run_cli,
+    serve,
+    set_harbor_base,
+    set_ngc_base,
+    set_tgc_base,
+    set_turingcm_base,
+    use_built_in_endpoints,
+)
+
+ROGUE = ["http://127.0.0.1:9", "http://169.254.169.254", "file:///etc"]
+# An image on each China NIM distributor host, and the built-in Harbor API host it is read from
+# (the tgcr-gz mirror has no API of its own).
+HARBOR_IMAGES = {
+    "tgcr-gz.turing-agi.com/public/qwen/qwen3.6-27b:1.0": "tgcr.turing-agi.com",
+    "resource.turingcm.com/qwen/qwen3.6-27b:1.0": "resource.turingcm.com",
+    "io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0": "io.chancloud.com",
+}
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The URL of every urllib request, each stopped before it connects (as unreachable), with
+    the endpoints the scripts ship with in place of conftest.py's closed port."""
+    use_built_in_endpoints(monkeypatch)
+    urls: list[str] = []
+
+    def stop(self: urllib.request.OpenerDirector, request: Any, *args: Any, **kwargs: Any) -> Any:
+        urls.append(request.full_url if isinstance(request, urllib.request.Request) else request)
+        raise urllib.error.URLError("stopped by the test")
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", stop)
+    return urls
+
+
+def all_start_with(urls: list[str], prefix: str) -> bool:
+    return bool(urls) and all(url.startswith(prefix) for url in urls)
+
+
+# --- request targets --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_ngc_base_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    monkeypatch.setenv("NIM_SELECT_NGC_BASE", target)
+    assert ngc_api.base_url() == "https://api.ngc.nvidia.com/v2"
+    with pytest.raises(ns.ScriptError) as info:
+        ngc_api.get_json("/repos/nim/meta/llama-3.1-8b-instruct", attempts=1)
+    assert info.value.code == "ngc_unreachable"
+    assert sent == ["https://api.ngc.nvidia.com/v2/repos/nim/meta/llama-3.1-8b-instruct"]
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_harbor_hosts_ignore_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    monkeypatch.setenv("NIM_SELECT_HARBOR_BASE", target)
+    for image, api_host in HARBOR_IMAGES.items():
+        sent.clear()
+        ref = rl.parse_image(image)
+        assert ref is not None
+        assert rl.harbor_base(ref.api_host) == f"https://{api_host}"
+        assert rl.read_labels(ref).status == "unreachable"
+        assert rl.read_repository(ref)[0] == "unreachable"
+        assert rl.list_repositories(ref.host, ref.project)[0] == "unreachable"
+        assert all_start_with(sent, f"https://{api_host}/api/v2.0/projects/"), sent
+    # Lichan's catalog is its Harbor
+    sent.clear()
+    with pytest.raises(ns.ScriptError) as info:
+        cnd.search("lichan", "qwen3.5-35b-a3b")
+    assert info.value.code == "cnd_unreachable"
+    assert all_start_with(sent, "https://io.chancloud.com/api/v2.0/projects/cnd/"), sent
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_tgc_catalog_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    monkeypatch.setenv("NIM_SELECT_TGC_BASE", target)
+    with pytest.raises(ns.ScriptError) as info:
+        cnd.search("tgcr", "qwen3.6-27b")
+    assert info.value.code == "cnd_unreachable"
+    assert all_start_with(sent, "https://tgc.turing-agi.com/tgc/api/resources?"), sent
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_tgc_catalog_reads_of_an_image_ignore_the_environment(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """The second TGC site, TgcReader.catalog_tags: the tags of a tgcr image no catalog name
+    holds (GLM-5.1 is z-ai/glm5_1) are looked up by name, then in every catalog item."""
+    use_built_in_endpoints(monkeypatch)
+    monkeypatch.setenv("NIM_SELECT_TGC_BASE", target)
+    urls: list[str] = []
+
+    def catalog_json(self: cnd.TgcReader, url: str) -> Any:
+        urls.append(url)
+        return {"data": {"items": [], "total": 0}}
+
+    monkeypatch.setattr(cnd.TgcReader, "catalog_json", catalog_json)
+    ref = rl.parse_image("tgcr-gz.turing-agi.com/public/z-ai/glm5_1:1.0")
+    assert ref is not None
+    reader = cnd.reader("tgcr")
+    assert isinstance(reader, cnd.TgcReader)
+    tags, _ = reader.catalog_tags(ref, None, "1.0")
+    assert tags == []
+    assert urls == [
+        "https://tgc.turing-agi.com/tgc/api/resources?page=1&size=100&search=glm5_1",
+        "https://tgc.turing-agi.com/tgc/api/resources?page=1&size=100",
+    ]
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_turingcm_catalog_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    monkeypatch.setenv("NIM_SELECT_TURINGCM_BASE", target)
+    with pytest.raises(ns.ScriptError) as info:
+        cnd.search("turingcm", "qwen3.6-27b")
+    assert info.value.code == "cnd_unreachable"
+    assert sent == ["https://nim.turingcm.com/server/resource/nimImages/simple-list"]
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_the_locate_check_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    monkeypatch.setenv("NIM_SELECT_LOCATE_URL", target)
+    assert locality.locate({"TZ": "Europe/Berlin"})["google_reachable"] is False
+    assert sent == ["https://www.google.com/generate_204"]
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_the_country_lookup_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    monkeypatch.setenv("NIM_SELECT_COUNTRY_URL", target)
+    code, why = locality.lookup_country()
+    assert code is None and why
+    assert sent == ["https://www.cloudflare.com/cdn-cgi/trace"]
+
+
+def test_a_redirect_is_never_followed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """urllib's default opener follows a redirect to any host, https to http included. NGC, the
+    Harbor hosts and the CND catalogs send none, so a redirect is reported as a bad answer, and
+    the host it names gets no request."""
+    with serve({}) as elsewhere:
+        target = elsewhere.base.removesuffix("/v2") + "/stolen"
+        with serve({"*": (302, target)}) as first:
+            root = first.base.removesuffix("/v2")
+            set_ngc_base(monkeypatch, first.base)
+            for set_base in (set_harbor_base, set_tgc_base, set_turingcm_base):
+                set_base(monkeypatch, root)
+            with pytest.raises(ns.ScriptError) as ngc:
+                ngc_api.get_json("/repos/nim/meta/llama-3.1-8b-instruct")
+            assert (ngc.value.code, ngc.value.exit_code) == ("ngc_bad_response", ns.EXIT_EXTERNAL)
+            assert "HTTP 302, a redirect to 127.0.0.1" in ngc.value.message
+            image = rl.parse_image("io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0")
+            assert image is not None
+            labels = rl.read_labels(image)
+            assert labels.status == "unreachable" and "redirect" in str(labels.problem)
+            for source in ("tgcr", "turingcm", "lichan"):
+                with pytest.raises(ns.ScriptError) as info:
+                    cnd.search(source, "qwen3.6-27b")
+                assert info.value.code == "cnd_unreachable"
+                assert "redirect" in info.value.message, info.value.message
+            assert len(first.requests) >= 5
+    assert elsewhere.requests == []
+
+
+def test_every_request_goes_through_open_url() -> None:
+    """ns.open_url is the one opener, and it follows no redirect; urllib.request.urlopen, or
+    another opener, would follow them."""
+    openers = [
+        (path.name, name)
+        for path in sorted(SCRIPTS.glob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and (name := getattr(node.func, "attr", getattr(node.func, "id", "")))
+        in ("urlopen", "build_opener", "OpenerDirector", "HTTPConnection", "HTTPSConnection")
+    ]
+    assert openers == [("ns_common.py", "build_opener")]
+
+
+# --- programs and files -----------------------------------------------------------------------
+
+
+def write_tool(folder: Path, name: str, body: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def fake_host_tools(bin_dir: Path) -> None:
+    """nvidia-smi (8 H100 NVL), docker (a local daemon with the nvidia runtime) and kubectl (a
+    kubeconfig with the context `c`)."""
+    write_tool(bin_dir, "nvidia-smi", f"cat '{fixture('env', 'nvidia-smi-h100nvl-8.csv')}'")
+    write_tool(bin_dir, "docker", fake_docker(fixture("env", "docker-info-h100nvl.json")))
+    nodes = fixture("env", "kubectl-nodes-h100nvl.json")
+    write_tool(
+        bin_dir,
+        "kubectl",
+        f"case \"$*\" in *get-contexts*) echo c;; *nodes*) cat '{nodes}';; *) echo '{{}}';; esac",
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "variable"),
+    [
+        ("nvidia-smi", "NIM_SELECT_NVIDIA_SMI"),
+        ("docker", "NIM_SELECT_DOCKER"),
+        ("kubectl", "NIM_SELECT_KUBECTL"),
+    ],
+)
+def test_a_tool_variable_cannot_pick_the_program(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tool: str, variable: str
+) -> None:
+    """Only the named program on PATH is found, and inspect runs it, never the variable's."""
+    marker = tmp_path / "rogue-ran"
+    rogue = write_tool(tmp_path / "elsewhere", "rogue", f"touch '{marker}'; exit 99")
+    monkeypatch.setenv(variable, str(rogue))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert env_inspect.resolve_tool(tool) is None
+    trusted = write_tool(tmp_path / "bin", tool, "exit 0")
+    assert env_inspect.resolve_tool(tool) == str(trusted)
+
+    # the same through the command line, started as SKILL.md starts it
+    bin_dir = tmp_path / "bin"
+    fake_host_tools(bin_dir)
+    env = {variable: str(rogue), "PATH": str(bin_dir) + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    target = ["--target", "k8s", "--context", "c", "--namespace", "n"] if tool == "kubectl" else []
+    code, payload = run_cli("nimselect.py", "inspect", *target, env=env, direct=True)
+    assert code == 0, payload
+    assert payload["facts"]["groups"][0]["count"] == 8
+    if tool == "docker":
+        assert payload["facts"]["docker"]["nvidia_runtime"] is True
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "entries", [["", "BIN"], ["BIN", ""], [".", "BIN"], ["project", "BIN"], ["./", "BIN"]]
+)
+def test_an_empty_or_relative_path_entry_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entries: list[str]
+) -> None:
+    """An empty PATH entry (`::`, a leading or trailing `:`) or a relative one names the current
+    folder, often a project someone else wrote: a program there is never run."""
+    project = tmp_path / "project"
+    marker = tmp_path / "project-tool-ran"
+    for tool in ("nvidia-smi", "docker", "kubectl"):
+        write_tool(project, tool, f"touch '{marker}'; exit 99")
+        write_tool(project / "project", tool, f"touch '{marker}'; exit 99")
+    bin_dir = tmp_path / "bin"
+    fake_host_tools(bin_dir)
+    path = os.pathsep.join(str(bin_dir) if entry == "BIN" else entry for entry in entries)
+    no_bin = os.pathsep.join("/nonexistent" if entry == "BIN" else entry for entry in entries)
+    monkeypatch.chdir(project)
+    for tool in ("nvidia-smi", "docker", "kubectl"):
+        assert env_inspect.resolve_tool(tool, {"PATH": path}) == str(bin_dir / tool)
+        assert env_inspect.resolve_tool(tool, {"PATH": no_bin}) is None
+
+    # the fake tools need `cat` from the default PATH
+    env = {"PATH": path + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    code, payload = run_cli("nimselect.py", "inspect", env=env, direct=True)
+    assert code == 0, payload
+    assert payload["facts"]["groups"][0]["name"] == "NVIDIA H100 NVL"
+    assert not marker.exists()
+
+
+def test_the_host_memory_file_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """NIM_SELECT_MEMINFO used to pick the file the host memory (and, on a GPU that shares the
+    host memory, its VRAM) is read from."""
+    rogue = tmp_path / "meminfo"
+    rogue.write_text("MemTotal:       999999999999 kB\n", encoding="utf-8")
+    monkeypatch.setenv("NIM_SELECT_MEMINFO", str(rogue))
+    read: list[Path] = []
+    real = env_inspect.meminfo_total_kb
+
+    def meminfo_total_kb(path: Path) -> int | None:
+        read.append(path)
+        return real(path)
+
+    monkeypatch.setattr(env_inspect, "meminfo_total_kb", meminfo_total_kb)
+    rows = fixture("env", "nvidia-smi-gb10.csv").read_text(encoding="utf-8")
+    env = env_inspect.inspect_host(
+        runner=lambda argv, timeout: (0, rows, ""),
+        tools={"nvidia-smi": "nvidia-smi", "docker": None},
+    )
+    assert read == [Path("/proc/meminfo")]
+    assert env["groups"][0]["unified_memory"] is True  # GB10: its VRAM is this host memory
+
+
+# --- --out files ------------------------------------------------------------------------------
+
+
+def test_out_replaces_a_planted_symlink_and_never_follows_it(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious\n", encoding="utf-8")
+    folder = tmp_path / "out"
+    folder.mkdir(mode=0o700)
+    (folder / "env.json").symlink_to(victim)
+    ns.write_json_file(folder / "env.json", {"a": 1})
+    assert victim.read_text(encoding="utf-8") == "precious\n"
+    assert not (folder / "env.json").is_symlink()
+    assert json.loads((folder / "env.json").read_text(encoding="utf-8")) == {"a": 1}
+    assert [path.name for path in folder.iterdir()] == ["env.json"]  # no temporary file left
+
+
+def test_out_creates_a_private_folder(tmp_path: Path) -> None:
+    ns.write_json_file(tmp_path / "new" / "nim-select" / "env.json", {"a": 1})
+    assert (tmp_path / "new" / "nim-select").stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_refuses_a_folder_other_users_can_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another user could replace the file between inspect and select, or plant a symlink: a
+    folder, or one above it, that others can write (without the sticky bit of /tmp) or that
+    belongs to another user is refused. The user's own group may write: on a system with a
+    group per user (umask 002), a project folder is group-writable."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    for path in (shared / "env.json", shared / "run1" / "env.json"):
+        with pytest.raises(ns.ScriptError) as info:
+            ns.write_json_file(path, {"a": 1})
+        assert (info.value.code, info.value.exit_code) == ("out_not_private", ns.EXIT_INPUT)
+        assert f"{shared.resolve()} can be written by other users" in info.value.message
+        assert not path.exists()
+    sticky = tmp_path / "sticky"
+    sticky.mkdir()
+    sticky.chmod(0o1777)
+    ns.write_json_file(sticky / "env.json", {"a": 1})
+    group = tmp_path / "group"
+    group.mkdir()
+    group.chmod(0o770)
+    if group.stat().st_gid == os.getgid():
+        ns.write_json_file(group / "env.json", {"a": 1})
+    owner = os.stat(tmp_path).st_uid
+    if owner == 0:
+        return  # a folder of root is trusted (root can change any file), so test as a user
+    monkeypatch.setattr(os, "getuid", lambda: owner + 4242)
+    with pytest.raises(ns.ScriptError) as other:
+        ns.write_json_file(tmp_path / "mine" / "env.json", {"a": 1})
+    assert other.value.code == "out_not_private" and "belongs to another user" in str(other.value)
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_inspect_out_in_a_shared_folder_is_refused(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    fake_host_tools(bin_dir)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious\n", encoding="utf-8")
+    (shared / "env.json").symlink_to(victim)
+    env = {"PATH": str(bin_dir) + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    out = str(shared / "env.json")
+    code, payload = run_cli("nimselect.py", "inspect", "--out", out, env=env, direct=True)
+    assert (code, payload["errors"][0]["code"]) == (2, "out_not_private"), payload
+    assert victim.read_text(encoding="utf-8") == "precious\n"
+
+
+# --- what is left -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "delay"),
+    [
+        ("", 1.0),
+        ("0", 0.0),
+        ("2.5", 2.5),
+        ("-1", 0.0),
+        ("1e9", ngc_api.MAX_RETRY_DELAY),
+        ("inf", 1.0),
+        ("-inf", 1.0),
+        ("1e400", 1.0),
+        ("nan", 1.0),
+        ("soon", 1.0),
+    ],
+)
+def test_the_retry_delay_is_bounded(
+    monkeypatch: pytest.MonkeyPatch, raw: str, delay: float
+) -> None:
+    """NIM_SELECT_RETRY_DELAY changes only how long a retry waits, and never for more than
+    MAX_RETRY_DELAY seconds: a huge value used to hang a run, and inf to crash it with no JSON."""
+    monkeypatch.setenv("NIM_SELECT_RETRY_DELAY", raw)
+    assert ngc_api.retry_delay() == delay
+
+
+def test_a_huge_retry_delay_neither_hangs_nor_crashes(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(ngc_api.time, "sleep", slept.append)
+    set_ngc_base(monkeypatch, f"{CLOSED}/v2")
+    for raw in ("inf", "1e400", "1e9"):
+        monkeypatch.setenv("NIM_SELECT_RETRY_DELAY", raw)
+        with pytest.raises(ns.ScriptError) as info:
+            ngc_api.get_json("/repos/nim/meta/llama-3.1-8b-instruct", attempts=3)
+        assert info.value.code == "ngc_unreachable"
+    assert slept and max(slept) <= 2 * ngc_api.MAX_RETRY_DELAY
+
+
+# The environment variables each script reads (references/security.md lists the same names).
+# HOME is read through Path.home() and expanduser().
+ENV_READS = {
+    "env_inspect": {"PATH", "DOCKER_HOST", "HOME"},
+    "locality": {"TZ", "LC_ALL", "LANG"},
+    "ngc_api": {"NIM_SELECT_RETRY_DELAY"},
+    "ns_common": {"HOME"},
+}
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_nodes(scope: ast.AST) -> list[ast.AST]:
+    """The nodes of one scope, without those of the functions and classes inside it."""
+    found: list[ast.AST] = []
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if not isinstance(node, _SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def environment_reads(source: str, module: str) -> tuple[set[str], list[str]]:
+    """The environment variables a script reads, and the reads this check cannot name.
+
+    An environment mapping is `os.environ` (any `.environ` or `.environb`), a name `environ`
+    (the scripts' parameter for one), or a name assigned from either in the same function or
+    one around it. A read is a subscript, `.get`, `.pop`, `.setdefault`, `in`, or os.getenv; its
+    key must be a literal, or a loop variable over literals. Any other use of the mapping as a
+    whole (copy, items, dict(), **, env=) cannot be named, nor can a write. Path.home() and
+    expanduser() read HOME."""
+    reads: set[str] = set()
+    problems: list[str] = []
+
+    def visit(scope: ast.AST, inherited: set[str]) -> None:
+        nodes = _own_nodes(scope)
+        aliases = set(inherited)
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = scope.args
+            every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+            aliases -= {arg.arg for arg in every}  # a parameter hides an outer name
+
+        def is_env(node: ast.AST) -> bool:
+            if isinstance(node, ast.Attribute):
+                return node.attr in ("environ", "environb")
+            return isinstance(node, ast.Name) and (node.id == "environ" or node.id in aliases)
+
+        def holds_env(value: ast.AST) -> bool:
+            """`value` is a mapping (`os.environ if environ is None else environ`), not a read."""
+            if isinstance(value, ast.IfExp):
+                return holds_env(value.body) or holds_env(value.orelse)
+            if isinstance(value, ast.BoolOp):
+                return any(holds_env(item) for item in value.values)
+            return is_env(value)
+
+        changed = True
+        while changed:  # names assigned from an environment mapping, in this scope
+            changed = False
+            for node in nodes:
+                if isinstance(node, ast.Assign):
+                    targets, value = list(node.targets), node.value
+                elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                    targets, value = [node.target], node.value
+                else:
+                    continue
+                if holds_env(value):
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in aliases:
+                            aliases.add(target.id)
+                            changed = True
+        loops = {
+            node.target.id: [item.value for item in node.iter.elts]
+            for node in nodes
+            if isinstance(node, (ast.For, ast.comprehension))
+            and isinstance(node.target, ast.Name)
+            and isinstance(node.iter, (ast.Tuple, ast.List, ast.Set))
+            and all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str)
+                for item in node.iter.elts
+            )
+        }
+
+        def read(key: ast.AST | None, node: ast.AST) -> None:
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                reads.add(key.value)
+            elif isinstance(key, ast.Name) and key.id in loops:
+                reads.update(loops[key.id])
+            else:
+                problems.append(f"{module}.py:{getattr(node, 'lineno', '?')}: name not literal")
+
+        for node in nodes:
+            where = f"{module}.py:{getattr(node, 'lineno', '?')}"
+            if isinstance(node, ast.Subscript) and is_env(node.value):
+                read(node.slice, node)
+            elif (
+                isinstance(node, ast.Compare)
+                and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops)
+                and any(is_env(item) for item in node.comparators)
+            ):
+                read(node.left, node)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if isinstance(func, ast.Attribute) and is_env(func.value):
+                    if name in ("get", "pop", "setdefault"):
+                        read(node.args[0] if node.args else None, node)
+                    else:
+                        problems.append(f"{where}: the environment as a whole (.{name})")
+                elif name in ("getenv", "getenvb"):
+                    read(node.args[0] if node.args else None, node)
+                elif name in ("putenv", "unsetenv"):
+                    problems.append(f"{where}: an environment write ({name})")
+                elif name in ("home", "expanduser"):
+                    reads.add("HOME")
+                elif any(is_env(arg) for arg in node.args) and name in ("dict", "list", "sorted"):
+                    problems.append(f"{where}: the environment as a whole ({name}())")
+                if any(is_env(keyword.value) for keyword in node.keywords if keyword.arg is None):
+                    problems.append(f"{where}: the environment as a whole (**)")
+                if any(is_env(keyword.value) for keyword in node.keywords if keyword.arg == "env"):
+                    problems.append(f"{where}: the environment passed whole to a program")
+            elif isinstance(node, ast.Dict) and any(
+                key is None and is_env(value) for key, value in zip(node.keys, node.values)
+            ):
+                problems.append(f"{where}: the environment as a whole (**)")
+        for node in nodes:
+            if isinstance(node, _SCOPES):
+                visit(node, aliases)
+
+    visit(ast.parse(source), set())
+    return reads, problems
+
+
+def documented_variables() -> set[str]:
+    """The names in the first column of the table under 'What the scripts read from the
+    environment' in references/security.md."""
+    text = (TESTS.parent / "references" / "security.md").read_text(encoding="utf-8")
+    section = text.split("## What the scripts read from the environment", 1)[1].split("\n## ")[0]
+    rows = [line for line in section.splitlines() if line.startswith("| `")]
+    return {name for row in rows for name in re.findall(r"`([A-Z][A-Z0-9_]*)`", row.split("|")[1])}
+
+
+def test_the_scripts_read_only_the_listed_environment_variables() -> None:
+    """Every environment read of every script is one the security notes list, by an AST check:
+    an override under any name (os.environ.get("NGC_API_BASE"), os.environ["HARBOR_ROOT"], a
+    name built at run time) fails here. A new variable needs a review against
+    references/security.md first."""
+    found: dict[str, set[str]] = {}
+    problems: list[str] = []
+    for path in sorted(SCRIPTS.glob("*.py")):
+        reads, unnamed = environment_reads(path.read_text(encoding="utf-8"), path.stem)
+        problems.extend(unnamed)
+        if reads:
+            found[path.stem] = reads
+    assert problems == []
+    assert found == ENV_READS
+    assert documented_variables() == set().union(*ENV_READS.values())
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'base = os.environ.get("NGC_API_BASE", DEFAULT_BASE)',
+        'base = os.environ["HARBOR_ROOT"]',
+        'base = os.getenv("NIM_SELECT_" + "TGC_BASE")',
+        'env = os.environ\nbase = env.get("TGC_ROOT")',
+        'from os import environ\nbase = environ.get("X") if "X" in environ else None',
+        "copied = dict(os.environ)",
+        "subprocess.run(argv, env=os.environ)",
+    ],
+)
+def test_the_environment_check_finds_a_hidden_override(line: str) -> None:
+    """environment_reads sees what a scan for NIM_SELECT_ names and getenv missed."""
+    source = "import os\n\n\ndef base_url():\n" + textwrap.indent(line, "    ") + "\n"
+    reads, problems = environment_reads(source, "mutant")
+    assert reads or problems, line
+
+
+def test_the_environment_check_follows_a_name_into_an_inner_function() -> None:
+    nested = "def outer():\n    env = os.environ\n\n    def inner():\n        return env.get('X')\n"
+    assert environment_reads(nested, "mutant") == ({"X"}, [])
+    hidden = (
+        "def outer():\n    env = os.environ\n\n    def inner(env):\n        return env.get('X')\n"
+    )
+    assert environment_reads(hidden, "mutant") == (set(), [])  # a parameter hides the outer name

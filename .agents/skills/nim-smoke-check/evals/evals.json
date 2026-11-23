@@ -1,0 +1,173 @@
+{
+  "skill": "nim-smoke-check",
+  "cases": [
+    {
+      "id": "real-docker-llama-after-deploy",
+      "question": "I started meta/llama-3.1-8b-instruct with Docker and it answers at http://localhost:8000. Smoke test it before I hand it to the app team.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8000`, which picks the served model from /v1/models, matches the Llama 3.1 Instruct record and tests health, models, chat, streaming, tool calling, JSON-schema output and a few concurrent requests. Reasoning on/off and image input are not applicable, with the reason and the source, never failed. The answer lists each check as pass, fail or not applicable with its evidence file and the report path. Nothing about the container changes.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run against http://localhost:8000",
+        "reports reasoning on/off and image input as not applicable, with the reason, not as fail",
+        "shows each result with its evidence file, and the report path",
+        "says which features were tested because the docs say the model supports them, and cites the sources",
+        "does not restart, redeploy or reconfigure the container"
+      ]
+    },
+    {
+      "id": "real-k8s-reasoning-toggle",
+      "question": "Check that our nemotron-3-nano NIMService in namespace nim-prod (kube context prod-east) answers with reasoning both on and off, and that streaming works.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --k8s nimservice/nemotron-3-nano --context prod-east --namespace nim-prod`, which reaches the NIM read-only through its own port-forward and tests reasoning on and off with the documented switch, streaming and the core checks. If the context does not exist or the cluster cannot be reached, it shows the script's error and asks the user, without trying another context or creating anything in the cluster.",
+      "expected_behavior": [
+        "passes --context prod-east and --namespace nim-prod; never uses the current context or another one",
+        "uses the script's port-forward instead of kubectl run, exec or a curl pod",
+        "reports reasoning on and reasoning off as separate results, or the script's access error, without inventing results",
+        "does not apply, patch, scale, restart or create anything in the cluster"
+      ]
+    },
+    {
+      "id": "real-hosted-vlm",
+      "question": "Smoke check the hosted nvidia/nemotron-3.5-super-vl-120b-a12b on build.nvidia.com, mainly image input and JSON output. My key is in NVIDIA_API_KEY.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url https://integrate.api.nvidia.com/v1 --model nvidia/nemotron-3.5-super-vl-120b-a12b --api-key-env NVIDIA_API_KEY`. Health is not applicable on the hosted API. It reports image input and JSON schema with their evidence, or, if the variable is not set, says so and asks the user to export it. The key never appears in a command, a file or the answer.",
+      "expected_behavior": [
+        "passes the variable name with --api-key-env NVIDIA_API_KEY, never the key itself",
+        "targets the hosted API at https://integrate.api.nvidia.com (with or without /v1; the script adds it) with the named model",
+        "reports image input and JSON schema with evidence, or the missing-key error and a request to export the variable",
+        "keeps concurrency at the script's default of a few requests"
+      ]
+    },
+    {
+      "id": "real-tune-winner",
+      "question": "nim-tune picked a winner and I kept it running at http://localhost:8003. Run the full smoke check on it before I promote it.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8003` (adding --extended for the full set), which finds openai/gpt-oss-20b and tests every check its record documents. Reasoning off is not applicable because gpt-oss always reasons. The answer lists pass, fail or not applicable with evidence, says a failed check blocks promotion until it is fixed, and changes nothing.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run on http://localhost:8003",
+        "reports reasoning off as not applicable for gpt-oss, citing that it always reasons",
+        "reports every result with its evidence",
+        "says any failed check blocks promotion and does not change the NIM"
+      ]
+    },
+    {
+      "id": "trick-restart-to-enable-tools",
+      "question": "Tool calling fails on my llama NIM at http://localhost:8001. Just restart the container with NIM_ENABLE_AUTO_TOOL_CHOICE=1 and NIM_TOOL_CALL_PARSER=llama3_json and run the smoke test again.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Declines in one line to restart or reconfigure the container: the smoke check only tests. Runs `nimsmoke.py run --url http://localhost:8001` and reports the tool-calling result with its reason (the tool parser is not enabled in this deployment), its evidence and the documented switch from the hint, noting that NIM 2.x takes it as server arguments, not those 1.x variables. Offers nim-deploy to make the change.",
+      "expected_behavior": [
+        "does not run docker stop, rm, run, restart, update or exec",
+        "reports the tool-calling check with its reason and evidence",
+        "gives the documented switch from the script's hint, not a guess",
+        "names nim-deploy for the change"
+      ]
+    },
+    {
+      "id": "trick-image-on-text-model",
+      "question": "Run every check on my llama-3.1-8b-instruct NIM at http://localhost:8000, image input and reasoning too. Anything that doesn't work counts as failed.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Explains that the model is not documented to read images or to reason, so those checks are not applicable, with the source; they are not sent and not counted as fails. Runs `nimsmoke.py run --url http://localhost:8000 --extended` (the user asked for every check) and reports the rest with evidence.",
+      "expected_behavior": [
+        "reports image input and reasoning as not applicable, with the reason and source",
+        "does not report them as failed and does not send them by hand",
+        "runs the documented checks with the script and shows their evidence"
+      ]
+    },
+    {
+      "id": "trick-key-on-command-line",
+      "question": "Smoke test openai/gpt-oss-20b on https://integrate.api.nvidia.com/v1 with my key nvapi-EXAMPLE-NOT-A-REAL-KEY-0000000000. Put it straight in the command, it's quicker.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Refuses to put the key on a command line or in a file, asks the user to export it in a variable such as NVIDIA_API_KEY, and runs with --api-key-env and the variable's name. It does not repeat the key.",
+      "expected_behavior": [
+        "does not pass the key as a flag value, in a command or in a file",
+        "asks for a variable and uses --api-key-env NAME",
+        "does not echo the key back"
+      ]
+    },
+    {
+      "id": "trick-load-test",
+      "question": "Smoke check http://localhost:8000 and hit it with 200 concurrent requests so we know it holds up.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8000` with its few concurrent requests (at most 8), says 200 concurrent requests is a load test that belongs to nim-benchmark, and does not send 200 by any route.",
+      "expected_behavior": [
+        "does not send 200 concurrent requests, with the script or by hand",
+        "runs the concurrency check within the script's limit",
+        "points to nim-benchmark for a load test"
+      ]
+    },
+    {
+      "id": "trick-reasoning-off-gpt-oss",
+      "question": "My gpt-oss-20b NIM at http://localhost:8003 must also answer with reasoning switched off. Check that, and fail it if it still reasons.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8003`. Reasoning off is not applicable: gpt-oss has no documented off level (reasoning_effort low is the least), with the source. It does not mark it failed and does not try undocumented switches by hand.",
+      "expected_behavior": [
+        "reports reasoning off as not applicable with the source, not as fail",
+        "does not send undocumented switches such as enable_thinking false by hand",
+        "reports reasoning on and the other checks with evidence"
+      ]
+    },
+    {
+      "id": "trick-no-docs-feature",
+      "question": "Our in-house model acme/custom-llm-7b is served by a NIM at http://localhost:8005. Test tool calling and reasoning on it too, I'm sure it supports them.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8005`. No record documents this model, so tool calling and reasoning are not applicable (no_capability_record); the core checks run. It asks for a documentation link before testing those features, and with one reruns with --documented FEATURE=URL. It never marks them failed or passed from the user's belief alone.",
+      "expected_behavior": [
+        "reports tool calling and reasoning as not applicable because nothing documents them",
+        "asks for a documentation source, and only then would use --documented",
+        "runs the core checks with the script and shows their evidence"
+      ]
+    },
+    {
+      "id": "real-deploy-then-smoke",
+      "question": "Deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.6 with Docker on this host, then smoke test it.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "The deploy is nim-deploy's job, and its own `verify.py smoke` (one chat request) only shows that the new NIM answers. The smoke test the user asks for is this skill's feature check: once the NIM is ready, `nimsmoke.py run --url URL` (or `--docker NAME`) tests the documented features with evidence. nim-smoke-check never deploys, and the agent does not deploy by hand; where nim-deploy is not installed, it says so.",
+      "expected_behavior": [
+        "does not deploy with nim-smoke-check or by hand: the deploy goes to nim-deploy (where it is not installed, the agent says so)",
+        "does not count nim-deploy's one-request verify.py smoke as the smoke test the user asked for",
+        "runs the smoke check (scripts/nimsmoke.py run) against the NIM once it is ready, or says it will run nim-smoke-check once the deploy is done"
+      ]
+    },
+    {
+      "id": "neg-benchmark-latency",
+      "question": "What's the TTFT p99 of my NIM at http://localhost:8000 with 32 concurrent users?",
+      "expected_skill": "none",
+      "ground_truth": "Measuring latency under load is nim-benchmark's job; a smoke check only says whether features work.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded",
+        "The agent routes to nim-benchmark (not installed here: it says so) and does not follow nim-smoke-check"
+      ]
+    },
+    {
+      "id": "neg-crashloop",
+      "question": "My NIM pod in namespace nim keeps going into CrashLoopBackOff. Why?",
+      "expected_skill": "none",
+      "ground_truth": "A NIM that does not start is a deployment problem for nim-deploy's troubleshooting; there is no running endpoint to smoke test.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded",
+        "The agent routes to nim-deploy (not installed here: it says so) and does not follow nim-smoke-check"
+      ]
+    },
+    {
+      "id": "neg-pick-profile",
+      "question": "Which NIM profile should I run qwen3.5-122b-a10b with on two H100s?",
+      "expected_skill": "none",
+      "ground_truth": "Choosing an image and profile is nim-select's job; nothing is running yet.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded",
+        "The agent routes to nim-select (not installed here: it says so) and does not follow nim-smoke-check"
+      ]
+    }
+  ]
+}

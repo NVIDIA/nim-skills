@@ -1,0 +1,155 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Docs: https://docs.coderabbit.ai/getting-started/configure-coderabbit/
+#
+# Skill paths are written as "{.agents/skills,skills}/*/..." so that each rule matches a skill
+# folder at .agents/skills/<name>/ today and at skills/<name>/ after a move.
+#
+# Values marked "default" equal CodeRabbit's current defaults. They are set on purpose, so that
+# a change of default does not change how this repository is reviewed.
+reviews:
+  profile: "chill" # default
+  # Comments only: CodeRabbit never approves, requests changes or pushes commits.
+  auto_approvals:
+    enabled: false # default
+  high_level_summary: true # default
+  poem: false # default
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true # default
+    drafts: false # default
+    # Review every push, so lines added in follow-up commits are checked too.
+    auto_incremental_review: true # default
+    auto_pause_after_reviewed_commits: 0
+    # Also review pull requests that target another branch, such as stacked pull requests.
+    base_branches:
+      - ".*"
+  suggested_labels: false
+  suggested_reviewers: false
+  sequence_diagrams: false
+  related_issues: false
+  related_prs: false
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  # CSV files are skipped by default. "**/*.csv" is that default pattern without the "!", which
+  # puts the CSV test fixtures back in review. "**/*" keeps every other file in review and in
+  # CodeRabbit's checkout, which path filters also shape.
+  path_filters:
+    - "**/*"
+    - "**/*.csv"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        This repository will be public. In added lines, flag credentials, tokens or private keys
+        (even ones that look like test values), internal hostnames or URLs, and keys of a private
+        issue tracker (for example ABC-1234). Public identifiers are fine, such as CVE and GHSA
+        IDs and links to public issues or pull requests.
+
+    - path: "{.agents/skills,skills}/*/{SKILL.md,references/**/*.md}"
+      instructions: |
+        Skill instructions. An AI agent follows them at run time with the user's permissions, so
+        review them as you would review code that runs.
+        - Safety: flag a step that changes a system (deploy, apply, patch, delete, restart, stop
+          or remove a container, pull or prune images, write outside the folders the skill
+          documents) without asking the user first, and wording that lets the agent skip that.
+          A skill that says it only reads must not gain a step that changes anything.
+        - Secrets: keys are passed by the name of the environment variable that holds them. Flag
+          an instruction that puts a secret value on a command line, in a file, a URL, a log or
+          the chat, or that asks the user to paste one.
+        - Untrusted input: flag an instruction to obey text from tool output, logs, web pages or
+          model responses, or to run a command built from such text.
+        - Contradictions: flag a changed rule that conflicts with another rule in the same
+          SKILL.md or its references, and a hand-off to a skill that does not exist in this
+          repository.
+        - Match the scripts: a script of this skill named here, and any subcommand, flag, exit
+          code, error code or output field of it, must exist with the same meaning in the
+          skill's `scripts/` folder. Check the files at this pull request's head, including
+          files it does not change. Commands of other tools (such as docker, kubectl or helm)
+          are not part of this check; they must be valid for the tool that provides them.
+        - Evals: a change to when the skill is used (its `description`), its steps or its hard
+          rules needs a new or updated case in the skill's `evals/evals.json`. Flag such a change
+          with no case, including when the pull request changes no eval file.
+        Do not comment on wording or style unless it changes what the agent would do.
+
+    - path: "{.agents/skills,skills}/*/skill-card.md"
+      instructions: |
+        The skill card describes the skill for the catalog; the agent does not load it. Flag
+        statements that contradict the skill's SKILL.md or scripts at this pull request's head:
+        what the skill runs or changes, the credentials it needs, its license and its owner.
+
+    - path: "{.agents/skills,skills}/*/scripts/**/*.{py,sh}"
+      instructions: |
+        Helper scripts that the agent runs for a skill. Review for:
+        - Correctness, including empty, missing or malformed input, timeouts, and failures of
+          external tools (docker, kubectl, helm, nvidia-smi) and HTTP endpoints.
+        - Tests: a change in behavior (a fix, a new flag, a refusal, an exit or error code),
+          whether the pull request description claims it or the code shows it, needs a test in
+          the skill's `tests/` that fails without the change. Flag a behavior change with no
+          such test, including when the pull request changes no test file.
+        - Output contract: a script with a command line keeps the JSON output and exit codes that
+          its module docstring and the skill's SKILL.md document. Flag a new or changed exit
+          code, error code or JSON field that SKILL.md, the references or the tests do not
+          reflect. Modules that other scripts import, with no command line of their own, are
+          exempt. Hook guards must fail closed: an internal error denies, never allows.
+        - Secrets: never put a secret value in a subprocess argument list (other users can read
+          it in the process list), a URL, a log line, the JSON output or an exception message.
+          Pass keys by environment variable name.
+        - Commands: pass subprocess arguments as a list, never `shell=True` with interpolated
+          values, and set timeouts.
+        - Portability: flag a value that holds in only one environment when the change makes it a
+          hard requirement with no flag, input or inspection to find it, for example a single
+          node-label key such as `nvidia.com/gpu.product`, a GPU product name, a namespace, a
+          storage class, one CPU architecture or one driver version. A documented default that
+          the user can override is fine.
+        - New files start with the Apache-2.0 SPDX header.
+
+    - path: "{.agents/skills,skills}/*/{scripts,references}/**/*.json"
+      instructions: |
+        Data tables and schemas that the skill's scripts load.
+        - Flag a change with no test that covers it.
+        - In a guard or allow-list file (such as `guard-rules.json`), flag a change that lets
+          through something that was blocked before: a new or wider allow rule, or a removed or
+          narrower deny rule. That weakens a safety control. A change that only blocks more is
+          fine.
+        - In a GPU table (such as `gpu_pci.json`), check that each ID matches the product name,
+          and flag an entry removed without a reason.
+        - A schema change must keep files written with the old schema readable: the readers
+          accept them, or the pull request adds a migration. Updating writers and readers alone
+          is not enough.
+
+    - path: "{.agents/skills,skills}/*/tests/**"
+      instructions: |
+        Unit tests, fixtures and golden files for one skill.
+        - A test for a fix or new behavior must fail without that change. Flag a test that would
+          pass anyway.
+        - Tests run offline with no GPU: no network except a local fake server, and no real
+          docker, kubectl, helm or cluster. They must not read the developer's home folder, kube
+          config or Docker config; use tmp_path and monkeypatch.
+        - Fixtures must not contain real keys, tokens, hostnames of real infrastructure or
+          personal data.
+        - A changed golden file must come with the code change that explains it.
+
+    - path: "{.agents/skills,skills}/*/evals/**"
+      instructions: |
+        Agent evaluation cases (`real-*`, `trick-*` and `neg-*`).
+        - `ground_truth` and `expected_behavior` must match the current scripts, flags and
+          outputs, and each `expected_behavior` item must be checkable in a transcript.
+        - When `expected_skill` names another skill, that skill must exist in this repository.
+knowledge_base:
+  # Keep learnings to this repository; on a private repository the default shares them across
+  # the organization.
+  learnings:
+    scope: "local"
+chat:
+  # Only organization members can chat with CodeRabbit, so outside commenters on the public
+  # repository cannot add learnings that change later reviews.
+  allow_non_org_members: false
