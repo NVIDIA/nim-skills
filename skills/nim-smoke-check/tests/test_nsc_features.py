@@ -8,6 +8,8 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shlex
+import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
@@ -111,6 +113,28 @@ def family(table: dict, fid: str) -> dict:
     return next(f for f in table["families"] if f["id"] == fid)
 
 
+def override_candidates(fam: dict, override: dict) -> list[str]:
+    """Normalized ids that select one override of a family: its ids, or for an override with
+    patterns only, the served ids of MATCHES for the family that its patterns match. Such an
+    override with no matching served id fails the test, so it cannot go unchecked."""
+    ids = [nf.normalize_id(item) for item in override.get("ids", [])]
+    if not ids:
+        ids = [nf.normalize_id(served) for served, fid in MATCHES
+               if fid == fam["id"] and nf._override_matches(override, [nf.normalize_id(served)])]
+    if not ids:
+        pytest.fail(f"{fam['id']}: add a served id that the override {override.get('name')!r} "
+                    "matches to MATCHES")
+    return ids
+
+
+def resolve_override(fam: dict, override: dict, candidates: list[str]) -> dict:
+    """The family record resolved for `candidates`, checked to have this override applied."""
+    record = nf.resolve(fam, candidates)
+    label = override.get("name") or override.get("ids", ["?"])[0]
+    assert label in (record["override"] or ""), (fam["id"], label, record["override"])
+    return record
+
+
 # --- the table --------------------------------------------------------------------------
 
 
@@ -163,8 +187,8 @@ def test_nsc_features_every_documented_yes_has_a_quoted_source():
 
     for fam in TABLE["families"]:
         for override in [None, *fam.get("overrides", [])]:
-            record = nf.resolve(fam, []) if override is None else nf.resolve(
-                fam, [nf.normalize_id(override.get("ids", ["x"])[0])]
+            record = nf.resolve(fam, []) if override is None else resolve_override(
+                fam, override, override_candidates(fam, override)[:1]
             )
             tools, image, reasoning = record["tools"], record["image"], record["reasoning"]
             if tools.get("documented") in ("yes", "conflict"):
@@ -246,6 +270,24 @@ def test_nsc_features_table_lines_are_valid_json_and_reviewed_docs():
         (lambda t: t["families"][0]["tools"].update(mode=[{"method": "kwargs",
                                                            "key": "chat_template",
                                                            "value": "x"}]), "chat_template"),
+        # urlsplit raises on an unmatched bracket in the host: a table problem, not a crash
+        (lambda t: t["families"][0]["tools"]["sources"][0].update(
+            url="https://[docs.nvidia.com/x"), "not a valid url"),
+        (lambda t: t["families"][0]["known_issues"][0].update(url="https://docs.nvidia.com]/x"),
+         "not a valid url"),
+        # resolve() passes each override id to normalize_id and joins the names as text
+        (lambda t: t["families"][0]["overrides"].append({"ids": [42], "status": "eos"}),
+         "ids must be"),
+        (lambda t: t["families"][0]["overrides"].append(
+            {"ids": "meta/llama-3.1-8b-instruct", "status": "eos"}), "ids must be"),
+        (lambda t: t["families"][0]["overrides"].append({"ids": [" "], "status": "eos"}),
+         "ids must be"),
+        (lambda t: t["families"][0]["overrides"].append(
+            {"ids": [], "patterns": ["^meta/llama-3-1-8b-instruct$"]}), "ids must be"),
+        (lambda t: t["families"][0]["overrides"].append(
+            {"ids": None, "patterns": ["^meta/llama-3-1-8b-instruct$"]}), "ids must be"),
+        (lambda t: t["families"][0]["overrides"].append(
+            {"name": 42, "ids": ["meta/llama-3.1-8b-instruct"]}), "name must be text"),
     ],
 )
 def test_nsc_features_invalid_table_is_refused(tmp_path, change, needle):
@@ -256,6 +298,70 @@ def test_nsc_features_invalid_table_is_refused(tmp_path, change, needle):
     assert caught.value.code == "features_table_invalid"
     assert caught.value.exit_code == nsc.EXIT_PRECONDITION
     assert needle.lower() in caught.value.message.lower()
+
+
+def test_nsc_features_check_source_url_reports_a_malformed_url():
+    """A "[" or "]" in the host part is never a documentation host: a bracketed IP address
+    parses on every Python, and is refused as well. A bracket after the host is fine."""
+    for url in ("https://[docs.nvidia.com/x", "https://docs.nvidia.com]/x",
+                "https://[docs.nvidia.com]/x", "https://[::ffff:1.2.3.4]/x", "https://[v1.fe]/x"):
+        assert nf.check_source_url(url) == "is not a valid URL", url
+    for url in ("https://docs.nvidia.com/x", "https://docs.nvidia.com/a[1]?b=[2]#c[3]"):
+        assert nf.check_source_url(url) is None, url
+
+
+def test_nsc_features_a_bracketed_host_name_is_refused_on_every_python(monkeypatch):
+    """Python 3.10 before 3.10.16 and 3.11 before 3.11.4 read https://[docs.nvidia.com]/x as the
+    host docs.nvidia.com, where newer releases raise ValueError. With urlsplit standing in for
+    such a release, the link is still refused, by --documented as well."""
+    def older_urlsplit(url, *args, **kwargs):
+        scheme, _, rest = url.partition("://")
+        netloc, _, path = rest.partition("/")
+        return urllib.parse.SplitResult(scheme, netloc, "/" + path, "", "")
+
+    monkeypatch.setattr(urllib.parse, "urlsplit", older_urlsplit)
+    assert urllib.parse.urlsplit("https://[docs.nvidia.com]/x").hostname == "docs.nvidia.com"
+    assert nf.check_source_url("https://[docs.nvidia.com]/x") == "is not a valid URL"
+    with pytest.raises(nsc.ScriptError) as caught:
+        nf.parse_documented("tools=https://[docs.nvidia.com]/x")
+    assert (caught.value.code, caught.value.exit_code) == ("bad_input", nsc.EXIT_INPUT)
+
+
+def test_nsc_features_pattern_only_override_is_accepted_and_applied(tmp_path):
+    """An override may have patterns and no ids; it applies to the ids its patterns match."""
+    table = copy.deepcopy(TABLE)
+    family(table, "gpt-oss").setdefault("overrides", []).append(
+        {"name": "120B only", "patterns": ["^openai/gpt-oss-120b$"], "status": "eos"})
+    loaded = nf.load_table(write_table(tmp_path, table))
+    record, _ = nf.match(loaded, served_id="openai/gpt-oss-120b")
+    assert (record["override"], record["status"]) == ("120B only", "eos")
+    record, _ = nf.match(loaded, served_id="openai/gpt-oss-20b")
+    assert (record["override"], record["status"]) == (None, "supported")
+
+
+def test_nsc_features_override_null_removes_sources_and_conflicts(tmp_path):
+    """_merge: a null in an override removes the key, sources and conflicts too. The table check
+    accepts {"sources": null}, so resolving it must not stop the plan; a list still adds to the
+    family's sources, also when the family's own value is null."""
+    table = copy.deepcopy(TABLE)
+    terminus = family(table, "deepseek-v3.1-v3.2")
+    source = copy.deepcopy(terminus["tools"]["sources"][0])
+    terminus.setdefault("overrides", []).append(
+        {"name": "null lists", "ids": ["deepseek-ai/deepseek-v3.1-terminus"],
+         "tools": {"sources": None, "conflicts": None}})
+    cosmos = family(table, "cosmos-reason2")
+    cosmos["tools"]["sources"] = None
+    cosmos.setdefault("overrides", []).append(
+        {"name": "one source", "ids": ["nvidia/cosmos-reason2-8b"], "tools": {"sources": [source]}})
+    loaded = nf.load_table(write_table(tmp_path, table))
+    record, _ = nf.match(loaded, served_id="deepseek-ai/deepseek-v3.1-terminus")
+    assert record["override"] == "null lists"
+    assert "sources" not in record["tools"] and "conflicts" not in record["tools"]
+    assert record["tools"]["documented"] == "conflict"  # only the lists were removed
+    plan = nf.decide(record, table=loaded)
+    assert entry(plan, "tools")["conflicts"] == []
+    record, _ = nf.match(loaded, served_id="nvidia/cosmos-reason2-8b")
+    assert record["tools"]["sources"] == [source]
 
 
 def test_nsc_features_unreadable_or_bad_json_table(tmp_path):
@@ -569,10 +675,16 @@ def test_nsc_features_parse_documented():
     )
     for bad in ["tools", "speech=https://example.com/x", "tools=http://example.com/x",
                 "tools=https://user:pw@example.com/x", "image=https://git" + "lab.example.com/x",
-                "reasoning=https://localhost/x", "tools=https://exa mple.com/x"]:
+                "reasoning=https://localhost/x", "tools=https://exa mple.com/x",
+                # a bracket in the host part: bad_input (exit 2), not internal_error. urlsplit
+                # raises ValueError on some, and the last two parse on every Python
+                "tools=https://[example.com/x", "tools_parallel=https://example.com]/x",
+                "image=https://[example.com]/x", "tools=https://[::ffff:1.2.3.4]/x",
+                "tools=https://[v1.fe]/x"]:
         with pytest.raises(nsc.ScriptError) as caught:
             nf.parse_documented(bad)
         assert caught.value.code == "bad_input", bad
+        assert caught.value.exit_code == nsc.EXIT_INPUT, bad
 
 
 # --- tier B -----------------------------------------------------------------------------------
@@ -966,6 +1078,28 @@ def test_nsc_features_plan_documented_by_agent():
     assert "--documented" in plan["warnings"][0]
 
 
+def test_nsc_features_plan_documented_tools_parallel_alone():
+    """--documented tools_parallel=URL alone makes tools_parallel testable for a model with no
+    record and for a record whose tool calling is unknown (model-features.md, and the advice for
+    no_capability_record). It does not make the other tool checks run, and a documented no
+    still wins: tools no (DeepSeek-R1) or parallel no (gpt-oss)."""
+    url = "https://example.com/acme/parallel-tool-calls"
+    for served_id, other in (("acme/custom-llm-7b", "no_capability_record"),
+                             ("nvidia/cosmos-reason2-8b", "not_documented")):
+        plan, _ = plan_for(served_id, documented={"tools_parallel": url}, checks=nf.CHECKS)
+        assert_plan_shape(plan, nf.CHECKS)
+        parallel = entry(plan, "tools_parallel")
+        assert (parallel["decision"], parallel["reason"]) == ("test", "documented_by_agent")
+        assert parallel["sources"] == [url] and parallel["request"]["parallel"] is True
+        for check in ("tools", "tools_stream", "tools_none"):
+            assert entry(plan, check)["reason"] == other, (served_id, check)
+    for served_id in ("deepseek-ai/deepseek-r1", "openai/gpt-oss-20b"):
+        plan, _ = plan_for(served_id, documented={"tools_parallel": url}, checks=nf.CHECKS)
+        parallel = entry(plan, "tools_parallel")
+        assert (parallel["decision"], parallel["reason"]) == ("not_applicable",
+                                                              "not_documented_for_model")
+
+
 def test_nsc_features_plan_agent_reasoning_switches():
     url = "https://example.com/acme/reasoning"
     switches = {"on": nf.parse_switch("kwargs.enable_thinking=true"),
@@ -999,9 +1133,13 @@ def test_nsc_features_plan_agent_cannot_override_a_documented_no():
 
 
 def test_nsc_features_plan_agent_switch_overrides_record_switch():
+    """--reasoning-off replaces the record's off switch (enable_thinking false). 0 == False in
+    Python, so the type is checked too: the request must send the integer 0, not false."""
     plan, _ = plan_for("nvidia/nemotron-3-nano",
                        switches={"off": nf.parse_switch("kwargs.enable_thinking=0")})
-    assert entry(plan, "reasoning_off")["request"]["switch"]["value"] == 0
+    switch = entry(plan, "reasoning_off")["request"]["switch"]
+    assert switch == {"method": "kwargs", "key": "enable_thinking", "value": 0}
+    assert type(switch["value"]) is int
 
 
 def test_nsc_features_plan_out_of_scope():
@@ -1355,6 +1493,24 @@ def test_nsc_features_sources_are_versioned_and_back_their_value():
     assert not any("Flash-Next" in source["quote"] for source in qwen["tools"]["sources"])
 
 
+def test_nsc_features_reference_validation_commands_use_the_skill_folder(tmp_path):
+    """SKILL.md: stay in the project root and run a script as "<SKILL_DIR>/scripts/X.py". The
+    validation commands of model-features.md name the skill's files that way, and the --check
+    command, run as written from another folder, validates the table."""
+    text = (SKILL / "references" / "model-features.md").read_text(encoding="utf-8")
+    commands = [shlex.split(found) for found in re.findall(r"`(python3 [^`]+)`", text)]
+    assert len(commands) >= 2
+    for argv in commands:
+        paths = [word for word in argv if word.endswith(".py")]
+        assert paths and all(path.startswith("<SKILL_DIR>/") for path in paths), argv
+    check = next(argv for argv in commands if "--check" in argv)
+    argv = [sys.executable, *(word.replace("<SKILL_DIR>", str(SKILL)) for word in check[1:])]
+    done = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=60, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout)["ok"] is True
+
+
 def test_nsc_features_reference_names_the_checks_that_send_the_off_switch():
     """docs-14: model-features.md names the checks that send the family's off switch, and the
     plan agrees: json_schema, image and concurrency send it; chat and stream send none."""
@@ -1377,11 +1533,10 @@ def test_nsc_features_reference_names_the_checks_that_send_the_off_switch():
 @pytest.mark.parametrize("fid", [f["id"] for f in TABLE["families"]])
 def test_nsc_features_every_family_plans_cleanly(fid):
     base = family(TABLE, fid)
-    candidates = [[]]
+    records = [nf.resolve(base, [])]
     for override in base.get("overrides", []):
-        candidates.append([nf.normalize_id(i) for i in override.get("ids", [])] or ["x"])
-    for ids in candidates:
-        record = nf.resolve(base, ids)
+        records.append(resolve_override(base, override, override_candidates(base, override)))
+    for record in records:
         for kwargs in ({}, {"generation": "1.15.5"}, {"generation": "2.1.6", "backend": "sglang"},
                        {"hosted": True}, {"signals": nf.tier_b(IMAGE_DEFAULT, "--max-num-seqs 8")}):
             plan = nf.decide(record, checks=nf.CHECKS, table=TABLE, **kwargs)
@@ -1441,6 +1596,18 @@ def test_nsc_features_main_notice_check_and_bad_flag(capsys, monkeypatch, tmp_pa
     code, payload = run_main(capsys, ["--check"])
     assert code == nsc.EXIT_PRECONDITION
     assert payload["errors"][0]["code"] == "features_table_invalid"
+
+
+def test_nsc_features_main_check_reports_a_malformed_source_url(capsys, monkeypatch, tmp_path):
+    """--check prints one JSON object with exit 3 for a cited URL that urlsplit cannot parse,
+    never a traceback."""
+    broken = copy.deepcopy(TABLE)
+    broken["families"][0]["tools"]["sources"][0]["url"] = "https://[docs.nvidia.com/x"
+    monkeypatch.setattr(nf, "TABLE", write_table(tmp_path, broken))
+    code, payload = run_main(capsys, ["--check"])
+    assert (code, payload["ok"], payload["state"]) == (nsc.EXIT_PRECONDITION, False, "invalid")
+    assert payload["errors"][0]["code"] == "features_table_invalid"
+    assert "not a valid URL" in payload["errors"][0]["message"]
 
 
 def test_nsc_features_plan_named_diagnostic_only_for_yes_or_absent():
