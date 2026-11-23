@@ -25,7 +25,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 2. Test only with `scripts/nimsmoke.py`. Never send test requests by hand (curl, a script of your own): the script picks the documented features, sets the request budgets and keeps the evidence.
 3. Test only what the model is documented to support. A feature with no source is `not_applicable`, never `fail`, even when the user says anything that does not work should count as failed, or says they are sure it works. Never try a switch from another model family. Ask for a documentation link and rerun with `--documented`.
 4. Report each result exactly as the script gives it: status, reason, evidence file and sources. Never turn `not_applicable` into a fail or a fail into a pass, and never give a verdict the script did not give.
-5. Never put a key on a command line, in a file or in chat. The user exports it; you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it.
+5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it.
 6. Keep it a smoke check: the script's concurrency (4, at most 8; at most 4 on the hosted API). A load test, a latency or throughput number, or an accuracy score is `nim-benchmark`'s job; never send more load by any route.
 7. Never invent the endpoint, model id, kube context or namespace. Ask. Pass the user's context and namespace; the script adds them to every `kubectl` call.
 8. After one retry with the fix, stop and show the user the error and what you tried.
