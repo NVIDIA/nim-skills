@@ -82,7 +82,8 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
   the pod, so a run that writes no export is refused instead of reusing an older one.
 - On a timeout the script stops everything the run started: the Docker container, the local process
   group, or the `aiperf` of this run in the pod (a `python3` one-liner, so the pod needs no `pkill`). If it cannot stop it in the pod, the
-  error says so; stop it by hand.
+  error says so; stop it by hand. The script keeps that warning even if cleanup also fails,
+  and starts no further repeat, load, or baseline benchmark until the client is stopped.
 
 ## What counts
 - Local and Kubernetes clients must report AIPerf 0.13.0 before the plan is accepted. The export must report the same version.
@@ -108,6 +109,7 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 |---|---|---|
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL, the port, the network path and the served names |
 | `docker_missing`, `client_missing` | 3 | install Docker, `kubectl`, or `pip install aiperf==0.13.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
+| `client_version_mismatch` | 3 | install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`, then run `--dry-run` again |
 | `client_pod_not_found` | 3 | check `--namespace` and `--pod` (`kubectl get pod -n NS`) |
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
 | `tool_failed` | 4 | read the `aiperf.log` the error names |

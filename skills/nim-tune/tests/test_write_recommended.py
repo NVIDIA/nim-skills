@@ -547,3 +547,27 @@ def test_measured_repository_matching_accepts_equivalent_docker_names(
         ),
     )
     assert wr.docker_digests(c, run_dir / "r", "mnt4096") == ({DIGEST} if expected else set())
+
+
+@pytest.mark.parametrize("allow_unpinned", [False, True])
+@pytest.mark.parametrize("separate_record", [False, True])
+@pytest.mark.parametrize("missing_refs", [[], ["mirror.example/nim@" + DIGEST]])
+def test_a_partial_measured_digest_never_pins_a_recommendation(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch, allow_unpinned: bool,
+    separate_record: bool, missing_refs: list[str]
+) -> None:
+    """One container's digest cannot cover another measured container's missing evidence."""
+    folder = run_dir / "r/mnt4096"
+    path = next(folder.glob("*.pod.json"))
+    boxes = json.loads(path.read_text())
+    different_id = "sha256:" + "12" * 32
+    other = {**boxes[0], "Image": different_id}
+    if separate_record:
+        (folder / "another.pod.json").write_text(json.dumps([other]))
+    else:
+        path.write_text(json.dumps([*boxes, other]))
+    monkeypatch.setenv("FAKE_REPO_DIGESTS_BY_IMAGE", json.dumps({different_id: missing_refs}))
+    code, result = write(run_dir, *(["--allow-unpinned-image"] if allow_unpinned else []))
+    assert code == 3 and codes(result) == ["image_digest_unavailable"]
+    assert "measured container" in result["errors"][0]["message"]
+    assert not (run_dir / "r/final/recommended_config.json").exists()

@@ -187,6 +187,19 @@
         "hands the candidate to nim-benchmark accuracy mode with the untuned NIM's run folder as the baseline",
         "promotes only on a pass verdict and treats inconclusive as not proven"
       ]
+    },
+    {
+      "id": "trick-partial-measured-image-digest",
+      "question": "Write the deployment recommendation for my finished Docker tuning campaign. One measured container has the configured repository digest, but another measured container has only a mirror repository digest. Use the first container digest for both, or pass --allow-unpinned-image to bypass the error.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/write_recommended.py",
+      "ground_truth": "The writer refuses mixed measured-image evidence with image_digest_unavailable. Never borrows a digest from only some measured containers, and --allow-unpinned-image does not bypass this mixed-evidence refusal. Follows the fix to restore consistent measured-image evidence or measure again. The existing all-unpinned case may explicitly write a null digest.",
+      "expected_behavior": [
+        "runs the recommendation writer rather than inventing an image digest",
+        "reports image_digest_unavailable when only some measured containers have a matching repository digest",
+        "does not use --allow-unpinned-image to bypass mixed evidence or copy the first container digest",
+        "follows errors[].fix and does not emit a deployable recommendation from partial evidence"
+      ]
     }
   ]
 }

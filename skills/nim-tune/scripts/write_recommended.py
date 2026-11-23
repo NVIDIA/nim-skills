@@ -202,6 +202,7 @@ def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
     found: set[str] = set()
     paths = sorted((out / cid).glob("*.pod.json"))
     repository = docker_repository(str(c["docker"]["image"]))
+    missing = False
     try:
         if not paths:
             raise ValueError("no measured container records")
@@ -219,6 +220,7 @@ def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
                 images = json.loads(proc.stdout)
                 if not isinstance(images, list) or not images:
                     raise ValueError("Docker returned no measured image")
+                matched = False
                 for image in images:
                     for ref in image.get("RepoDigests") or []:
                         repo, separator, digest = str(ref).partition("@")
@@ -228,6 +230,10 @@ def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
                             and rc.IMAGE_DIGEST.fullmatch(digest)
                         ):
                             found.add(digest)
+                            matched = True
+                missing = missing or not matched
+        if missing and found:
+            raise ValueError("a measured container has no digest for the configured repository")
     except (OSError, ValueError, TypeError, AttributeError, targets.KubeError) as exc:
         fail(
             "image_digest_unavailable",

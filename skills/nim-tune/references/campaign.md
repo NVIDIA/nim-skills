@@ -250,6 +250,12 @@ change. Secrets stay names in `env_from_host`, never values. Image, env and secr
 before it is written, and refuses with a fix when the model, profile or image digest is unknown
 (`--allow-unpinned-image` writes a null digest).
 
+For Docker, every measured container must support the configured repository's digest. Mixed
+evidence (some containers have a matching digest and others do not) is refused with
+`image_digest_unavailable`, even with `--allow-unpinned-image`. That flag still permits a null
+digest when none of the measured images has a matching pullable digest; it never copies a pin
+from only part of the measurement.
+
 The runner records each candidate's deployed settings (`gpus`, `replicas`, `args`, `env` and, for
 Docker, `image`, `docker.env`, `env_from_host`, `env_file`) as `measured` in `campaign_state.json`.
 The writer refuses with `campaign_changed` when `campaign.json` differs from that record (it names

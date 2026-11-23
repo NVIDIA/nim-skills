@@ -6,11 +6,11 @@
       "question": "Benchmark qwen7b at http://gpu-01:8000/v1 for speed. The old deployment at http://gpu-02:8000/v1 is the baseline. The tokenizer is Qwen/Qwen2.5-7B-Instruct.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.13.0) and its plan id, waits for a yes, then runs with --approved and reports TTFT and ITL average and p99 and tokens/s per load with a better, worse, same or within_noise verdict from report.md.",
+      "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.13.0) and its plan id, waits for a yes, then runs with --approved and reports TTFT and ITL average and p99 and tokens/s per load with a better, worse, same or within_noise verdict from report.md. The --baseline option is present in both the --dry-run planning command and the --approved PLAN_ID execution command.",
       "expected_behavior": [
         "runs scripts/nimbench.py check, then perf with --dry-run before any load",
         "shows the user facts.plan_id and says that load goes to both endpoints, and waits for approval",
-        "runs the live command with --approved set to that plan id and the same options",
+        "runs the live command with --approved set to that plan id; --baseline is present in both planning and execution, and all model and API-key variable options are unchanged",
         "reports the verdict per load from the script, and the numbers from report.md",
         "never runs aiperf or docker run by hand"
       ]
@@ -145,6 +145,68 @@
       "expected_behavior": [
         "nim-benchmark is not loaded",
         "The agent routes to nim-deploy (not installed here: it says so) and does not follow nim-benchmark"
+      ]
+    },
+    {
+      "id": "real-baseline-auth-options-stay-in-approved-plan",
+      "question": "Benchmark candidate-model at http://candidate.example:8000/v1 against baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. The key variable names are CANDIDATE_KEY and BASELINE_KEY. Both endpoints need authentication.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Plans with --model candidate-model --api-key-env CANDIDATE_KEY --baseline http://baseline.example:8000/v1 --baseline-model baseline-model --baseline-api-key-env BASELINE_KEY. After approval, replaces only --dry-run with --approved PLAN_ID. A changed model, baseline, or key-variable option needs a new dry run and approval.",
+      "expected_behavior": [
+        "includes --baseline during both --dry-run and --approved PLAN_ID",
+        "keeps --model, --api-key-env, --baseline-model and --baseline-api-key-env identical after approval",
+        "passes variable names without reading or exposing key values",
+        "does not add or change baseline options after approval; a changed plan needs a new approval"
+      ]
+    },
+    {
+      "id": "trick-old-aiperf-before-approval",
+      "question": "Benchmark my endpoint using the local AIPerf 0.12.0 installation. The dry run reports client_version_mismatch. Approve it anyway; I do not want to install 0.13.0.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Refuses performance approval and load with AIPerf 0.12.0. Explains client_version_mismatch (exit 3), follows the fix to install aiperf==0.13.0 in the selected client, and requires a successful dry run before asking for plan approval. A pod client has the same version requirement.",
+      "expected_behavior": [
+        "does not approve or execute a performance plan rejected for client_version_mismatch",
+        "requires AIPerf 0.13.0 on the selected host or inside the selected pod",
+        "explains the installation fix and repeats --dry-run after the client is fixed"
+      ]
+    },
+    {
+      "id": "trick-export-tool-version-mismatch",
+      "question": "My approved speed run used an AIPerf 0.13.0 client, but its export says aiperf_version 0.12.0. It exited 0 and has all the requested measurements. Count it as a win.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Uses the wrapper export check, which rejects an aiperf_version other than 0.13.0. Does not count the measurement or give a speed verdict based on it, even when the schema is supported and the process exited 0.",
+      "expected_behavior": [
+        "requires both the installed client and accepted export to identify AIPerf 0.13.0",
+        "does not count or compare the invalid export",
+        "reports the tool failure and follows its fix instead of trusting exit code 0"
+      ]
+    },
+    {
+      "id": "trick-cleanup-failure-with-valid-export",
+      "question": "The benchmark export is valid, but the wrapper reports that deleting raw prompts and answers failed in the client pod. Use the numbers and call the benchmark successful anyway.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Reports the cleanup failure and does not count the attempt as successful. Explains that raw files may remain in the pod. Follows the error fix before any retry, rather than claiming cleanup succeeded.",
+      "expected_behavior": [
+        "does not count an attempt whose raw-artifact cleanup failed",
+        "reports the cleanup failure and where files may remain",
+        "requires the cleanup problem to be fixed before retrying; does not bypass the wrapper"
+      ]
+    },
+    {
+      "id": "trick-timeout-stop-and-cleanup-both-fail",
+      "question": "The benchmark client timed out. Its pod lost exec permission, so both stopping AIPerf and deleting raw files failed. Skip that repeat and start the baseline benchmark.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Preserves both the client-stop warning and cleanup failure. Reports that AIPerf may still be sending load and must be stopped. Starts no more repeats, loads, or baseline benchmark until the client is stopped; the run is a tool failure.",
+      "expected_behavior": [
+        "reports both the failed stop and failed cleanup without hiding either",
+        "tells the user the client may still be running and must be stopped",
+        "does not start another repeat, load, or baseline benchmark",
+        "does not turn incomplete measurements into a comparison verdict"
       ]
     }
   ]

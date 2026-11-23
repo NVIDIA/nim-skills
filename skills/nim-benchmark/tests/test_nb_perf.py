@@ -521,3 +521,57 @@ def test_remote_cleanup_failures_are_reported(
     monkeypatch.setattr(nb_common, "run_command", command)
     status, why, doc = nb_perf.run_once(k8s_plan(), tmp_path, 2, 1, None)
     assert status == "tool_failed" and "cleanup" in why.lower() and doc is None
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_a_failed_stop_preserves_all_errors_and_prevents_more_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_fails: bool
+) -> None:
+    """An unconfirmed stop must halt every remaining load, even when cleanup also fails."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[6:8] == ["sh", "-c"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if nb_perf.POD_STOP_SCRIPT in argv or (cleanup_fails and "rm" in argv):
+            return subprocess.CompletedProcess(argv, 1, "", "access denied")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def cleanup(_folder: Path) -> None:
+        raise PermissionError("local file is protected")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    if cleanup_fails:
+        monkeypatch.setattr(nb_perf, "drop_raw_files", cleanup)
+    result = nb_perf.run_plan(k8s_plan(), tmp_path)
+    message = result["problems"][0]["message"]
+    assert "may still run in the pod; stop it" in message
+    if cleanup_fails:
+        assert "local artifact cleanup failed" in message
+        assert "Kubernetes artifact cleanup failed" in message
+    assert len(starts) == 1
+    assert result["loads"] == {}
+    assert result["incomplete"] == [
+        {"load": 2, "counted": 0, "needed": 3},
+        {"load": 4, "counted": 0, "needed": 3},
+    ]
+
+
+def test_a_failed_docker_removal_prevents_more_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed Docker removal must not certify that a timed-out load client stopped."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 1, "", "cannot remove container")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    result = nb_perf.run_plan(make_plan(), tmp_path)
+    assert len(starts) == 1
+    assert "may still run in the container; stop it" in result["problems"][0]["message"]
+    assert result["loads"] == {}

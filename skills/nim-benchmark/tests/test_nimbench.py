@@ -768,3 +768,30 @@ def test_local_planning_requires_the_pinned_aiperf_version(
     assert code == (0 if version == "0.13.0" else 3)
     if code:
         assert result["errors"][0]["code"] == "client_version_mismatch"
+
+
+def test_a_failed_client_stop_does_not_start_the_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live client left by the candidate must prevent baseline load and comparison."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[6:8] == ["sh", "-c"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 1, "", "access denied")
+
+    monkeypatch.setattr(nb_common, "check_client_pod", lambda *_: (True, []))
+    monkeypatch.setattr(nb_common, "check_endpoint", lambda *a, **kw: (["qwen7b"], []))
+    monkeypatch.setattr(nb_common, "run_command", command)
+    args = perf_args(tmp_path, "--client", "kubernetes", "--namespace", "default",
+                     "--pod", "bench-client", "--baseline", BASE)
+    _code, planned = run([*args, "--dry-run"], capsys)
+    code, result = run([*args, "--approved", planned["facts"]["plan_id"]], capsys)
+    assert code == 4 and result["state"] == "tool_failed"
+    assert "may still run in the pod; stop it" in result["errors"][0]["message"]
+    assert "cleanup failed" in result["errors"][0]["message"]
+    assert len(starts) == 1
+    assert result["facts"]["verdicts"] == {}
+    assert not (tmp_path / "baseline").exists()

@@ -429,7 +429,8 @@ def cmd_perf(args: argparse.Namespace) -> None:
     manifest = update_manifest(out, args, names, "perf", plan, pid)
     spec = plan["baseline"]
     problems: Errors = list(result["problems"])
-    if spec and spec["kind"] == "endpoint":
+    client_not_stopped = result["client_not_stopped"]
+    if spec and spec["kind"] == "endpoint" and not client_not_stopped:
         side = out / "baseline"
         base_plan = {**with_endpoint(run_plan, spec)}
         base_result = nb_perf.run_plan(base_plan, side)
@@ -441,7 +442,11 @@ def cmd_perf(args: argparse.Namespace) -> None:
         side_args = argparse.Namespace(endpoint=spec["endpoint"], model=spec["model"])
         update_manifest(side, side_args, base_names, "perf", {**with_endpoint(plan, spec)}, pid)
         problems += base_result["problems"]
-    verdicts, refused = run_baseline(out, spec, nb_stats.DEFAULT_MARGIN_POINTS, "perf")
+        client_not_stopped = base_result["client_not_stopped"]
+    verdicts, refused = (
+        ({}, []) if client_not_stopped
+        else run_baseline(out, spec, nb_stats.DEFAULT_MARGIN_POINTS, "perf")
+    )
     finish_run(
         out,
         args,

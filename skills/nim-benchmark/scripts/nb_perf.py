@@ -262,7 +262,8 @@ def stop_client(plan: dict[str, Any], name: str, artifact_dir: str) -> bool:
     """
     target = plan["client_target"]
     if target == "docker":
-        nb_common.run_command(["docker", "rm", "-f", name], timeout=60)
+        done = nb_common.run_command(["docker", "rm", "-f", name], timeout=60)
+        return done.returncode == 0
     elif target == "kubernetes":
         # killing `kubectl exec` leaves aiperf running in the pod; match this run's folder only.
         # Python, not pkill: every pod that runs aiperf has Python, slim images lack procps.
@@ -362,7 +363,7 @@ def aggregate(runs: list[dict[str, float]]) -> dict[str, dict[str, Any]]:
 def run_once(
     plan: dict[str, Any], out: Path, load: int, repeat: int, salt: str | None
 ) -> tuple[str, str, dict[str, Any] | None]:
-    """Run AIPerf once. Returns the verdict on the export, the reason and the parsed export."""
+    """Run AIPerf once; an internal client_not_stopped verdict prevents further load."""
     rel = f"perf/c{load}-r{repeat}"
     local = out / rel
     local.mkdir(parents=True, exist_ok=True)
@@ -374,7 +375,8 @@ def run_once(
         line = f"rm -f {shlex.quote(f'{adir}/{EXPORT_NAME}')} && {line}"
     name = f"nim-benchmark-{plan.get('plan_id', 'run')}-c{load}-r{repeat}"
     argv = client_argv(plan, line, out, name)
-    failure = ""
+    failures: list[str] = []
+    stopped = True
     console = ""
     text = None
     try:
@@ -387,23 +389,25 @@ def run_once(
             stopped = stop_client(plan, name, adir)
         except (OSError, subprocess.TimeoutExpired):
             stopped = False
-        failure = (
+        where = "pod" if plan["client_target"] == "kubernetes" else "container"
+        failures.append(
             "AIPerf timed out" if stopped
-            else "AIPerf timed out and may still run in the pod; stop it"
+            else f"AIPerf timed out and may still run in the {where}; stop it"
         )
     except OSError:
-        failure = "AIPerf could not run or its export could not be read"
+        failures.append("AIPerf could not run or its export could not be read")
     finally:
         try:
             drop_raw_files(local)
         except OSError:
-            failure = "local artifact cleanup failed"
+            failures.append("local artifact cleanup failed")
         try:
             drop_remote_raw_files(plan, adir)
         except (OSError, subprocess.TimeoutExpired):
-            failure = "Kubernetes artifact cleanup failed"
-    if failure:
-        return "tool_failed", failure, None
+            failures.append("Kubernetes artifact cleanup failed")
+    if failures:
+        verdict = "tool_failed" if stopped else "client_not_stopped"
+        return verdict, "; ".join(failures), None
     if text is not None:
         nb_common.write_text(export, text)
     if not export.exists():
@@ -423,6 +427,7 @@ def run_once(
 def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
     """Run every load and repeat. Returns the summary, the incomplete loads and the problems."""
     salt_ok = True
+    client_not_stopped = False
     loads: dict[str, Any] = {}
     incomplete: list[dict[str, Any]] = []
     problems: list[dict[str, str]] = []
@@ -433,12 +438,16 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
     for load in plan["loads"]:
         counted: list[dict[str, float]] = []
         for repeat in range(1, plan["repeats"] + 1):
+            if client_not_stopped:
+                break
             for _attempt in range(RETRIES + 1):
                 salt = secrets.token_hex(6) if salt_ok else None
                 verdict, why, doc = run_once(plan, out, load, repeat, salt)
                 if verdict == "salt_rejected":
                     salt_ok = False  # the server refuses cache_salt: run without it from now on
                     verdict, why, doc = run_once(plan, out, load, repeat, None)
+                if verdict == "client_not_stopped":
+                    client_not_stopped = True
                 if verdict == "ok" and doc is not None:
                     counted.append(summarize_run(doc))
                     break
@@ -463,6 +472,7 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
         "run_had_request_errors": error_runs,
         "cache_salt": "used" if salt_ok else "dropped",
         "problems": problems,
+        "client_not_stopped": client_not_stopped,
     }
 
 
