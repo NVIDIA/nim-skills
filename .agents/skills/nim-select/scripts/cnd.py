@@ -54,6 +54,8 @@ SEARCH_BUDGET = 30.0  # one catalog search, its detail requests included
 MAX_MATCHES = 10  # matches whose image is looked up (one detail request or tag list each)
 PARALLEL = rl.MAX_REQUESTS  # requests at a time (registry_labels holds every request to it)
 TGC_PAGES = 3  # pages of 100 catalog items
+# The note on a tgcr tag looked up when a request for the other TGC items failed or timed out.
+NOT_ALL_READ = "the other catalog items could not all be read"
 # Projects stripped from a CND path to find the NGC TEAM/REPO (then a leading `nim/` too).
 CND_PROJECTS = ("cnd/", "cnd-enterprise/", "public/")
 _TURINGCM_IMAGE = re.compile(r"resource\.turingcm\.com/[^\s<>\"'`\\]+")
@@ -766,10 +768,15 @@ class TgcReader(HarborReader):
         repository name; then, when those list no tag of it (or not `tag`), every other item of
         the catalog, as TGC searches names only and a name need not hold the path (GLM-5.1 is
         z-ai/glm5_1). No search is repeated, and no item is read twice. A tag of another
-        repository is left out, as one item can list several. When the match lacks `tag` and the
-        other items take longer than SEARCH_BUDGET, the tag is one it does not list, with a note:
-        the catalog answered for the match, so this is never cnd_unreachable. The catalog is the
-        only anonymous source for tgcr."""
+        repository is left out, as one item can list several. The other items are read as far as
+        they answer. With a match, a request for them that fails or times out (a catalog page, or
+        the detail of one item or of all), or a read longer than SEARCH_BUDGET, keeps the tags
+        read: a tag they lack is one the catalog does not list, and `where` notes that the other
+        items were not all read. The catalog answered for the match, so this is never
+        cnd_unreachable. Without a match (`found` None) nothing is known yet: only a detail that
+        fails among others gives the note, and a search, a catalog page or every detail that
+        fails, or SEARCH_BUDGET running out, is cnd_unreachable. The catalog is the only
+        anonymous source for tgcr."""
         base = TGC_BASE
         wanted = same_repository(ref)
 
@@ -785,12 +792,20 @@ class TgcReader(HarborReader):
         def lists(tags: list[CatalogTag]) -> bool:
             return bool(tags) and (tag is None or any(entry.tag == tag for entry in tags))
 
+        def newest_first(tags: list[CatalogTag]) -> list[CatalogTag]:
+            # each item lists its own tags newest first, but not the items read together
+            return merge_tags(sorted(tags, key=lambda entry: entry.created, reverse=True))
+
+        def unread(tags: list[CatalogTag], where: str, note: str) -> tuple[list[CatalogTag], str]:
+            ns.log(f"{note}: only the tags of {ref.repository_ref} read so far are used")
+            return tags, f"{where} ({note})"
+
         read = [found, *found.hits] if found is not None else []
         own = of_repository(read)
         if found is not None and lists(own):
-            return merge_tags(own), f"the TGC catalog item {found.name!r}"
+            return newest_first(own), f"the TGC catalog item {found.name!r}"
 
-        def work() -> list[CatalogTag]:
+        def work() -> tuple[list[CatalogTag], str]:
             if found is not None:
                 named = read
                 ns.log(f"the TGC items read for {found.name!r} lack tag {tag}: reading the others")
@@ -798,24 +813,35 @@ class TgcReader(HarborReader):
                 leaf = ref.repository.rsplit("/", 1)[-1]
                 named = self.search(query_words(leaf))[0]
                 if lists(tags := of_repository(named)):
-                    return tags
+                    return tags, "the TGC catalog"
                 ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
             done = {item.item_id for item in named}  # their details are read already
-            items = [item for item in self.items(base, None)[0] if str(item.get("id")) not in done]
-            lookups = [lambda item=item: self.detail(base, item) for item in items]
-            return of_repository(named) + of_repository(self.details(lookups))
+            try:
+                listed = self.items(base, None)[0]
+                items = [item for item in listed if str(item.get("id")) not in done]
+                lookups = [lambda item=item: self.detail(base, item) for item in items]
+                results = self.detail_results(lookups)  # raises when every detail fails
+            except ns.ScriptError as exc:
+                if found is None:
+                    raise
+                # A page or every detail failed or timed out: the catalog answered for the
+                # match, so its tags stay and the tag it lacks is not listed, with a note.
+                ns.log(f"the other TGC catalog items could not be read: {exc.message}")
+                return unread(own, f"the TGC catalog item {found.name!r}", NOT_ALL_READ)
+            others = [result for result in results if isinstance(result, Found)]
+            tags = of_repository(named) + of_repository(others)
+            if not lists(tags) and any(isinstance(result, ns.ScriptError) for result in results):
+                return unread(tags, "the TGC catalog", NOT_ALL_READ)  # a failed detail may list it
+            return tags, "the TGC catalog"
 
         def late() -> tuple[list[CatalogTag], str]:
             if found is None:
                 raise self.unreachable(f"no answer within {SEARCH_BUDGET:g} s")
             note = f"the other catalog items were not all read within {SEARCH_BUDGET:g} s"
-            ns.log(f"{note}: tag {tag} of {ref.repository_ref} is taken as not listed")
-            return own, f"the TGC catalog item {found.name!r} ({note})"
+            return unread(own, f"the TGC catalog item {found.name!r}", note)
 
         try:
-            tags, where = deadline(
-                SEARCH_BUDGET, lambda: (shaped(self, work), "the TGC catalog"), late
-            )
+            tags, where = deadline(SEARCH_BUDGET, lambda: shaped(self, work), late)
         except ns.ScriptError as exc:
             raise ns.ScriptError(
                 "cnd_unreachable",
@@ -824,8 +850,7 @@ class TgcReader(HarborReader):
                 exc.fix,
                 ns.EXIT_EXTERNAL,
             ) from exc
-        tags = sorted(tags, key=lambda entry: entry.created, reverse=True)
-        return merge_tags(tags), where
+        return newest_first(tags), where
 
     def image_behind_login(
         self, ref: rl.ImageRef, found: Found | None, labels: rl.Labels
@@ -932,11 +957,25 @@ class LichanReader(HarborReader):
             raise self.needs_login(problem or status)
         if status != "read":
             raise self.unreachable(problem or status)
-        if problem:  # the project may list more repositories than were read
-            ns.log(f"{problem}: the others are not searched")
         prefix = f"{LICHAN_PROJECT}/"
         paths = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
         hits = exact_first(words, [path for path in paths if matches(words, (path,))], str)
+        if problem and not any(exact(words, (path,)) for path in hits):
+            # Only the first REPO_PAGES pages were read, and the project may list more: a name no
+            # repository read has exactly may be past them, so neither model_not_found nor a
+            # match in part would be sure (list_all reports the rest as not checked).
+            raise ns.ScriptError(
+                "cnd_unreachable",
+                f"the {self.catalog} catalog ({LICHAN_HOST}) was not searched in full: {problem}, "
+                f"and none of those read is named {'-'.join(words)!r}",
+                f"Do not search again: a search reads the same first {rl.REPO_PAGES * 100} "
+                f"repositories. Ask the user for the full image on {LICHAN_HOST} "
+                "(HOST/PROJECT/REPO:TAG) and run again with it; never switch to NGC or another "
+                "China NIM distributor on your own (the user can choose --source)",
+                ns.EXIT_EXTERNAL,
+            )
+        if problem:  # the project may list more repositories than were read
+            ns.log(f"{problem}: the others are not searched")
 
         def read(path: str) -> Found:
             ref = rl.ImageRef(LICHAN_HOST, self.source, LICHAN_HOST, LICHAN_PROJECT, path, None)

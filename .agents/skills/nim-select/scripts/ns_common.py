@@ -121,17 +121,24 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
 
 def private_group(uid: int, gid: int) -> bool:
     """True when the group `gid` is the private group of the user `uid`, as useradd makes one for
-    each user: it has the user's name and lists no other member. There a umask of 002 makes the
-    user's folders group-writable, yet no other user can write in them. A group that other users
-    share (`staff` on macOS, `users`), or one that cannot be looked up, is not private."""
+    each user: it has the user's name, lists no other member, and is the primary group of the
+    user's account and of no other (the group's member list leaves out the accounts whose primary
+    group it is, so the account list is read). There a umask of 002 makes the user's folders
+    group-writable, yet no other user can write in them. A group that other users share (`staff`
+    on macOS, `users`), or one that cannot be looked up, is not private. Nor is one when the
+    account list leaves out the user (a directory service that does not list its accounts): it
+    may leave out other accounts of the group too."""
     try:
         import grp
         import pwd
 
         group, user = grp.getgrgid(gid), pwd.getpwuid(uid)
+        if group.gr_name != user.pw_name or not set(group.gr_mem) <= {user.pw_name}:
+            return False
+        primary = {account.pw_uid for account in pwd.getpwall() if account.pw_gid == gid}
     except (ImportError, KeyError):
         return False
-    return group.gr_name == user.pw_name and set(group.gr_mem) <= {user.pw_name}
+    return primary == {uid}
 
 
 def check_private(folder: Path) -> Path:

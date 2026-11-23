@@ -419,13 +419,15 @@ def test_inspect_out_in_a_shared_folder_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
 @pytest.mark.parametrize(
-    ("name", "members", "private"),
+    ("name", "members", "primary", "private"),
     [
-        ("me", [], True),  # the group useradd makes for the user
-        ("me", ["me"], True),
-        ("users", [], False),  # a group every user has, as `staff` on macOS
-        ("me", ["me", "you"], False),
-        (None, [], False),  # a group that cannot be looked up
+        ("me", [], ["me"], True),  # the group useradd makes for the user
+        ("me", ["me"], ["me"], True),
+        ("users", [], ["me"], False),  # a group every user has, as `staff` on macOS
+        ("me", ["me", "you"], ["me"], False),
+        ("me", [], ["me", "you"], False),  # also the primary group of another account
+        ("me", [], [], False),  # the account list leaves out the user, so maybe others too
+        (None, [], ["me"], False),  # a group that cannot be looked up
     ],
 )
 def test_out_in_a_group_writable_folder_needs_the_users_private_group(
@@ -433,11 +435,13 @@ def test_out_in_a_group_writable_folder_needs_the_users_private_group(
     tmp_path: Path,
     name: str | None,
     members: list[str],
+    primary: list[str],
     private: bool,
 ) -> None:
     """A folder the user's group can write is accepted only when that group is the user's
-    private group (it has the user's name and no other member): the other members of a shared
-    group could replace the file."""
+    private group: it has the user's name, and no other account is in it, as a member it lists
+    or as an account whose primary group it is (which its member list leaves out). The other
+    accounts of a shared group could replace the file."""
     import grp
     import pwd
 
@@ -446,14 +450,23 @@ def test_out_in_a_group_writable_folder_needs_the_users_private_group(
     folder.chmod(0o770)
     if folder.stat().st_gid != os.getgid():
         pytest.skip("a new folder here does not get the user's group")
+    uids = {"me": os.getuid(), "you": os.getuid() + 1}
 
     def getgrgid(gid: int) -> SimpleNamespace:
         if name is None:
             raise KeyError(gid)
         return SimpleNamespace(gr_name=name, gr_mem=members)
 
+    def getpwall() -> list[SimpleNamespace]:
+        # the accounts whose primary group is the folder's group, and one of another group
+        other = SimpleNamespace(pw_name="other", pw_uid=os.getuid() + 2, pw_gid=os.getgid() + 1)
+        return [other] + [
+            SimpleNamespace(pw_name=user, pw_uid=uids[user], pw_gid=os.getgid()) for user in primary
+        ]
+
     monkeypatch.setattr(grp, "getgrgid", getgrgid)
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me"))
+    monkeypatch.setattr(pwd, "getpwall", getpwall)
     if private:
         ns.write_json_file(folder / "env.json", {"a": 1})
         return
