@@ -16,10 +16,12 @@ import ast
 import json
 import os
 import re
+import sys
 import textwrap
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cnd
@@ -267,7 +269,12 @@ def test_a_tool_variable_cannot_pick_the_program(
     # the same through the command line, started as SKILL.md starts it
     bin_dir = tmp_path / "bin"
     fake_host_tools(bin_dir)
-    env = {variable: str(rogue), "PATH": str(bin_dir) + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    env = {
+        variable: str(rogue),
+        "PATH": str(bin_dir) + os.pathsep + os.defpath,
+        "DOCKER_HOST": "",
+        "HOME": str(tmp_path),  # inspect reads the free disk of ~/.cache/nim
+    }
     target = ["--target", "k8s", "--context", "c", "--namespace", "n"] if tool == "kubectl" else []
     code, payload = run_cli("nimselect.py", "inspect", *target, env=env, direct=True)
     assert code == 0, payload
@@ -300,7 +307,7 @@ def test_an_empty_or_relative_path_entry_is_skipped(
         assert env_inspect.resolve_tool(tool, {"PATH": no_bin}) is None
 
     # the fake tools need `cat` from the default PATH
-    env = {"PATH": path + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    env = {"PATH": path + os.pathsep + os.defpath, "DOCKER_HOST": "", "HOME": str(tmp_path)}
     code, payload = run_cli("nimselect.py", "inspect", env=env, direct=True)
     assert code == 0, payload
     assert payload["facts"]["groups"][0]["name"] == "NVIDIA H100 NVL"
@@ -315,6 +322,7 @@ def test_the_host_memory_file_ignores_the_environment(
     rogue = tmp_path / "meminfo"
     rogue.write_text("MemTotal:       999999999999 kB\n", encoding="utf-8")
     monkeypatch.setenv("NIM_SELECT_MEMINFO", str(rogue))
+    monkeypatch.setenv("HOME", str(tmp_path))  # inspect_host reads the free disk of ~/.cache/nim
     read: list[Path] = []
     real = env_inspect.meminfo_total_kb
 
@@ -359,7 +367,7 @@ def test_out_refuses_a_folder_other_users_can_change(
 ) -> None:
     """Another user could replace the file between inspect and select, or plant a symlink: a
     folder, or one above it, that others can write (without the sticky bit of /tmp) or that
-    belongs to another user is refused. The user's own group may write: on a system with a
+    belongs to another user is refused. The user's private group may write: on a system with a
     group per user (umask 002), a project folder is group-writable."""
     shared = tmp_path / "shared"
     shared.mkdir()
@@ -377,7 +385,7 @@ def test_out_refuses_a_folder_other_users_can_change(
     group = tmp_path / "group"
     group.mkdir()
     group.chmod(0o770)
-    if group.stat().st_gid == os.getgid():
+    if group.stat().st_gid == os.getgid() and ns.private_group(os.getuid(), os.getgid()):
         ns.write_json_file(group / "env.json", {"a": 1})
     owner = os.stat(tmp_path).st_uid
     if owner == 0:
@@ -398,11 +406,102 @@ def test_inspect_out_in_a_shared_folder_is_refused(tmp_path: Path) -> None:
     victim = tmp_path / "victim.txt"
     victim.write_text("precious\n", encoding="utf-8")
     (shared / "env.json").symlink_to(victim)
-    env = {"PATH": str(bin_dir) + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.defpath,
+        "DOCKER_HOST": "",
+        "HOME": str(tmp_path),
+    }
     out = str(shared / "env.json")
     code, payload = run_cli("nimselect.py", "inspect", "--out", out, env=env, direct=True)
     assert (code, payload["errors"][0]["code"]) == (2, "out_not_private"), payload
     assert victim.read_text(encoding="utf-8") == "precious\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+@pytest.mark.parametrize(
+    ("name", "members", "private"),
+    [
+        ("me", [], True),  # the group useradd makes for the user
+        ("me", ["me"], True),
+        ("users", [], False),  # a group every user has, as `staff` on macOS
+        ("me", ["me", "you"], False),
+        (None, [], False),  # a group that cannot be looked up
+    ],
+)
+def test_out_in_a_group_writable_folder_needs_the_users_private_group(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str | None,
+    members: list[str],
+    private: bool,
+) -> None:
+    """A folder the user's group can write is accepted only when that group is the user's
+    private group (it has the user's name and no other member): the other members of a shared
+    group could replace the file."""
+    import grp
+    import pwd
+
+    folder = tmp_path / "group"
+    folder.mkdir()
+    folder.chmod(0o770)
+    if folder.stat().st_gid != os.getgid():
+        pytest.skip("a new folder here does not get the user's group")
+
+    def getgrgid(gid: int) -> SimpleNamespace:
+        if name is None:
+            raise KeyError(gid)
+        return SimpleNamespace(gr_name=name, gr_mem=members)
+
+    monkeypatch.setattr(grp, "getgrgid", getgrgid)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me"))
+    if private:
+        ns.write_json_file(folder / "env.json", {"a": 1})
+        return
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(folder / "env.json", {"a": 1})
+    assert f"{folder.resolve()} can be written by other users" in info.value.message
+    assert not (folder / "env.json").exists()
+
+
+def test_out_is_written_in_the_folder_that_was_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A symlink on the way to --out that changes right after the check (one another user can
+    change, in a folder they can write) cannot move the file: it goes to the folder checked."""
+    checked = tmp_path / "checked"
+    checked.mkdir(mode=0o700)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(checked)
+    check = ns.check_private
+
+    def check_then_change_the_link(folder: Path) -> Path:
+        result = check(folder)
+        link.unlink()
+        link.symlink_to(elsewhere)
+        return result
+
+    monkeypatch.setattr(ns, "check_private", check_then_change_the_link)
+    ns.write_json_file(link / "env.json", {"a": 1})
+    assert json.loads((checked / "env.json").read_text(encoding="utf-8")) == {"a": 1}
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_private_file_the_json_parser_refuses_is_a_problem_never_a_traceback(
+    tmp_path: Path,
+) -> None:
+    """read_private_json answers (None, why) for JSON the parser refuses: nesting too deep, or an
+    integer too long (Python's limit on the digits of an int, where it has one)."""
+    refused = {"deep.json": "[" * 100_000}
+    limit = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else 0
+    if limit:
+        refused["long.json"] = "1" * (limit + 1)
+    for name, text in refused.items():
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+        assert ns.read_private_json(path) == (None, f"{path} is not valid JSON")
 
 
 # --- what is left -----------------------------------------------------------------------------

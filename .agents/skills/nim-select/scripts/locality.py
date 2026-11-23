@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import listing
 import ns_common as ns
 import registry_labels
 
@@ -42,8 +43,6 @@ PROBE_BUDGET = 3.0
 COUNTRY_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 COUNTRY_BUDGET = 5.0
 COUNTRY_MAX_ANSWER = 4096  # bytes; the trace page is about 300
-# `loc` values that name no country: XX (not known) and T1 (a Tor exit).
-NO_COUNTRY = frozenset({"XX", "T1"})
 # Mainland China zones, with the tzdata aliases of two of them (Asia/Chungking, Asia/Kashgar).
 CHINA_ZONES = frozenset(
     {
@@ -134,13 +133,14 @@ def google_reachable(url: str | None = None, budget: float = PROBE_BUDGET) -> bo
 
 def trace_country(text: str) -> str | None:
     """The `loc=` value of a trace page, as an upper-case ISO 3166 code, or None when there is
-    none, it is not two letters, or it names no country (NO_COUNTRY). Every other line, the
-    `ip=` line included, is skipped."""
+    none or it is not an assigned country code (listing.ISO_COUNTRIES): Cloudflare's XX (not
+    known) and T1 (a Tor exit) name no country. Every other line, the `ip=` line included, is
+    skipped."""
     for line in text.splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() == "loc":
             code = value.strip().upper()
-            if re.fullmatch(r"[A-Z]{2}", code) and code not in NO_COUNTRY:
+            if re.fullmatch(r"[A-Z]{2}", code) and code.lower() in listing.ISO_COUNTRIES:
                 return code
             return None
     return None

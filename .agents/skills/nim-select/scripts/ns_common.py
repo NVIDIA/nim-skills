@@ -119,20 +119,37 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
         ) from exc
 
 
-def check_private(folder: Path) -> None:
+def private_group(uid: int, gid: int) -> bool:
+    """True when the group `gid` is the private group of the user `uid`, as useradd makes one for
+    each user: it has the user's name and lists no other member. There a umask of 002 makes the
+    user's folders group-writable, yet no other user can write in them. A group that other users
+    share (`staff` on macOS, `users`), or one that cannot be looked up, is not private."""
+    try:
+        import grp
+        import pwd
+
+        group, user = grp.getgrgid(gid), pwd.getpwuid(uid)
+    except (ImportError, KeyError):
+        return False
+    return group.gr_name == user.pw_name and set(group.gr_mem) <= {user.pw_name}
+
+
+def check_private(folder: Path) -> Path:
     """Raise ScriptError out_not_private when another user could replace a file written in
     `folder`: the folder, or one above it, belongs to another user (root aside), or other users
-    can write in it (others, or a group that is not the user's own) and it has no sticky bit. A
-    sticky folder such as /tmp lets no one replace a file of another user. No check on a system
-    without POSIX owners."""
-    if not hasattr(os, "getuid"):
-        return
-    uid, gid = os.getuid(), os.getgid()
+    can write in it (others, or a group other than the user's private group) and it has no sticky
+    bit. A sticky folder such as /tmp lets no one replace a file of another user. Return the
+    folder checked, its symlinks resolved, to write in: a symlink on the way could change after
+    the check. No check on a system without POSIX owners."""
     resolved = folder.resolve()
+    if not hasattr(os, "getuid"):
+        return resolved
+    uid, gid = os.getuid(), os.getgid()
+    own_group = gid if private_group(uid, gid) else None  # the one group that may write
     for part in (resolved, *resolved.parents):
         info = part.stat()
         mode = info.st_mode
-        shared = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and info.st_gid != gid)
+        shared = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and info.st_gid != own_group)
         if info.st_uid not in (uid, 0):
             problem = "belongs to another user"
         elif shared and not mode & stat.S_ISVTX:
@@ -144,18 +161,20 @@ def check_private(folder: Path) -> None:
             f"{part} {problem}, so another user could replace the file written in {folder}",
             "Pass --out a file in a folder of your own, such as ~/.cache/nim-select/",
         )
+    return resolved
 
 
 def write_json_file(path: Path, data: Any, compact: bool = False) -> None:
     """Write `data` as indented JSON (`compact`: on one line; a leading ~ in `path` is the home
     folder). A missing folder is created private (0700); a folder that another user could change
-    is refused (check_private). The JSON goes to a new temporary file (mode 0600) that then
-    replaces `path`, so a symlink at `path` is replaced, never followed. OSError when the folder
-    or the file cannot be written."""
+    is refused (check_private), and the file is written in the folder checked. The JSON goes to a
+    new temporary file (mode 0600) that then replaces `path`, so a symlink at `path` is replaced,
+    never followed. OSError when the folder or the file cannot be written."""
     path = path.expanduser()
     folder = path.parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    check_private(folder)
+    folder = check_private(folder)  # resolved: a symlink changed later cannot move the file
+    path = folder / path.name
     if compact:
         text = json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n"
     else:
@@ -222,7 +241,7 @@ def read_private_json(path: Path) -> tuple[Any, str | None]:
         raw = stream.read(MAX_PRIVATE_FILE + 1)
     try:
         return json.loads(raw.decode("utf-8")), None
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, a number too long, too deep
         return None, f"{path} is not valid JSON"
 
 
