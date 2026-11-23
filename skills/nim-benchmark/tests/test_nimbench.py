@@ -699,3 +699,72 @@ def test_the_margin_is_part_of_the_plan_id(
         capsys,
     )
     assert code == 5 and payload["state"] == "not_approved" and fake.calls == []
+
+
+def test_other_mode_verdicts_survive_only_while_their_results_match(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rerunning speed preserves a valid accuracy verdict but drops one with changed evidence."""
+    install_gym(monkeypatch, 100, 100)
+    args = acc_args(tmp_path, "--baseline", BASE)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    install_perf(monkeypatch, 40, 80)
+    args = perf_args(tmp_path)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    saved = json.loads((tmp_path / "compare.json").read_text())
+    assert saved["accuracy"]["sets"]["gsm8k"]["verdict"] == "pass"
+    scores = tmp_path / "accuracy/gsm8k/scores.json"
+    changed_scores = json.loads(scores.read_text())
+    changed_scores["rewards"][0] = 0.5
+    scores.write_text(json.dumps(changed_scores))
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    assert "accuracy" not in json.loads((tmp_path / "compare.json").read_text())
+    assert "pass" not in (tmp_path / "report.md").read_text()
+
+
+@pytest.mark.parametrize("artifact", ["manifest.json", "perf/summary.json"])
+def test_changed_baseline_invalidates_a_preserved_verdict(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    artifact: str,
+) -> None:
+    """A speed verdict depends on the baseline evidence as well as candidate results."""
+    install_perf(monkeypatch, 40, 80)
+    args = perf_args(tmp_path, "--baseline", BASE)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    path = tmp_path / "baseline" / artifact
+    changed = json.loads(path.read_text())
+    if artifact == "manifest.json":
+        changed["perf"]["isl"] = 512
+    else:
+        changed["loads"]["8"]["metrics"]["ttft_p99"]["mean"] = 1.0
+    path.write_text(json.dumps(changed))
+    install_gym(monkeypatch, 100, 100)
+    args = acc_args(tmp_path)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    assert "perf" not in json.loads((tmp_path / "compare.json").read_text())
+
+
+
+@pytest.mark.parametrize("version", ["0.12.0", "0.13.0"])
+def test_local_planning_requires_the_pinned_aiperf_version(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+) -> None:
+    """Planning must reject a different local tool version before approval."""
+    monkeypatch.setattr(
+        nb_common,
+        "run_command",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, f"AIPerf {version}", ""),
+    )
+    code, result = run(perf_args(tmp_path, "--client", "local", "--dry-run"), capsys)
+    assert code == (0 if version == "0.13.0" else 3)
+    if code:
+        assert result["errors"][0]["code"] == "client_version_mismatch"

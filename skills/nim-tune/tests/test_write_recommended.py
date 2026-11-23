@@ -20,6 +20,7 @@ TESTS = Path(__file__).resolve().parent
 SCRIPTS = TESTS.parent / "scripts"
 SCRIPT = SCRIPTS / "write_recommended.py"
 sys.path.insert(0, str(SCRIPTS))
+import targets  # noqa: E402
 import write_recommended as wr  # noqa: E402
 
 
@@ -495,3 +496,54 @@ def test_a_failed_candidate_is_never_hidden_behind_a_baseline_win(run_dir: Path)
     code, out = write(run_dir)
     assert code == 3 and codes(out) == ["candidate_not_measured"]
     assert "mnt4096 (failed)" in out["errors"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "refs, expected",
+    [
+        (
+            [
+                "nvcr.io/nim/nvidia/vllm-model-free-nim@" + DIGEST,
+                "mirror.example/nim@sha256:" + "cd" * 32,
+            ],
+            DIGEST,
+        ),
+        (["mirror.example/nim@" + DIGEST], None),
+    ],
+)
+def test_docker_handoff_uses_only_the_configured_repository(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch, refs: list[str], expected: str | None
+) -> None:
+    """Unrelated image aliases cannot supply a deployment digest or cause conflicts."""
+    monkeypatch.setenv("FAKE_REPO_DIGESTS", json.dumps(refs))
+    code, out = write(run_dir)
+    if expected:
+        assert code == 0 and written(run_dir)["image_digest"] == expected
+    else:
+        assert code == 3 and codes(out) == ["image_digest_unknown"]
+
+
+@pytest.mark.parametrize(
+    "image, ref, expected",
+    [
+        ("docker.io/library/ubuntu:24.04", "ubuntu", True),
+        ("docker.io/nvidia/nim:1", "nvidia/nim", True),
+        ("nvidia/nim:1", "index.docker.io/nvidia/nim", True),
+        ("registry.example:5000/nim:1", "registry.example:5000/nim", True),
+        ("registry.example:5000/nim:1", "registry.example/nim", False),
+    ],
+)
+def test_measured_repository_matching_accepts_equivalent_docker_names(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch, image: str, ref: str, expected: bool
+) -> None:
+    """Docker Hub aliases match; a different registry or port cannot provide a digest."""
+    c = json.loads((run_dir / "campaign.json").read_text())
+    c["docker"]["image"] = image
+    monkeypatch.setattr(
+        targets.DockerTarget,
+        "docker",
+        lambda self, *args: subprocess.CompletedProcess(
+            args, 0, json.dumps([{"RepoDigests": [ref + "@" + DIGEST]}]), ""
+        ),
+    )
+    assert wr.docker_digests(c, run_dir / "r", "mnt4096") == ({DIGEST} if expected else set())

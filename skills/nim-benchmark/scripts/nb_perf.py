@@ -15,7 +15,6 @@ Exit codes: 0 ok, 2 bad input. Never prompts. Logs go to stderr. Stdlib only.
 
 from __future__ import annotations
 
-import contextlib
 import secrets
 import shlex
 import statistics
@@ -251,7 +250,9 @@ def read_remote_export(plan: dict[str, Any], artifact_dir: str) -> str | None:
 def drop_remote_raw_files(plan: dict[str, Any], artifact_dir: str) -> None:
     """Delete the raw prompt and answer files in the pod. Other targets keep none there."""
     if plan["client_target"] == "kubernetes":
-        pod_exec(plan, "rm", "-f", *(f"{artifact_dir}/{name}" for name in RAW_FILES))
+        done = pod_exec(plan, "rm", "-f", *(f"{artifact_dir}/{name}" for name in RAW_FILES))
+        if done.returncode:
+            raise OSError("Kubernetes artifact cleanup failed")
 
 
 def stop_client(plan: dict[str, Any], name: str, artifact_dir: str) -> bool:
@@ -288,10 +289,15 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
 
 
 def drop_raw_files(folder: Path) -> None:
-    """Delete the files that hold raw prompts and answers. A file we cannot delete is left."""
+    """Delete raw prompts and answers; let callers report deletion failures."""
+    failures = []
     for name in RAW_FILES:
-        with contextlib.suppress(OSError):
+        try:
             (folder / name).unlink(missing_ok=True)
+        except OSError as exc:
+            failures.append(exc)
+    if failures:
+        raise failures[0]
 
 
 def metric(doc: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -307,6 +313,8 @@ def check_export(doc: Any, requested: int) -> tuple[str, str]:
     """
     if not isinstance(doc, dict):
         return "tool_failed", "the export is not a JSON object"
+    if doc.get("aiperf_version") != AIPERF_VERSION:
+        return "tool_failed", f"aiperf_version must be {AIPERF_VERSION}"
     version = str(doc.get("schema_version", ""))
     if version.split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
         return "tool_failed", f"unsupported schema_version {version or 'missing'}"
@@ -366,20 +374,36 @@ def run_once(
         line = f"rm -f {shlex.quote(f'{adir}/{EXPORT_NAME}')} && {line}"
     name = f"nim-benchmark-{plan.get('plan_id', 'run')}-c{load}-r{repeat}"
     argv = client_argv(plan, line, out, name)
+    failure = ""
+    console = ""
+    text = None
     try:
         done = nb_common.run_command(argv, timeout=3600)
+        console = done.stdout + done.stderr
+        nb_common.write_text(local / LOG_NAME, console)
+        text = read_remote_export(plan, adir)
     except subprocess.TimeoutExpired:
-        stopped = stop_client(plan, name, adir)
-        drop_raw_files(local)
-        drop_remote_raw_files(plan, adir)
-        if not stopped:
-            return "tool_failed", "AIPerf timed out and may still run in the pod; stop it", None
-        return "tool_failed", "AIPerf timed out", None
-    console = done.stdout + done.stderr
-    nb_common.write_text(local / LOG_NAME, console)
-    drop_raw_files(local)
-    text = read_remote_export(plan, adir)
-    drop_remote_raw_files(plan, adir)
+        try:
+            stopped = stop_client(plan, name, adir)
+        except (OSError, subprocess.TimeoutExpired):
+            stopped = False
+        failure = (
+            "AIPerf timed out" if stopped
+            else "AIPerf timed out and may still run in the pod; stop it"
+        )
+    except OSError:
+        failure = "AIPerf could not run or its export could not be read"
+    finally:
+        try:
+            drop_raw_files(local)
+        except OSError:
+            failure = "local artifact cleanup failed"
+        try:
+            drop_remote_raw_files(plan, adir)
+        except (OSError, subprocess.TimeoutExpired):
+            failure = "Kubernetes artifact cleanup failed"
+    if failure:
+        return "tool_failed", failure, None
     if text is not None:
         nb_common.write_text(export, text)
     if not export.exists():

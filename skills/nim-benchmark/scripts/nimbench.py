@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -205,6 +206,20 @@ def precondition_errors(
                 "pip install aiperf==" + nb_common.AIPERF_VERSION,
             )
         )
+    if client == "local" and args.command == "perf" and shutil.which("aiperf"):
+        try:
+            done = nb_common.run_command(["aiperf", "--version"], timeout=60)
+            valid = done.returncode == 0 and nb_common.aiperf_version_ok(done.stdout + done.stderr)
+        except (OSError, subprocess.TimeoutExpired):
+            valid = False
+        if not valid:
+            errors.append(
+                error(
+                    "client_version_mismatch",
+                    f"the local client must run AIPerf {nb_common.AIPERF_VERSION}",
+                    "Install aiperf==" + nb_common.AIPERF_VERSION + " on this host",
+                )
+            )
     return errors
 
 
@@ -258,6 +273,27 @@ def verdicts_path(out: Path) -> Path:
     return out / "compare.json"
 
 
+def result_fingerprint(folder: Path, mode: str) -> str | None:
+    """Bind a verdict to its mode's manifest, summary, and item scores."""
+    try:
+        manifest = nb_common.read_json(folder / "manifest.json")
+        paths = sorted((folder / mode).rglob("scores.json")) if mode == "accuracy" else []
+        paths.append(folder / mode / "summary.json")
+        evidence = {str(p.relative_to(folder)): p.read_text() for p in paths}
+        evidence["manifest"] = nb_common.canonical_json(
+            {
+                "mode": manifest[mode],
+                "plan_id": manifest.get("plan_ids", {}).get(mode),
+                "endpoint": manifest.get("endpoint"),
+                "model": manifest.get("model"),
+            }
+        )
+        return nb_common.sha256_text(nb_common.canonical_json(evidence))
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+
 def finish_run(
     out: Path,
     args: argparse.Namespace,
@@ -270,11 +306,36 @@ def finish_run(
     """Save the verdicts, write the report and print the result.
 
     The verdicts of `modes` replace the saved ones, so a rerun with no baseline, or a refused
-    one, never shows an earlier run's verdict. Other modes keep theirs.
+    one, never shows an earlier run's verdict. Other modes keep theirs only while both
+    candidate and baseline evidence still match.
     """
     saved = nb_common.read_json(verdicts_path(out)) if verdicts_path(out).exists() else {}
-    saved = {mode: v for mode, v in saved.items() if mode not in modes}
-    saved.update(verdicts)
+    previous = saved.pop("_provenance", {})
+    preserved: dict[str, Any] = {}
+    provenance: dict[str, Any] = {}
+    for mode, value in saved.items():
+        proof = previous.get(mode, {})
+        if mode in modes or not isinstance(proof, dict):
+            continue
+        candidate_hash = result_fingerprint(out, mode)
+        baseline_hash = result_fingerprint(Path(proof.get("baseline", "")), mode)
+        if (
+            candidate_hash
+            and baseline_hash
+            and proof.get("candidate_hash") == candidate_hash
+            and proof.get("baseline_hash") == baseline_hash
+        ):
+            preserved[mode] = value
+            provenance[mode] = proof
+    preserved.update(verdicts)
+    for mode in verdicts:
+        baseline = out / "baseline" if is_url(args.baseline) else Path(args.baseline)
+        provenance[mode] = {
+            "candidate_hash": result_fingerprint(out, mode),
+            "baseline": str(baseline.resolve()),
+            "baseline_hash": result_fingerprint(baseline, mode),
+        }
+    saved = {**preserved, **({"_provenance": provenance} if provenance else {})}
     nb_common.write_json(verdicts_path(out), saved)
     nb_common.write_text(out / "report.md", nb_compare.report_md(manifest, out, saved))
     facts = {**facts, "report": str(out / "report.md"), "verdicts": verdicts}

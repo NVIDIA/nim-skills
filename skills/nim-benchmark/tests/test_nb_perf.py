@@ -474,3 +474,50 @@ def test_a_vision_run_counts_like_a_text_run(
     result = nb_perf.run_plan(vision_plan(loads=[2], seeds=[201, 202, 203]), tmp_path)
     assert result["problems"] == [] and result["loads"]["2"]["repeats"] == 3
     assert all("--image-batch-size 2" in c[-1] for c in fake.calls)
+
+
+@pytest.mark.parametrize("version", [None, "0.12.0"])
+def test_export_must_identify_the_pinned_aiperf_version(version: str | None) -> None:
+    """A compatible export schema does not prove the required tool version ran."""
+    status, why = nb_perf.check_export(export_for(40, aiperf_version=version), 40)
+    assert status == "tool_failed" and "aiperf_version" in why
+
+
+def test_cleanup_attempts_all_raw_files_before_reporting_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One protected raw file must not prevent deletion of another raw file."""
+    for name in nb_perf.RAW_FILES:
+        (tmp_path / name).write_text("private")
+    unlink = Path.unlink
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if path.name == "inputs.json":
+            raise PermissionError("read-only file")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    with pytest.raises(PermissionError):
+        nb_perf.drop_raw_files(tmp_path)
+    assert not (tmp_path / "profile_export.jsonl").exists()
+
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_remote_cleanup_failures_are_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timed_out: bool
+) -> None:
+    """A pod cleanup error cannot be reported as a clean successful attempt."""
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if "rm" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "permission denied")
+        if "cat" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)), "")
+        if argv[6:8] == ["sh", "-c"] and timed_out:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    status, why, doc = nb_perf.run_once(k8s_plan(), tmp_path, 2, 1, None)
+    assert status == "tool_failed" and "cleanup" in why.lower() and doc is None

@@ -337,6 +337,12 @@ _DENIED = re.compile(r"forbidden|unauthorized|provide credentials", re.I)
 _NO_EXECUTABLE = re.compile(r"executable file not found|not found in \$PATH|no such file", re.I)
 
 
+def aiperf_version_ok(output: str) -> bool:
+    """Accept only the pinned release, including when the version command prints a label."""
+    versions = re.findall(r"(?<![\w.])\d+\.\d+\.\d+(?:[\w.+-]*)", output)
+    return versions == [AIPERF_VERSION]
+
+
 def check_client_pod(namespace: str, pod: str) -> tuple[bool, list[dict[str, str]]]:
     """Look at the Kubernetes client pod itself: it exists, it is Running, and AIPerf runs in it.
 
@@ -379,7 +385,12 @@ def check_client_pod(namespace: str, pod: str) -> tuple[bool, list[dict[str, str
             )
         ]
     if not ran.returncode:
-        return True, []
+        if aiperf_version_ok(ran.stdout + ran.stderr):
+            return True, []
+        return False, [error(
+            "client_version_mismatch", f"pod {where} must run AIPerf {AIPERF_VERSION}",
+            "Install aiperf==" + AIPERF_VERSION + " in the selected pod",
+        )]
     if _DENIED.search(ran.stderr):
         message, fix = (
             f"not allowed to run commands in pod {where} (kubectl exec was refused)",

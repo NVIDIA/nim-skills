@@ -174,3 +174,19 @@ def test_bad_flag_exits_2_with_a_contract_object() -> None:
     )
     assert proc.returncode == 2
     assert json.loads(proc.stdout)["errors"][0]["code"] == "bad_input"
+
+
+@pytest.mark.parametrize("version", ["0.12.0", "0.13.0"])
+def test_client_pod_requires_the_pinned_aiperf_version(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """A running tool with a different version cannot satisfy the benchmark plan."""
+
+    def command(argv: list[str], **kwargs: Any) -> Any:
+        output = "Running" if argv[:3] == ["kubectl", "get", "pod"] else f"AIPerf {version}"
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    ready, errors = nb_common.check_client_pod("default", "bench-client")
+    assert ready == (version == "0.13.0")
+    assert bool(errors) == (version != "0.13.0")

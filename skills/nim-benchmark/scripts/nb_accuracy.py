@@ -222,40 +222,46 @@ def run_set(
         if done.get("plan_id") == plan.get("plan_id"):
             return done, []
     set_dir.mkdir(parents=True, exist_ok=True)
-    container = f"nim-benchmark-{plan.get('plan_id', 'run')}-{name}"
+    for filename in (ROLLOUTS, AGGREGATE, "scores.json", "gym.log"):
+        (set_dir / filename).unlink(missing_ok=True)
     try:
-        done_proc = nb_common.run_command(
-            gym_argv(plan, name, set_dir, container), timeout=6 * 3600
-        )
-    except subprocess.TimeoutExpired:
-        nb_common.run_command(["docker", "rm", "-f", container], timeout=60)
-        return None, [error("tool_failed", f"{name}: NeMo Gym timed out", f"Read {set_dir}")]
-    nb_common.write_text(set_dir / "gym.log", done_proc.stdout + done_proc.stderr)
-    rollouts, aggregate = set_dir / ROLLOUTS, set_dir / AGGREGATE
-    log = f"Read {set_dir}/gym.log"
-    if not rollouts.exists() or not aggregate.exists():
-        return None, [error("tool_failed", f"{name}: NeMo Gym wrote no rollouts or metrics", log)]
-    try:
-        rows = read_rollouts(rollouts)
-        verdict, why = check_results(
-            rows, nb_common.read_json(aggregate), plan["limits"][name], plan["repeats"]
-        )
-    except ValueError as exc:
-        return None, [error("tool_failed", f"{name}: {exc}", log)]
-    if verdict != "ok":
-        return None, [error(verdict, f"{name}: {why}", log)]
-    rewards = rewards_by_task(rows)
-    summary = {
-        "plan_id": plan.get("plan_id"),
-        **nb_stats.score_summary(list(rewards.values())),
-        "truncated_share": round(sum(is_truncated(r) for r in rows) / len(rows), 4),
-        "items_hash": items_hash(rows),
-        "rewards": [rewards[t] for t in sorted(rewards)],
-    }
-    nb_common.write_json(scores, summary)
-    if name in VISION_SETS:
-        rollouts.unlink(missing_ok=True)  # the rollouts hold the images; scores.json is enough
-    return summary, []
+        container = f"nim-benchmark-{plan.get('plan_id', 'run')}-{name}"
+        try:
+            done_proc = nb_common.run_command(
+                gym_argv(plan, name, set_dir, container), timeout=6 * 3600
+            )
+        except subprocess.TimeoutExpired:
+            nb_common.run_command(["docker", "rm", "-f", container], timeout=60)
+            return None, [error("tool_failed", f"{name}: NeMo Gym timed out", f"Read {set_dir}")]
+        nb_common.write_text(set_dir / "gym.log", done_proc.stdout + done_proc.stderr)
+        rollouts, aggregate = set_dir / ROLLOUTS, set_dir / AGGREGATE
+        log = f"Read {set_dir}/gym.log"
+        if not rollouts.exists() or not aggregate.exists():
+            return None, [
+                error("tool_failed", f"{name}: NeMo Gym wrote no rollouts or metrics", log)
+            ]
+        try:
+            rows = read_rollouts(rollouts)
+            verdict, why = check_results(
+                rows, nb_common.read_json(aggregate), plan["limits"][name], plan["repeats"]
+            )
+        except ValueError as exc:
+            return None, [error("tool_failed", f"{name}: {exc}", log)]
+        if verdict != "ok":
+            return None, [error(verdict, f"{name}: {why}", log)]
+        rewards = rewards_by_task(rows)
+        summary = {
+            "plan_id": plan.get("plan_id"),
+            **nb_stats.score_summary(list(rewards.values())),
+            "truncated_share": round(sum(is_truncated(r) for r in rows) / len(rows), 4),
+            "items_hash": items_hash(rows),
+            "rewards": [rewards[t] for t in sorted(rewards)],
+        }
+        nb_common.write_json(scores, summary)
+        return summary, []
+    finally:
+        if name in VISION_SETS:
+            (set_dir / ROLLOUTS).unlink(missing_ok=True)
 
 
 def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:

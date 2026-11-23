@@ -371,3 +371,44 @@ def test_vision_rollouts_hold_images_so_they_are_deleted_after_scoring(
     assert (vision_dir / "scores.json").exists() and (vision_dir / "gym.log").exists()
     assert not (vision_dir / nb_accuracy.ROLLOUTS).exists()
     assert (text_dir / nb_accuracy.ROLLOUTS).exists()
+
+
+def test_failed_accuracy_rerun_cannot_reuse_old_rollouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing a plan must invalidate both scores and the underlying tool output."""
+    monkeypatch.setattr(nb_common, "run_command", FakeGym(lambda _n: items(10)))
+    assert nb_accuracy.run_set(make_plan(), tmp_path, "gsm8k")[0] is not None
+    monkeypatch.setattr(
+        nb_common,
+        "run_command",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "failed"),
+    )
+    changed = make_plan()
+    changed["plan_id"] = "changed"
+    score, problems = nb_accuracy.run_set(changed, tmp_path, "gsm8k")
+    assert score is None and problems[0]["code"] == "tool_failed"
+    assert not (tmp_path / "accuracy/gsm8k/scores.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "missing_metrics", "malformed", "invalid"])
+def test_vision_rollouts_are_deleted_when_scoring_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed vision attempt must not retain private prompts and images."""
+
+    def gym(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            folder = Path(argv[argv.index("-v") + 1].split(":")[0])
+            rows, agg = items(10, cut=10 if failure == "invalid" else 0)
+            write_set(folder, rows, None if failure == "missing_metrics" else agg)
+            if failure == "malformed":
+                (folder / nb_accuracy.ROLLOUTS).write_text("not JSON")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", gym)
+    score, problems = nb_accuracy.run_set(vision_plan(), tmp_path, "labbench2_vlm")
+    assert score is None and problems
+    assert not (tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS).exists()

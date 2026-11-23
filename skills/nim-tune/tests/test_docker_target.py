@@ -56,6 +56,7 @@ if a[:2] == ["image", "inspect"]:
         save(1, "", "image unavailable")
     digests = [] if os.environ.get("FAKE_NO_DIGEST") else [
         "nvcr.io/nim/nvidia/vllm-model-free-nim@sha256:" + "ab" * 32]
+    digests = json.loads(os.environ.get("FAKE_REPO_DIGESTS", json.dumps(digests)))
     save(0, json.dumps([{"RepoDigests": digests}]))
 if a[0] == "inspect":
     b = db["boxes"].get(a[1])
