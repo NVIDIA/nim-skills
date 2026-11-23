@@ -446,13 +446,16 @@ Wanted = Callable[[str, "str | None"], bool]
 @dataclass
 class Catalog:
     """A CND's whole catalog, for the list command: one Found per image the catalog names, the
-    wanted items whose detail names no image, the items not wanted, as (name, model_type), and the
-    wanted items whose detail could not be read, with why (they were not checked)."""
+    wanted items whose detail names no image, the items not wanted, as (name, model_type), the
+    wanted items whose detail could not be read, with why (they were not checked), and `unread`:
+    None, or why the catalog was read only in part (it lists more than the pages a list reads, and
+    the items past them are not checked; listing again reads the same pages)."""
 
     found: list[Found]
     no_image: list[str]
     left_out: list[tuple[str, str | None]] = field(default_factory=list)
     failed: list[tuple[str, ns.ScriptError]] = field(default_factory=list)
+    unread: str | None = None
 
 
 def _wanted(
@@ -723,15 +726,15 @@ class TgcReader(HarborReader):
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every catalog item (pages of 100, at most TGC_PAGES) with its image tags: one detail
         request for each item `wanted` keeps, at most PARALLEL at a time. When the catalog lists
-        more, the items past those pages are not checked (Catalog.failed): the list is partial."""
+        more, the items past those pages are not checked (Catalog.unread): the list is partial."""
         base = TGC_BASE
         listed, more = self.items(base, None)
         items, left_out = _wanted(listed, wanted)
         catalog = self.catalog_of(items, left_out, lambda item: self.detail(base, item))
         if more:
-            rest = f"the TGC catalog items after the first {len(listed)}"
-            problem = f"only its first {TGC_PAGES} pages of 100 are read"
-            catalog.failed.append((rest, self.unreachable(problem)))
+            catalog.unread = (
+                f"it lists more than the {len(listed)} items of its first {TGC_PAGES} pages of 100"
+            )
         return catalog
 
     def detail(self, base: str, item: dict[str, Any]) -> Found | None:
@@ -767,15 +770,18 @@ class TgcReader(HarborReader):
         as and the other matches of its search (Found.hits), else the items whose name has the
         repository name; then, when those list no tag of it (or not `tag`), every other item of
         the catalog, as TGC searches names only and a name need not hold the path (GLM-5.1 is
-        z-ai/glm5_1). No search is repeated, and no item is read twice. A tag of another
-        repository is left out, as one item can list several. The other items are read as far as
-        they answer. With a match, a request for them that fails or times out (a catalog page, or
-        the detail of one item or of all), or a read longer than SEARCH_BUDGET, keeps the tags
-        read: a tag they lack is one the catalog does not list, and `where` notes that the other
-        items were not all read. A catalog that lists more items than its first TGC_PAGES pages
-        gives the same note when the items read lack the tag. The catalog answered for the
-        match, so this is never cnd_unreachable. Without a match (`found` None) nothing is known yet: only a detail that
-        fails among others gives the note, and a search, a catalog page or every detail that
+        z-ai/glm5_1). Only an item's detail names its images (the item list leaves image_tags
+        empty), so no other item can be passed over. No search is repeated, and no item is read
+        twice. A tag of another repository is left out, as one item can list several. The other
+        items are read as far as they answer, within SEARCH_BUDGET: without a match the search
+        shares it; with one, it follows the search that found the match, which had its own. With
+        a match, a request for them that fails or times out (a catalog page, or the detail of one
+        item or of all), or a read longer than SEARCH_BUDGET, keeps the tags read: a tag they
+        lack is one the catalog does not list, and `where` notes that the other items were not
+        all read. A catalog that lists more items than its first TGC_PAGES pages gives the same
+        note when the items read lack the tag. The catalog answered for the match, so this is
+        never cnd_unreachable. Without a match (`found` None) nothing is known yet: only a detail
+        that fails among others gives the note, and a search, a catalog page or every detail that
         fails, or SEARCH_BUDGET running out, is cnd_unreachable. The catalog is the only
         anonymous source for tgcr."""
         base = TGC_BASE
@@ -832,7 +838,8 @@ class TgcReader(HarborReader):
             others = [result for result in results if isinstance(result, Found)]
             tags = of_repository(named) + of_repository(others)
             failed = any(isinstance(result, ns.ScriptError) for result in results)
-            if not lists(tags) and (more or failed):  # an unread item or a failed detail may list it
+            # an item past the pages read, or one whose detail failed, may list it
+            if not lists(tags) and (more or failed):
                 return unread(tags, "the TGC catalog", NOT_ALL_READ)
             return tags, "the TGC catalog"
 
@@ -965,12 +972,12 @@ class LichanReader(HarborReader):
         if problem and not any(exact(words, (path,)) for path in hits):
             # Only the first REPO_PAGES pages were read, and the project may list more: a name no
             # repository read has exactly may be past them, so neither model_not_found nor a
-            # match in part would be sure (list_all reports the rest as not checked).
+            # match in part would be sure (list_all notes the rest as unread).
             raise ns.ScriptError(
                 "cnd_unreachable",
                 f"the {self.catalog} catalog ({LICHAN_HOST}) was not searched in full: {problem}, "
                 f"and none of those read is named {'-'.join(words)!r}",
-                f"Do not search again: a search reads the same first {rl.REPO_PAGES * 100} "
+                f"Do not retry: a search reads the same first {rl.REPO_PAGES * 100} "
                 f"repositories. Ask the user for the full image on {LICHAN_HOST} "
                 "(HOST/PROJECT/REPO:TAG) and run again with it; never switch to NGC or another "
                 "China NIM distributor on your own (the user can choose --source)",
@@ -1002,7 +1009,7 @@ class LichanReader(HarborReader):
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every repository of project cnd that `wanted` keeps, by its path (no request per
         repository: images() reads its tagged images when it is checked). When the project may
-        list more than the REPO_PAGES pages read, the others are not checked (Catalog.failed):
+        list more than the REPO_PAGES pages read, the others are not checked (Catalog.unread):
         the list is partial."""
         status, names, problem = rl.list_repositories(LICHAN_HOST, LICHAN_PROJECT)
         if status == "unauthorized":
@@ -1022,8 +1029,10 @@ class LichanReader(HarborReader):
                 left_out.append((path, None))
         catalog = Catalog(found, [], left_out)
         if problem:  # only the first REPO_PAGES pages were read: the project may list more
-            rest = f"the {LICHAN_PROJECT} repositories after the first {rl.REPO_PAGES * 100}"
-            catalog.failed.append((rest, self.unreachable(problem)))
+            catalog.unread = (
+                f"it may list more than the {rl.REPO_PAGES * 100} repositories of its first "
+                f"{rl.REPO_PAGES} pages of 100"
+            )
         return catalog
 
     def listing(self, ref: rl.ImageRef, found: Found | None, host_arch: str | None) -> Listing:

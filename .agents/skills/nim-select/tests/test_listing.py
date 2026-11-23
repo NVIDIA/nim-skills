@@ -1200,7 +1200,9 @@ def test_a_query_filters_the_catalog_before_any_repository_request(tmp_path: Pat
     assert code == 0 and {row["model"].split("/")[0] for row in every_row(payload)} == {"meta"}
     code, payload, _ = run_list(tmp_path, ngc_routes(), "--source", "ngc", "--query", "nothing x")
     assert (code, payload["state"], payload["next"]) == (3, "no_candidates", "ask_user")
-    assert payload["errors"][0]["code"] == "no_candidates"
+    [error] = payload["errors"]
+    assert error["code"] == "no_candidates" and error["message"] == "no LLM or VLM NIM to list"
+    assert error["fix"].startswith("Tell the user the source lists no LLM or VLM NIM that matches")
     assert payload["facts"]["schema"] == LIST_SCHEMA and payload["facts"]["rows"] == []
 
 
@@ -1941,6 +1943,58 @@ def test_a_catalog_detail_that_fails_is_not_checked_never_no_image(tmp_path: Pat
     [item] = facts["not_checked"]
     assert (item["model"], item["why"]) == ("Qwen3.6-35B-A3B", "cnd_unreachable")
     assert "TGC catalog detail" in item["message"]
+
+
+def longer_lichan_project(name: str, first: str | None = None) -> dict[str, Any]:
+    """lichan_routes, with 5 full pages of 100 repositories named `name` (formatted with the page
+    and the place), the first being `first` when given: the project may list more than a list
+    reads."""
+    routes = lichan_routes()
+    for page in range(1, 6):
+        names = [{"name": "cnd/" + name.format(page, i)} for i in range(100)]
+        if first and page == 1:
+            names[0] = {"name": f"cnd/{first}"}
+        routes[f"{LICHAN_REPOS}?page_size=100&page={page}"] = (200, names)
+    return routes
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [("team/repo-{}-{}", "nomatchxyz"), ("acme/embed-{}-{}", None)],
+    ids=["no_match", "no_llm"],
+)
+def test_a_cnd_catalog_longer_than_a_list_reads_with_no_match_is_no_candidates(
+    tmp_path: Path, name: str, query: str | None
+) -> None:
+    # the repositories past the pages read are no model that could not be read: exit 3, as for
+    # a shorter catalog, never exit 4 with "check the network"
+    routes = longer_lichan_project(name)
+    query_args = ("--query", query) if query else ()
+    code, payload, _ = run_list(tmp_path, routes, "--source", "lichan", *query_args)
+    assert (code, payload["state"], payload["next"]) == (3, "no_candidates", "ask_user")
+    [error] = payload["errors"]
+    assert error["code"] == "no_candidates" and "part of the catalog" in error["message"]
+    # never "the source lists no such NIM", nor another list, which reads the same pages: a
+    # model past them is checked by select on its image
+    assert error["fix"].startswith("Tell the user no LLM or VLM NIM matches in the part")
+    assert "never that the source lists none" in error["fix"]
+    assert "reads the same pages" in error["fix"] and "run select on it" in error["fix"]
+    facts = payload["facts"]
+    assert facts["not_checked"] == [] and facts["partial"] is True
+    [note] = [note for note in facts["notes"] if "not read in full" in note]
+    assert "500 repositories" in note and "listing again reads the same pages" in note
+
+
+def test_a_cnd_catalog_longer_than_a_list_reads_makes_its_rows_partial(tmp_path: Path) -> None:
+    routes = longer_lichan_project("team/repo-{}-{}", first="qwen/qwen3.5-35b-a3b")
+    code, payload, _ = run_list(
+        tmp_path, routes, "--source", "lichan", "--query", "qwen3.5-35b-a3b"
+    )
+    assert (code, payload["state"]) == (0, "partial")
+    assert list(by_model(payload)) == ["io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b"]
+    facts = payload["facts"]
+    assert facts["not_checked"] == [] and facts["partial"] is True
+    assert any("The Lichan catalog was not read in full" in note for note in facts["notes"])
 
 
 def test_a_cnd_catalog_that_needs_a_login_says_the_list_cannot_be_made(tmp_path: Path) -> None:

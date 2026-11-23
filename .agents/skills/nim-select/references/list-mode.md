@@ -164,6 +164,11 @@ full one.
   TuringCM's simple-list, or the repositories of Lichan's project `cnd`; at most 4 requests at a
   time, to fixed endpoints (`references/china-distributors.md`). `--query` matches the catalog
   name (TGC, TuringCM) or the repository path (Lichan).
+- A list reads at most TGC's first 300 items and Lichan's first 500 repositories (pages of 100).
+  A catalog that lists more is not checked past them, and listing again reads the same pages: a
+  list with rows is `partial`, with a note (never `facts.not_checked`); one with no row is
+  `no_candidates`, whose message says only the part read was checked and whose fix offers select
+  on the full image of a model the user names (`HOST/PROJECT/REPO:TAG`).
 - It keeps the LLM and VLM NIM images: an image is left out when its name (the name lists), the
   catalog's `model_type` or the image labels' category says it is no LLM or VLM NIM. Left out, in
   `facts.skipped`: images that are no NIM (`not_a_nim`: etcd, minio, milvus ...), `non_llm`,
@@ -196,8 +201,8 @@ rows (16, 7, 50), TuringCM 52 (6, 1, 45).
 |---|---|---|---|
 | `listed` | 0 | `ask_user` | show the list (SKILL.md, List) and ask which model to check |
 | `none_fit` | 0 | `ask_user` | the same, saying plainly that no model was confirmed to fit |
-| `partial` | 0 | `ask_user` | not every model was checked (`facts.not_checked`: the 120 s limit, one model's error, a catalog page or detail not read; `facts.notes`): show the rows read as a partial list, name the models not checked, never say that nothing fits, and offer to list again |
-| `no_candidates` | 3 | `ask_user` | the source lists no LLM or VLM NIM that matches (`facts.skipped` counts what was left out): ask for another `--query`, or list without one |
+| `partial` | 0 | `ask_user` | not every model was checked (`facts.not_checked`: the 120 s limit, one model's error, a catalog page or detail not read; `facts.notes`, also for a CND catalog longer than a list reads): show the rows read as a partial list, name the models not checked, never say that nothing fits, and offer to list again (not for that catalog length: listing again reads the same pages) |
+| `no_candidates` | 3 | `ask_user` | the source lists no LLM or VLM NIM that matches (`facts.skipped` counts what was left out): ask for another `--query`, or list without one. For a CND catalog longer than a list reads (the message and `facts.notes` say so), none matched in the part read and the rest was not checked, so never say the source has none; listing again reads the same pages: offer select on the full image of a model the user names (`HOST/PROJECT/REPO:TAG`), as the fix says |
 | `gpus_unknown` | 3 | `ask_user` | MIG, shared or no GPUs: follow the fix, as for select |
 | `ngc_unreachable`, `cnd_unreachable` | 4 | `fix_errors` | NGC or the CND stopped answering (the catalog, three models in a row, or a 429: error `ngc_rate_limited`), no model could be checked, or NGC refused the record of every NIM checked (error `ngc_http_error`); the rows read before the failure are kept (`facts.partial`, `facts.not_checked`): show them as partial, check the network or proxy, retry once (after a 429, wait a few minutes; after a login fix, do not retry) |
 

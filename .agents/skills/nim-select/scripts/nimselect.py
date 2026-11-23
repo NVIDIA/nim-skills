@@ -1835,6 +1835,15 @@ NO_CANDIDATES_FIX = (
     "Tell the user the source lists no LLM or VLM NIM that matches (facts.skipped counts what was "
     "left out); ask for another --query, or list without one"
 )
+# no_candidates for a CND catalog longer than a list reads (ListScan.capped): only the part read
+# was checked, and listing again reads the same part.
+NO_CANDIDATES_CAPPED_FIX = (
+    "Tell the user no LLM or VLM NIM matches in the part of the catalog a list reads "
+    "(facts.skipped counts what was left out) and the rest was not checked (facts.notes), never "
+    "that the source lists none. Listing again, with another --query or none, reads the same "
+    "pages: to check a model past them, ask the user for its full image (HOST/PROJECT/REPO:TAG) "
+    "and run select on it"
+)
 NAMED_AT_MOST = 5  # models a note names
 # NGC refusing the record of every model a list checked, when there are at least this many, is
 # NGC failing (a key now asked for, a network blocked), never "no LLM or VLM NIM to list".
@@ -1853,13 +1862,16 @@ class ListModel:
 class ListScan:
     """What a list checked: the model (or CND repository) of each check, in order, the catalog
     entries left out, by why, the outcome of the checks, the catalog entries that could not be
-    checked (a CND catalog detail that failed), and a note when the catalog was not read in full."""
+    checked (a CND catalog detail that failed), and a note when the catalog was not read in full;
+    `capped` when only because a CND catalog lists more than the pages a list reads, which
+    listing again does not change."""
 
     labels: list[str]
     skipped: dict[str, int]
     outcome: listing.Outcome
     not_checked: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     catalog_note: str | None = None
+    capped: bool = False
 
 
 @dataclasses.dataclass
@@ -2189,7 +2201,9 @@ def cnd_row(found: cnd.Found, source: str, run: ListRun) -> dict[str, Any]:
 def list_cnd(source: str, query: str | None, run: ListRun, deadline_at: float) -> ListScan:
     """The list of one China NIM distributor: its whole catalog (Reader.list_all), the images it
     keeps (one per repository) and the outcome of checking them until the deadline. A catalog
-    item whose detail could not be read is not checked (ListScan.not_checked)."""
+    item whose detail could not be read is not checked (ListScan.not_checked). A catalog that
+    lists more than the pages a list reads is not checked past them, with a note
+    (ListScan.capped)."""
     reader = cnd.reader(source)
 
     def late() -> cnd.Catalog:
@@ -2248,7 +2262,15 @@ def list_cnd(source: str, query: str | None, run: ListRun, deadline_at: float) -
         }
         for name, exc in catalog.failed
     ]
-    return ListScan(labels, skipped, outcome, failed)
+    note = None
+    if catalog.unread:
+        note = (
+            f"The {catalog_name} catalog was not read in full ({catalog.unread}, and a list "
+            "reads only those): the rest was not checked, and listing again reads the same "
+            "pages; say so."
+        )
+        ns.log(note)
+    return ListScan(labels, skipped, outcome, failed, note, capped=note is not None)
 
 
 def gpus_judged(run: ListRun) -> list[dict[str, Any]]:
@@ -2361,7 +2383,7 @@ def cmd_list(args: argparse.Namespace) -> NoReturn:
         facts.update(list_facts(rows, scan.skipped, not_checked, cache, started))
         facts["partial"] = facts["partial"] or scan.catalog_note is not None
         facts["notes"] = list_notes(facts, run, scan, on_cnd)
-        state, failure = list_state(facts, scan.outcome, on_cnd, len(scan.labels))
+        state, failure = list_state(facts, scan.outcome, on_cnd, len(scan.labels), scan.capped)
         save(args.out, facts)
     except ns.ScriptError as exc:
         fail("list", exc, list_summary(facts, None) if "rows" in facts else facts)
@@ -2371,7 +2393,9 @@ def cmd_list(args: argparse.Namespace) -> NoReturn:
     if failure is not None:
         ns.emit(False, state, "fix_errors", summary, [failure.as_error()], ns.EXIT_EXTERNAL)
     if state == "no_candidates":
-        error = ns.error("no_candidates", "no LLM or VLM NIM to list", NO_CANDIDATES_FIX)
+        where = " in the part of the catalog a list reads (facts.notes)" if scan.capped else ""
+        fix = NO_CANDIDATES_CAPPED_FIX if scan.capped else NO_CANDIDATES_FIX
+        error = ns.error("no_candidates", f"no LLM or VLM NIM to list{where}", fix)
         ns.emit(False, state, "ask_user", summary, [error], ns.EXIT_PRECONDITION)
     ns.emit(True, state, "ask_user", summary)
 
@@ -2473,14 +2497,19 @@ def list_notes(facts: dict[str, Any], run: ListRun, scan: ListScan, on_cnd: bool
 
 
 def list_state(
-    facts: dict[str, Any], outcome: listing.Outcome, on_cnd: bool, checked: int
+    facts: dict[str, Any],
+    outcome: listing.Outcome,
+    on_cnd: bool,
+    checked: int,
+    capped: bool = False,
 ) -> tuple[str, ns.ScriptError | None]:
     """The list's state, and the failure to report (exit 4) when there is one: NGC or the China
     NIM distributor stopped answering (outcome.stopped_by), no model could be checked at all
     (never for the deadline alone), or NGC refused the repository record of every one of at
     least NOT_PUBLIC_ALL models it lists (`checked`). Otherwise no_candidates (no row, nothing
-    left unchecked), partial (facts.partial: rows the deadline, an error or the catalog left out),
-    listed (a row fits) or none_fit."""
+    left unchecked but what a CND catalog lists past the pages a list reads: `capped`), partial
+    (facts.partial: rows the deadline, an error or the catalog left out), listed (a row fits) or
+    none_fit."""
     rows, not_checked = facts["rows"], facts["not_checked"]
     failure = outcome.stopped_by
     cut = any(item.get("why") == "deadline" for item in not_checked)
@@ -2508,7 +2537,7 @@ def list_state(
         facts["partial"] = True
         state = "cnd_unreachable" if failure.code.startswith("cnd_") else "ngc_unreachable"
         return state, failure
-    if not rows and not facts["partial"]:
+    if not rows and (not facts["partial"] or (capped and not not_checked)):
         return "no_candidates", None
     if facts["partial"]:
         return "partial", None

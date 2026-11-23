@@ -1141,7 +1141,7 @@ def test_tgc_pages_are_read_while_the_total_says_more(catalogs: dict[str, Any]) 
     assert cnd.search("tgcr", "qwen 3.6 27b").found[0].name == "Qwen3.6-27B"
 
 
-def test_a_tgc_catalog_longer_than_its_pages_leaves_the_rest_not_checked(
+def test_a_tgc_catalog_longer_than_its_pages_is_listed_in_part(
     catalogs: dict[str, Any],
 ) -> None:
     filler = [{"id": 1000 + i, "name": f"Other-{i}"} for i in range(100)]
@@ -1153,13 +1153,14 @@ def test_a_tgc_catalog_longer_than_its_pages_leaves_the_rest_not_checked(
             catalogs[page.format(number)] = (200, body)
         return cnd.reader("tgcr").list_all(lambda name, kind: False)  # no detail request
 
-    # the catalog counts 301 items: the last one is not checked, so the list is partial
-    [(rest, error)] = listed(301).failed
-    assert rest == "the TGC catalog items after the first 300"
-    assert error.code == "cnd_unreachable" and "only its first 3 pages of 100" in error.message
+    # the catalog counts 301 items: the last one is not checked, so the list is partial; it is
+    # no item that could not be read (Catalog.failed), which would make the list exit 4
+    catalog = listed(301)
+    assert catalog.unread == "it lists more than the 300 items of its first 3 pages of 100"
+    assert catalog.failed == []
     assert len(requests_of(catalogs)) == cnd.TGC_PAGES
     # 300 items: the pages hold them all
-    assert listed(300).failed == []
+    assert listed(300).unread is None
 
 
 def full_lichan_pages(catalogs: dict[str, Any]) -> None:
@@ -1169,14 +1170,15 @@ def full_lichan_pages(catalogs: dict[str, Any]) -> None:
         catalogs[f"{LICHAN_REPOS}?page_size=100&page={page}"] = (200, names)
 
 
-def test_a_lichan_project_past_its_500_repositories_leaves_the_rest_not_checked(
+def test_a_lichan_project_past_its_500_repositories_is_listed_in_part(
     catalogs: dict[str, Any],
 ) -> None:
     full_lichan_pages(catalogs)
-    [(rest, error)] = cnd.reader("lichan").list_all(lambda name, kind: False).failed
-    assert rest == "the cnd repositories after the first 500"
-    assert error.code == "cnd_unreachable"
-    assert "only the first 500 repositories of project 'cnd'" in error.message
+    catalog = cnd.reader("lichan").list_all(lambda name, kind: False)
+    assert catalog.unread == (
+        "it may list more than the 500 repositories of its first 5 pages of 100"
+    )
+    assert catalog.failed == [] and len(catalog.left_out) == 500
 
 
 def test_a_lichan_search_past_its_500_repositories_finds_only_an_exact_name(
@@ -1191,7 +1193,9 @@ def test_a_lichan_search_past_its_500_repositories_finds_only_an_exact_name(
         error = caught.value
         assert (error.code, error.exit_code) == ("cnd_unreachable", ns.EXIT_EXTERNAL)
         assert "only the first 500 repositories of project 'cnd'" in error.message
-        assert error.fix.startswith("Do not search again") and "full image" in error.fix
+        # "Do not retry" is the mark SKILL.md reads as no retry for cnd_unreachable
+        assert error.fix.startswith("Do not retry: a search reads the same first 500")
+        assert "full image" in error.fix
     assert not any("/artifacts" in path for path in requests_of(catalogs))  # no match was read
     capsys.readouterr()
     found = cnd.pick("lichan", "repo-5-99", cnd.search("lichan", "repo-5-99"))
