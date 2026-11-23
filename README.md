@@ -1,6 +1,6 @@
 # nim-skills
 
-Agent skills for NVIDIA NIM, in `.agents/skills/`. They help you select a NIM for your environment, deploy it, smoke-check it, tune its performance and benchmark it.
+Agent skills for NVIDIA NIM, in `skills/`. They help you select a NIM for your environment, deploy it, smoke-check it, tune its performance and benchmark it.
 
 | Skill | Purpose |
 |---|---|
