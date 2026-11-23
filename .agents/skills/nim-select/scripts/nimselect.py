@@ -101,6 +101,17 @@ CND_NO_METADATA_FIX = (
     "to check another version, select another tag of the image on its China NIM distributor "
     f"(never an NGC tag), {PULL_FALLBACK}"
 )
+PROFILE_NOT_FOUND_FIX = (
+    "Pass --profile the full profile_id of facts.alternative with the --tag its note gives, or of "
+    "a profile in facts.shortlist or facts.unconfirmed of a select of the same image (same --tag) "
+    "without --profile, or drop --profile; never shorten or guess an id"
+)
+# A profile id as select --profile takes it and the note on facts.alternative puts it in a command
+# line: nothing a shell reads as more than a word (NGC's ids are 64 hexadecimal digits).
+PROFILE_ID = re.compile(r"[A-Za-z0-9._-]+")
+# A repository or tag that note puts in the same command line: such words, joined by `/`
+# (`nim/nvidia/nemotron-3.5-lightning-30b-a3b`, `2.1.5`).
+COMMAND_WORD = re.compile(rf"{PROFILE_ID.pattern}(?:/{PROFILE_ID.pattern})*")
 TAGS_TO_TRY = 5
 
 
@@ -1183,6 +1194,7 @@ def environment_summary(env: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "name",
         "pci_device_id",
+        "pci_device_ids",  # more than one (a product label two ids share): pci_device_id is None
         "count",
         "idle",
         "idle_indices",
@@ -1239,6 +1251,7 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
         fit.evaluate({"profiles": []}, env, fit_options(args, None))
         metadata = load_metadata(args.metadata_file) if args.metadata_file else None
         repo: dict[str, Any] | None = None
+        listed: ImageList | None = None
         digests: dict[str, str] = {}
         try:
             resolved, repo, listed = resolve_model(
@@ -1296,11 +1309,28 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
                 ],
                 ns.EXIT_PRECONDITION,
             )
+        # As in a select of this image: the other images of its repository that a select without
+        # a tag checks lend their test records (record_images). With --metadata-file (used instead
+        # of the Metadata API), and on a CND, none does.
+        records: dict[str, list[fit.OtherRecord]] | None = None
+        unread: list[str] = []
+        if source == "published" and repo is not None and listed is not None and not on_cnd:
+            lenders = record_images(resolved, repo, listed, env, choose.DEFAULT_MAX_IMAGES)
+            lent: dict[str, dict[str, Any] | None] = {}
+            unread = read_records(lenders, lent)
+            records = records_for(choose.Candidate(rid, tag, "requested", None), lenders, lent)
         # As in select: an image whose CPU architectures NGC does not list is `unknown`
         # (arch_not_recorded) for profiles that record none either, never a fit by default.
-        options = dataclasses.replace(fit_options(args, architectures), arch_required=True)
+        options = dataclasses.replace(
+            fit_options(args, architectures), arch_required=True, other_records=records
+        )
         result = fit.evaluate(metadata, env, options)
-        notes = [*resolved.get("notes", []), *result.get("notes", [])]
+        unread_note = unread_records_note(unread)
+        notes = [
+            *resolved.get("notes", []),
+            *([unread_note] if unread_note else []),
+            *result.get("notes", []),
+        ]
         if source == "file" and resolved.get("tag_source") != "requested":
             notes.append(
                 f"The profiles come from --metadata-file but the tag {resolved['tag']} was picked "
@@ -1355,12 +1385,24 @@ def add_fit_result(
     env: dict[str, Any],
     source: str,
     notes: list[str],
+    kind: str | None = None,
 ) -> None:
     """Add what fit found for facts["image"] to facts, and the hand-off for the profile that fits
     (or, for an unknown verdict, the best unconfirmed one), naming the GPUs to use. `backend`
-    tells whether nim-tune can take it for tuning: it tunes vLLM NIMs only."""
+    tells whether nim-tune can take it for tuning: it tunes vLLM NIMs only. An alternative of this
+    image gets its `image` (null for a CND image listed only as latest) and `kind`, the image's
+    kind in facts.images_considered (select; None for fit)."""
     facts.update({"metadata": source, "environment_summary": environment_summary(env), **result})
-    facts["notes"] = notes
+    alternative = facts.get("alternative")
+    if alternative and not PROFILE_ID.fullmatch(str(alternative.get("profile_id") or "")):
+        alternative = None  # select --profile could not take its id: never offered
+    elif alternative and "image" not in alternative:  # fit's own: a profile of this image
+        image = facts["image"] if facts.get("pinned", True) else None
+        alternative = {"image": image, "kind": kind, **alternative}
+    facts["alternative"] = alternative
+    offered = alternative_note(facts)
+    facts["alternative"] = alternative if offered else None  # never offered without its note
+    facts["notes"] = [*notes, offered] if offered else notes
     chosen = result.get("recommended") or result.get("best_unconfirmed")
     if not chosen:
         return
@@ -1383,6 +1425,91 @@ def add_fit_result(
             "Which GPUs are idle is not recorded; ask the user which GPUs of "
             f"{group.get('name')} to use before the hand-off.",
         ]
+
+
+# How the image of a confirmed facts.alternative stands to the image select chose
+# (image_relation), in its offer and in its note.
+OFFER_IMAGE = {
+    "older": "the older image",
+    "newer": "the newer image",
+    "variant": "the hardware variant",
+}
+NOTE_IMAGE = {
+    "older": "an older version",
+    "newer": "a newer version",
+    "variant": "a hardware variant",
+}
+
+
+def image_relation(chosen: dict[str, Any], other: dict[str, Any]) -> str:
+    """How the image `other` (an images_considered entry) stands to `chosen` (its `resource_id`
+    and `tag`): `older` or `newer` by the version numbers of their tags when both are of one
+    repository, its tag for a GPU (`1.8.0-RTX`) included; else, and with the same numbers,
+    `other`'s kind (`variant`; `older`: an older version of the repository asked for)."""
+    if other["resource_id"] == chosen["resource_id"]:
+        mine, theirs = ngc_api.parse_tag(str(chosen["tag"])), ngc_api.parse_tag(str(other["tag"]))
+        if mine and theirs and mine[0] != theirs[0]:
+            return "newer" if theirs[0] > mine[0] else "older"
+    return str(other.get("kind"))
+
+
+def pinnable(entry: dict[str, Any]) -> bool:
+    """Whether the note on facts.alternative can name the image of an images_considered entry in
+    a select command: a fixed build (never a moving alias such as `1.7`, or latest: hard rule 5),
+    in a repository a command line can carry as one word."""
+    tag, resource_id = str(entry.get("tag") or ""), str(entry.get("resource_id") or "")
+    return ngc_api.is_build(tag) and COMMAND_WORD.fullmatch(resource_id) is not None
+
+
+def alternative_note(facts: dict[str, Any]) -> str | None:
+    """The note on facts.alternative, a profile with a faster precision (more accurate with
+    --prefer accuracy): offer it in the confirm question, and on a yes, select that profile alone
+    (--tag, --profile) and hand off that result. `confirmed`: it fits in another image select
+    checked, whose select gives fits; else it is a profile of this image that only lacks a test on
+    this GPU, whose select gives unknown. None when there is no alternative, when a confirmed one
+    names an image that facts.images_considered does not list (select never offers one) or that
+    is not pinnable, or when a command line cannot carry the repository or tag."""
+    alternative = facts.get("alternative")
+    if not alternative:
+        return None
+    pid = alternative["profile_id"]
+    if alternative.get("confirmed"):
+        image = alternative.get("image")
+        checked = facts.get("images_considered") or []
+        entry = next((item for item in checked if item["image"] == image), None)
+        if entry is None or not pinnable(entry):
+            return None
+        chosen = {"resource_id": facts["resource_id"], "tag": facts["tag"]}
+        where = NOTE_IMAGE.get(image_relation(chosen, entry), "another image")
+        return (
+            f"facts.alternative, the profile {pid} of {image}, is {alternative['offer']}: offer "
+            "it in the confirm question beside the recommended profile, as a choice; it fits, but "
+            f"in {where}, so ask whether that image is acceptable. On a yes, run select "
+            f"{entry['resource_id']} --tag {entry['tag']} --profile {pid} with the other options "
+            "as before, and hand off that result (verdict fits, with that image)."
+        )
+    offer = (
+        f"facts.alternative, the profile {pid}, is {alternative['offer']}: offer it in the "
+        "confirm question beside the recommended profile, as a choice that stays unconfirmed."
+    )
+    if not facts.get("pinned", True):  # a CND image listed only as latest: no tag to pin yet
+        return (
+            f"{offer} On a yes, once the user gives the image's own version tag, select again "
+            f"with it and --profile {pid}, and hand off that result (verdict unknown: say the "
+            "profile is unconfirmed)."
+        )
+    on_cnd = facts.get("source") in cnd.CNDS
+    model = facts["cnd_repository"] if on_cnd else facts["resource_id"]
+    tag = facts["cnd_tag"] if on_cnd else facts["tag"]
+    if not (COMMAND_WORD.fullmatch(str(model)) and COMMAND_WORD.fullmatch(str(tag))):
+        return None  # the command line could not carry them: never offered
+    kept = "the other options as before"
+    if facts.get("metadata") == "file":  # fit --metadata-file, an option select does not take
+        kept += " but --metadata-file (select reads the metadata NGC publishes)"
+    return (
+        f"{offer} On a yes, run select {model} --tag {tag} --profile {pid} with {kept}, and hand "
+        "off that result (verdict unknown: say the profile is unconfirmed)."
+    )
 
 
 def finish(facts: dict[str, Any]) -> NoReturn:
@@ -1490,7 +1617,7 @@ def build_candidates(
     rid, tag = str(resolved["resource_id"]), str(resolved["tag"])
     archs = resolved.get("architectures")
     first = tuple(archs) if archs else None
-    if resolved.get("tag_source") in ("requested", "alias_replaced"):
+    if one_image(resolved):
         return [choose.Candidate(rid, tag, "requested", first)], []
     search = find_variants(rid, limit - 1)
     ordered = [
@@ -1533,6 +1660,64 @@ def build_candidates(
     return kept, notes
 
 
+def one_image(resolved: dict[str, Any]) -> bool:
+    """Whether select checks only the image named: a tag in MODEL or --tag (a moving alias is
+    replaced by its build)."""
+    return resolved.get("tag_source") in ("requested", "alias_replaced")
+
+
+def record_images(
+    resolved: dict[str, Any],
+    repo: dict[str, Any],
+    listed: ImageList,
+    env: dict[str, Any],
+    limit: int,
+) -> list[choose.Candidate]:
+    """The images whose test records a check of one image (select with a tag, fit) reads beside
+    it, so that image gets the verdict a select without a tag gives it: the other images of its
+    repository that such a select checks (build_candidates, within `limit`). Hardware variants
+    are other repositories and lend no record. None when the repository lists no tag."""
+    rid, tag = str(resolved["resource_id"]), str(resolved["tag"])
+    try:
+        newest, source, _ = ngc_api.choose_tag(repo, None, listed.digests)
+    except ns.ScriptError:
+        return []
+    plan, _ = build_candidates(
+        {"resource_id": rid, "tag": newest, "tag_source": source}, repo, listed, env, limit
+    )
+    return [c for c in plan if c.resource_id == rid and c.tag != tag]
+
+
+def read_records(
+    lenders: Iterable[choose.Candidate], documents: dict[str, dict[str, Any] | None]
+) -> list[str]:
+    """Read the metadata of `lenders` (record_images) into `documents`, by image, for their
+    records alone; the images whose metadata could not be read. An NGC stop stops the command, as
+    in a select of several images."""
+    unread: list[str] = []
+    for lender in lenders:
+        ns.log(f"reading the test records of {lender.image}")
+        try:
+            documents[lender.image] = ngc_api.get_metadata(lender.resource_id, lender.tag)
+        except ns.ScriptError as exc:
+            if exc.code in NGC_STOPS:
+                raise
+            unread.append(lender.image)
+    return unread
+
+
+def unread_records_note(images: list[str]) -> str | None:
+    """A note naming the images of the repository whose metadata could not be read: the tests
+    they record for the same profile ids (tested_in_other_image) were not counted."""
+    if not images:
+        return None
+    return (
+        f"Could not read the metadata of {', '.join(dict.fromkeys(images))}: the tests recorded "
+        "there for the same profile ids (tested_in_other_image) were not counted, so a select "
+        "once it can be read may recommend another profile or image."
+    )
+
+
 NAMED_TAGS = 10  # version tags a note names
 
 
@@ -1563,15 +1748,16 @@ def unchecked_newer_note(
     )
 
 
-def consider(
+def read_image(
     candidate: choose.Candidate,
-    env: dict[str, Any],
-    options: fit.FitOptions,
     documents: dict[str, dict[str, Any] | None] | None = None,
+    profile: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Fetch one image's metadata and fit it: (images_considered entry, fit result or None).
-    `documents`, when given, receives the metadata document read (None: none published), by
-    image."""
+    """Fetch one image's metadata: (its images_considered entry, with no verdict yet; the
+    document to fit, or None when there is nothing to fit). `documents`, when given, receives the
+    metadata document read (None: none published), by image. `profile` (select --profile): an
+    image whose published profiles do not include that exact id gets no verdict and error_code
+    profile_not_found."""
     entry: dict[str, Any] = {
         "image": candidate.image,
         "resource_id": candidate.resource_id,
@@ -1600,14 +1786,56 @@ def consider(
     if metadata is None or not fit.usable_profiles(metadata):
         entry["metadata"] = "not_published"
         return entry, None
+    ids = [p.get("profile_id") for p in fit.usable_profiles(metadata)]
+    if profile is not None and profile not in ids:
+        entry.update(
+            error=f"the metadata of {candidate.image} has no profile {profile}",
+            error_code=choose.PROFILE_NOT_FOUND,
+        )
+        return entry, None
+    return entry, metadata
+
+
+def fit_image(
+    candidate: choose.Candidate,
+    metadata: dict[str, Any],
+    env: dict[str, Any],
+    options: fit.FitOptions,
+    profile: str | None = None,
+    records: dict[str, list[fit.OtherRecord]] | None = None,
+) -> dict[str, Any]:
+    """The fit of one image's published profiles, as select fits them: with the CPU
+    architectures NGC records for the image, and the records of the other images of its
+    repository it read (records_for)."""
     archs = list(candidate.architectures) if candidate.architectures else None
     # An image whose CPU architectures NGC does not list is `unknown` (arch_not_recorded) for
-    # profiles that record none either, never a fit by default.
-    result = fit.evaluate(
+    # profiles that record none either, never a fit by default. With `profile`, fit reports that
+    # profile alone, on the GPU type it chooses on every profile.
+    return fit.evaluate(
         metadata,
         env,
-        dataclasses.replace(options, image_architectures=archs, arch_required=True),
+        dataclasses.replace(
+            options,
+            image_architectures=archs,
+            arch_required=True,
+            profile=profile,
+            other_records=records,
+        ),
     )
+
+
+def judge_image(
+    candidate: choose.Candidate,
+    entry: dict[str, Any],
+    metadata: dict[str, Any],
+    env: dict[str, Any],
+    options: fit.FitOptions,
+    profile: str | None = None,
+    records: dict[str, list[fit.OtherRecord]] | None = None,
+) -> dict[str, Any]:
+    """Fit one image read (read_image, fit_image) and give its entry the verdict and the best
+    profile: the fit result. Judged again with more records, the entry is updated in full."""
+    result = fit_image(candidate, metadata, env, options, profile, records)
     best = result.get("recommended") or result.get("best_unconfirmed")
     entry.update(
         verdict=result["verdict"],
@@ -1618,7 +1846,134 @@ def consider(
         reasons=list(best["reasons"]) if best else [],
         rejected_counts=result["rejected"]["counts"],
     )
-    return entry, result
+    return result
+
+
+def consider(
+    candidate: choose.Candidate,
+    env: dict[str, Any],
+    options: fit.FitOptions,
+    documents: dict[str, dict[str, Any] | None] | None = None,
+    profile: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Fetch one image's metadata and fit it alone, with no record of another image:
+    (images_considered entry, fit result or None). `documents` and `profile` as for read_image;
+    `profile` fits that profile alone, on the GPU type chosen without it."""
+    entry, metadata = read_image(candidate, documents, profile)
+    if metadata is None:
+        return entry, None
+    return entry, judge_image(candidate, entry, metadata, env, options, profile)
+
+
+def newest_first(tag: str) -> tuple[bool, Any]:
+    """A sort key (reverse=True) that puts version tags newest first, other tags (`latest`) last."""
+    key = ngc_api.version_key(tag)
+    return key is not None, key or ()
+
+
+def records_for(
+    candidate: choose.Candidate,
+    read: Iterable[choose.Candidate],
+    documents: dict[str, dict[str, Any] | None],
+) -> dict[str, list[fit.OtherRecord]]:
+    """fit.FitOptions.other_records of one image: what the other images of its own repository
+    among `read` record in their published `documents` (by image), newest version first. Another
+    repository's images (a hardware variant) never count, nor does the image itself."""
+    others = [
+        other
+        for other in dict.fromkeys(read)
+        if other.resource_id == candidate.resource_id
+        and other.tag != candidate.tag
+        and documents.get(other.image)
+    ]
+    others.sort(key=lambda other: newest_first(other.tag), reverse=True)
+    return fit.other_records((other.tag, documents[other.image] or {}) for other in others)
+
+
+def judge_read(
+    read: list[tuple[choose.Candidate, dict[str, Any], dict[str, Any] | None]],
+    documents: dict[str, dict[str, Any] | None],
+    env: dict[str, Any],
+    options: fit.FitOptions,
+    profile: str | None = None,
+    lenders: Iterable[choose.Candidate] = (),
+) -> list[dict[str, Any] | None]:
+    """select's verdicts: each image read (candidate, its entry, the document to fit or None) is
+    fitted with the records of the other images of its repository that were read, `lenders`
+    (record_images) too (records_for), so a profile id one of them records as built for or
+    tested on this GPU counts as tested in the image judged. The fit results, in order (None:
+    nothing to fit)."""
+    checked = [*(candidate for candidate, _, _ in read), *lenders]
+    return [
+        None
+        if metadata is None
+        else judge_image(
+            candidate,
+            entry,
+            metadata,
+            env,
+            options,
+            profile,
+            records_for(candidate, checked, documents),
+        )
+        for candidate, entry, metadata in read
+    ]
+
+
+def other_image_alternative(
+    index: int,
+    considered: list[dict[str, Any]],
+    results: list[dict[str, Any] | None],
+    prefer: fit.Prefer,
+) -> dict[str, Any] | None:
+    """facts.alternative from another image select checked: a profile that fits there (built for
+    or tested on this GPU by that image's own metadata: never by the record of a third image, as
+    its offer says it was built for or tested on this GPU in that image), on the GPU type of the
+    image chosen (considered[index]), whose precision is faster (more accurate with --prefer
+    accuracy) than that of the recommended profile and of the other profiles that fit in the
+    chosen image (fit.faster_fit: each result lists every profile that fits). The first such
+    image in offer_order wins, and an image that is not pinnable is never named. The record has
+    the image, its kind and `confirmed` true, and its offer says how that image stands to the
+    chosen one (image_relation). None when the chosen image does not fit or no other image has
+    one; fit's own alternative then stands, a profile of the chosen image not tested on this
+    GPU."""
+    chosen = results[index]
+    if chosen is None or chosen["verdict"] != "fits":
+        return None
+    here = considered[index]
+    for other in offer_order(index, considered):
+        entry, result = considered[other], results[other]
+        if not result or result["verdict"] != "fits" or not pinnable(entry):
+            continue
+        if result["group"] != chosen["group"]:  # its select would hand off another GPU type
+            continue
+        # a profile whose id select --profile could not take is never offered (add_fit_result)
+        usable = [
+            r for r in result["shortlist"] if PROFILE_ID.fullmatch(str(r["profile_id"] or ""))
+        ]
+        found = fit.faster_fit(chosen["shortlist"], usable, prefer)
+        if found is None:
+            continue
+        what = OFFER_IMAGE.get(image_relation(here, entry), "the image")
+        where = f"{what} {choose.label(entry, str(here['resource_id']))}"
+        offer = fit.faster_fit_offer(found, chosen["recommended"], prefer, where)
+        image = {"image": entry["image"], "kind": entry["kind"], "confirmed": True}
+        return {**image, **found, "offer": offer}
+    return None
+
+
+def offer_order(index: int, considered: list[dict[str, Any]]) -> list[int]:
+    """The images other_image_alternative looks at, all checked but considered[index], in this
+    order: the hardware variants in other repositories, in the order select checked them (their
+    versions do not compare with the requested repository's); then the images of the requested
+    repository (considered[0]'s), newest version first, its tag for a GPU (`1.8.0-RTX`) placed by
+    its version numbers as well."""
+    base = considered[0]["resource_id"] if considered else None
+    others = [i for i in range(len(considered)) if i != index]
+    own = [i for i in others if considered[i]["resource_id"] == base]
+    variants = [i for i in others if considered[i]["resource_id"] != base]
+    by_version = sorted(own, key=lambda i: newest_first(str(considered[i]["tag"])), reverse=True)
+    return [*variants, *by_version]
 
 
 def no_image_evaluated(
@@ -1664,6 +2019,35 @@ def no_image_evaluated(
         [ns.error("no_metadata", message, fix)],
         ns.EXIT_PRECONDITION,
     )
+
+
+def profile_id(value: str) -> str:
+    """select --profile: one profile id, as the metadata gives it (letters, digits, '.', '_' and
+    '-' only)."""
+    if not PROFILE_ID.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"a profile id is one word of letters, digits, '.', '_' and '-': {value!r}"
+        )
+    return value
+
+
+def profile_not_found(profile: str, considered: list[dict[str, Any]]) -> ns.ScriptError:
+    """select --profile named an id that no image checked has; an image whose metadata could not
+    be read may have it, so the error names those too."""
+    lacking = [item for item in considered if item["error_code"] == choose.PROFILE_NOT_FOUND]
+    images = ", ".join(item.get("ngc_image") or item["image"] for item in lacking)
+    message = f"the metadata of {images} has no profile {profile} (ids are matched in full)"
+    fix = PROFILE_NOT_FOUND_FIX
+    unread = [
+        item.get("ngc_image") or item["image"] for item in considered if item["metadata"] == "error"
+    ]
+    if unread:
+        message += (
+            f"; the metadata of {', '.join(unread)} could not be read (see "
+            "facts.images_considered[].error), so whether it has that profile is not known"
+        )
+        fix += "; or run the same select again later, when that metadata can be read"
+    return ns.ScriptError(choose.PROFILE_NOT_FOUND, message, fix)
 
 
 def select_region_notes(model: str, where: str | None, region: str | None) -> list[str]:
@@ -1769,16 +2153,46 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
         notes.extend(select_region_notes(str(resolved["model"]), where, args.region))
         # Kept in facts from here on, so an NGC failure mid-way still reports what was checked.
         facts.update(notes=notes, images_considered=considered)
-        results: list[dict[str, Any] | None] = []
-        for candidate in candidates:
-            ns.log(f"checking {candidate.image} ({candidate.kind})")
-            entry, result = consider(candidate, env, options)
-            if on_cnd:  # the CND image, checked with the profiles of its NGC build
-                entry.update(image=resolved["image"], ngc_image=candidate.image)
-            considered.append(entry)
-            results.append(result)
+        # Every profile that fits is kept, for other_image_alternative; facts get --top of them.
+        every = dataclasses.replace(options, top=LIST_TOP)
+        # Every image is read first, then each is fitted with the records of the other images of
+        # its repository (judge_read); the images read keep their verdicts when NGC stops. With a
+        # tag named, the other images a select without one checks are read for their records
+        # alone (record_images), so the image gets the same verdict.
+        documents: dict[str, dict[str, Any] | None] = {}
+        read: list[tuple[choose.Candidate, dict[str, Any], dict[str, Any] | None]] = []
+        lenders: list[choose.Candidate] = []
+        unread: list[str] = []
+        try:
+            for candidate in candidates:
+                ns.log(f"checking {candidate.image} ({candidate.kind})")
+                entry, metadata = read_image(candidate, documents, args.profile)
+                if on_cnd:  # the CND image, checked with the profiles of its NGC build
+                    entry.update(image=resolved["image"], ngc_image=candidate.image)
+                considered.append(entry)
+                read.append((candidate, entry, metadata))
+            if not on_cnd and one_image(resolved) and read[0][2] is not None:
+                lenders = record_images(resolved, repo, listed, env, args.max_images)
+                unread = read_records(lenders, documents)
+        except ns.ScriptError:
+            judge_read(read, documents, env, every, args.profile, lenders)
+            raise
+        results = judge_read(read, documents, env, every, args.profile, lenders)
+        if not on_cnd and any(results):  # images of the repository whose records were not counted
+            unread += [
+                item["image"]
+                for item in considered
+                if item["resource_id"] == base_id and item["metadata"] == "error"
+            ]
+            unread_note = unread_records_note(unread)
+            if unread_note:
+                notes.append(unread_note)
         index = choose.pick(considered)
         if index is None:
+            # --profile names an id no image checked has: an input error, and --out keeps the
+            # earlier result, whose hand-off still stands
+            if any(i["error_code"] == choose.PROFILE_NOT_FOUND for i in considered):
+                raise profile_not_found(str(args.profile), considered)
             if on_cnd:
                 save(args.out, facts)
                 no_image_evaluated(facts, considered, CND_NO_METADATA_FIX)
@@ -1790,11 +2204,25 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             no_image_evaluated(facts, considered)
         chosen, result = candidates[index], results[index]
         assert result is not None
+        # On a CND select checks one image, and with --profile one profile: no other to offer.
+        if not on_cnd and args.profile is None:
+            elsewhere = other_image_alternative(index, considered, results, args.prefer)
+            if elsewhere:
+                result = {**result, "alternative": elsewhere}
+        top = {key: result[key][: args.top] for key in ("shortlist", "unconfirmed")}
+        result = {**result, **top}
         unchecked = (
             None if on_cnd else unchecked_newer_note(base_id, repo, listed, chosen, considered)
         )
         if unchecked:
             notes.append(unchecked)
+        if args.profile is not None:
+            mixed = len(result["groups"]) > 1
+            on = f", on the GPU type select picks without it ({result['group'].get('name')})"
+            notes.append(
+                f"Only the profile {args.profile} was checked (--profile){on if mixed else ''}: "
+                "this result names no other profile of the image."
+            )
         facts.update(
             resource_id=chosen.resource_id,
             model=chosen.resource_id.removeprefix("nim/"),
@@ -1802,7 +2230,8 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             image=resolved["image"] if on_cnd else chosen.image,
         )
         facts["warnings"].extend(image_warnings(resolved, chosen.resource_id, chosen.tag))
-        add_fit_result(facts, result, env, "published", [*notes, *result.get("notes", [])])
+        all_notes = [*notes, *result.get("notes", [])]
+        add_fit_result(facts, result, env, "published", all_notes, chosen.kind)
         if on_cnd:
             reason = cnd_reason(
                 considered[index], cnd.CATALOGS[source], bool(resolved.get("pinned", True))
@@ -1904,6 +2333,74 @@ def newest_check(
     return candidate, entry, result, listed
 
 
+def row_profile(result: dict[str, Any]) -> dict[str, Any] | None:
+    """The profile a list row shows of a fit result. fits: the best of the profiles that fit with
+    the fewest GPUs. unknown: select's best unconfirmed profile, or one that leaves the same checks
+    open on the same tier with fewer GPUs. None for does_not_fit."""
+    if result["verdict"] == "fits":
+        return listing.smallest(result["shortlist"])
+    best = result.get("best_unconfirmed")
+    if result["verdict"] != "unknown" or best is None:
+        return None
+    def open_checks(record: dict[str, Any]) -> frozenset[str]:
+        # notes (pci_inferred, tested_in_other_image) leave no check open
+        return frozenset(r for r in record["reasons"] if r not in choose.NOTE_CODES)
+
+    return listing.smallest(
+        [
+            record
+            for record in result["unconfirmed"]
+            if record["tier"] == best["tier"] and open_checks(record) == open_checks(best)
+        ]
+    )
+
+
+def row_outline(result: dict[str, Any]) -> tuple[Any, ...]:
+    """What a list row and choose.pick take from a fit result: the GPU type, the verdict, and the
+    id, tier, reasons and GPU count of the best profile and of the profile the row shows."""
+
+    def brief(record: dict[str, Any] | None) -> tuple[Any, ...] | None:
+        if record is None:
+            return None
+        return (
+            record["profile_id"],
+            record["tier"],
+            tuple(record["reasons"]),
+            record["gpus_required"],
+        )
+
+    group = result["group"]
+    best = result.get("recommended") or result.get("best_unconfirmed")
+    return (
+        group.get("name"),
+        group.get("pci_device_id"),
+        tuple(group.get("pci_device_ids") or ()),
+        result["verdict"],
+        brief(best),
+        brief(row_profile(result)),
+    )
+
+
+def records_matter(
+    candidate: choose.Candidate,
+    result: dict[str, Any] | None,
+    documents: dict[str, dict[str, Any] | None],
+    run: ListRun,
+) -> bool:
+    """Whether the records of other images of its repository could change what the list takes
+    from this image's fit (row_outline): fitted as if another image recorded each of its profile
+    ids as tested on these GPUs (fit.recorded_everywhere), the most records can do, it gives
+    another outline. When it gives the same, no record can change it: a record only makes a
+    profile `tested`, so every record set gives an outline between the two. False for an image
+    with nothing to fit."""
+    metadata = documents.get(candidate.image)
+    if result is None or not metadata:
+        return False
+    everywhere = fit.recorded_everywhere(metadata, run.judged)
+    most = fit_image(candidate, metadata, run.judged, run.options, records=everywhere)
+    return row_outline(most) != row_outline(result)
+
+
 def list_row(
     model: str,
     entry: dict[str, Any],
@@ -1911,23 +2408,11 @@ def list_row(
     run: ListRun,
     geography: str | None,
 ) -> dict[str, Any]:
-    """One row from select's check of an image (consider): the verdict and one profile, with its
-    reasons, tier, GPU count, precision and backend. fits: the best of the profiles that fit with
-    the fewest GPUs. unknown: select's best unconfirmed profile, or one that leaves the same checks
-    open on the same tier with fewer GPUs. No profile id: the list names none to deploy."""
+    """One row from select's check of an image (consider): the verdict and one profile
+    (row_profile), with its reasons, tier, GPU count, precision and backend. No profile id: the
+    list names none to deploy."""
     verdict = entry.get("verdict") or "no_metadata"
-    shown = None
-    if result is not None and verdict == "fits":
-        shown = listing.smallest(result["shortlist"])
-    elif result is not None and verdict == "unknown":
-        best = result["best_unconfirmed"]
-        shown = listing.smallest(
-            [
-                record
-                for record in result["unconfirmed"]
-                if (record["tier"], record["reasons"]) == (best["tier"], best["reasons"])
-            ]
-        )
+    shown = row_profile(result) if result is not None else None
     if shown is not None:
         reasons = list(shown["reasons"])
     elif verdict == "does_not_fit":
@@ -1997,13 +2482,41 @@ def variant_candidates(model: ListModel) -> list[tuple[choose.Candidate, dict[st
     return found
 
 
+# One image a list row checked: the candidate, its images_considered entry, its fit (None: nothing
+# to fit) and its repository's record.
+ListCheck = tuple[choose.Candidate, dict[str, Any], dict[str, Any] | None, dict[str, Any]]
+
+
+def judge_with_records(
+    own: list[choose.Candidate],
+    checks: dict[str, ListCheck],
+    documents: dict[str, dict[str, Any] | None],
+    run: ListRun,
+) -> None:
+    """Fit each image of the requested repository a list row read again, with the records of
+    the others (records_for), as select's judge_read does once it has read them all."""
+    for candidate in own:
+        _, entry, result, repo = checks[candidate.image]
+        metadata = documents.get(candidate.image)
+        if result is None or not metadata:
+            continue
+        records = records_for(candidate, own, documents)
+        result = judge_image(candidate, entry, metadata, run.judged, run.options, records=records)
+        checks[candidate.image] = (candidate, entry, result, repo)
+
+
 def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
     """{"row": ...} for one NGC model, {"skip": why} when it is not listed (not public, or its
     profiles name only backends that serve no LLM), or {"not_checked": ...} when its metadata
     could not be read. The images select checks, in select's order (build_candidates): the newest;
     when it does not fit, the hardware variants, the repository's tag for this GPU and the older
-    versions, until one fits. The row shows select's choice of them (choose.pick) and its kind:
-    `newest`, `variant` (with variant_of) or `older`."""
+    versions, until one fits. select fits each image with the records of the other images of its
+    repository it checks (judge_read): when those could change what the list takes from an image
+    of the repository it read (records_matter), the list also reads every other image of the
+    repository select checks (within --max-images, through the same cache and request limit), and
+    when it has read them all it fits each with those records, as select does. The row shows
+    select's choice of them (choose.pick) and its kind: `newest`, `variant` (with variant_of) or
+    `older`."""
     rid = model.resource_id
     repo = public_repo(rid)
     if repo is None:
@@ -2012,24 +2525,55 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
     first, entry, result, listed = newest_check(rid, repo, run, "newest", documents)
     if listing.backend_kind(documents.values()) == "non_llm":
         return {"skip": "non_llm", "model": rid.removeprefix("nim/")}
-    checks = [(first, entry, result, repo)]
-    if entry.get("verdict") != "fits":
+    checks: dict[str, ListCheck] = {first.image: (first, entry, result, repo)}
+    plan = [first]
+    records = records_matter(first, result, documents, run)
+    if entry.get("verdict") != "fits" or records:
         variants = variant_candidates(model)
         repos = {candidate.resource_id: found for candidate, found in variants}
         limit = choose.DEFAULT_MAX_IMAGES
         found = [c for c, _ in variants]
         later = later_candidates(rid, repo, listed, first.tag, found, run.env, limit)
-        for candidate in choose.plan([first, *later], limit)[0][1:]:
-            later_entry, later_result = consider(candidate, run.judged, run.options)
-            checks.append(
-                (candidate, later_entry, later_result, repos.get(candidate.resource_id, repo))
-            )
-            if later_entry.get("verdict") == "fits":
-                break  # select takes the first image that fits
-    index = choose.pick([check[1] for check in checks])
+        plan = choose.plan([first, *later], limit)[0]
+        own = [candidate for candidate in plan if candidate.resource_id == rid]
+        complete = False
+
+        def check(candidate: choose.Candidate) -> ListCheck:
+            later_entry, later_result = consider(candidate, run.judged, run.options, documents)
+            done = (candidate, later_entry, later_result, repos.get(candidate.resource_id, repo))
+            checks[candidate.image] = done
+            return done
+
+        def read_own() -> None:
+            # Every image of the repository select checks, each fitted with the records of the
+            # others, as select fits them. A record only adds fits, so an image that fit still
+            # fits, and none that came before it in select's order can fit now unless its own
+            # outline could change: the walk below stops where select's choice is.
+            nonlocal complete
+            for candidate in own:
+                if candidate.image not in checks:
+                    check(candidate)
+            judge_with_records(own, checks, documents, run)
+            complete = True
+
+        if records:
+            read_own()
+        # select's order, up to the first image that fits (select takes it)
+        for candidate in plan:
+            if candidate.image not in checks:
+                _, _, later_result, _ = check(candidate)
+                open_own = candidate.resource_id == rid and not complete
+                if open_own and records_matter(candidate, later_result, documents, run):
+                    read_own()
+            if checks[candidate.image][1].get("verdict") == "fits":
+                break
+        if not complete and all(candidate.image in checks for candidate in own):
+            judge_with_records(own, checks, documents, run)  # read in full: as select, exactly
+    checked = [checks[candidate.image] for candidate in plan if candidate.image in checks]
+    index = choose.pick([check[1] for check in checked])
     # The newest image's metadata could not be read: only an image that fits makes a row; any
     # other verdict would be given without the newest image's.
-    fits = index is not None and checks[index][1].get("verdict") == "fits"
+    fits = index is not None and checked[index][1].get("verdict") == "fits"
     if entry.get("metadata") == "error" and not fits:
         return {
             "not_checked": {
@@ -2039,7 +2583,7 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
                 "message": entry.get("error"),
             }
         }
-    shown, shown_entry, shown_result, shown_repo = checks[index or 0]
+    shown, shown_entry, shown_result, shown_repo = checked[index or 0]
     where = listing.geography(repo.get("description")) or listing.geography(
         shown_repo.get("description")
     )
@@ -2624,7 +3168,11 @@ def build_parser() -> argparse.ArgumentParser:
         "fit",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         help="check which profiles of the NIM fit a saved environment",
-        description="Match the NIM Metadata API profiles of MODEL against an environment file.",
+        description="Match the NIM Metadata API profiles of MODEL against an environment file. "
+        "As select does, it counts a profile as tested when another image of the repository that "
+        "select checks records that profile id as built for or tested on the GPU "
+        "(tested_in_other_image); with --metadata-file, and on a China NIM distributor, it reads "
+        "none.",
         epilog='Example: python3 -I "<SKILL_DIR>/scripts/nimselect.py" fit '
         "meta/llama-3.1-8b-instruct --tag 2.1.4 --env ~/.cache/nim-select/env.json --max-gpus 2",
     )
@@ -2656,17 +3204,32 @@ def build_parser() -> argparse.ArgumentParser:
         "one: the newest version, hardware variants (never production branches), then older "
         "versions: the earlier builds of the newest's major.minor line, newest first, in the "
         "places the limit leaves after the newest build of the two older major.minor lines, "
-        "then those builds. The first that fits wins, else the "
+        "then those builds. A profile that an image's own metadata records neither as built for "
+        "nor as tested on the GPU counts as tested when another image of the same repository it "
+        "checks records that profile id as built for or tested on it (tested_in_other_image; a "
+        "why line names that image). The first that fits wins, else the "
         "first unknown, or a later unknown whose profile was built for or tested on the GPU "
-        "and leaves fewer checks open. A tag in MODEL or --tag checks only that image. On a "
-        "China NIM distributor, it checks one image: the one named, or the newest with a known "
-        "NGC build.",
+        "and leaves fewer checks open. A tag in MODEL or --tag checks only that image, and reads "
+        "the others a select without it checks for the tests they record alone; --profile checks "
+        "only that profile. On a China NIM distributor, it "
+        "checks one image: the one named, or the newest with a known NGC build.",
         epilog='Example: python3 -I "<SKILL_DIR>/scripts/nimselect.py" select '
         "meta/llama-3.1-8b-instruct --env ~/.cache/nim-select/env.json --max-gpus 2 "
         "--out ~/.cache/nim-select/select.json",
     )
     select.add_argument("model", metavar="MODEL", help="as for resolve")
     select.add_argument("--tag", help="check only this tag (default: search the images)")
+    select.add_argument(
+        "--profile",
+        type=profile_id,
+        metavar="ID",
+        help="check only this profile, by its full profile_id, in the images select checks (with "
+        "--tag, in that image alone), on the GPU type select picks without it; the hand-off "
+        "names it. Use it when the user takes "
+        "facts.alternative (select again with --tag TAG --profile ID, as its note says) or "
+        "another profile from facts.shortlist or facts.unconfirmed. An id that no image checked "
+        "has is profile_not_found (exit 2)",
+    )
     add_source_options(select)
     select.add_argument("--env", required=True, metavar="FILE", help="file from inspect --out")
     select.add_argument("--max-gpus", type=int, metavar="N", help=MAX_GPUS_HELP)
@@ -2693,7 +3256,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--out",
         metavar="FILE",
         help="also save the facts object as JSON once every image is checked, on no_metadata "
-        "too (an error that stops select earlier leaves the file as it was)",
+        "too (an error that stops select earlier, and profile_not_found, leave the file as it "
+        "was)",
     )
     select.set_defaults(func=cmd_select)
 
@@ -2704,8 +3268,10 @@ def build_parser() -> argparse.ArgumentParser:
         "environment (only fits rows are compatible)",
         description="List the LLM and VLM NIMs of the source (NGC, or one China NIM distributor) "
         "with select's verdict on the GPUs of an environment file: the images select checks "
-        "(the newest; when it does not fit, hardware variants and older versions), with select's "
-        "own tag, fit and ranking rules. Each row: the verdict (fits, unknown, does_not_fit, "
+        "(the newest; when it does not fit, hardware variants and older versions; and every "
+        "image of the repository select checks when the tests they record for the same profile "
+        "ids could change the row), with select's own tag, fit and ranking rules. Each row: the "
+        "verdict (fits, unknown, does_not_fit, "
         "no_metadata, ngc_build_unknown); only fits rows are compatible, and an unknown row is "
         "not confirmed. A row gives the smallest GPU count that fits, its precision and backend, "
         "and marks: needs_ngc_key, needs_busy_gpus, region_excluded. It prints the fits and "

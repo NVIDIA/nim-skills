@@ -15,10 +15,20 @@ import pytest
 from ns_testkit import SCRIPTS, fixture_json, run_cli
 
 H100_NVL = "2321:10de"
+H100_SXM = "2330:10de"
+GB10 = "2e12:10de"
 LLAMA_8B = "metadata-llama-3.1-8b-instruct-2.1.4.json"
 LLAMA_8B_OLD = "metadata-llama-3.1-8b-instruct-1.15.5.json"
 LLAMA_70B = "metadata-llama-3.3-70b-instruct-latest.json"
 NEMOTRON = "metadata-llama-3.3-nemotron-super-49b-v1-1.10.1.json"
+# nemotron-3.5-lightning-30b-a3b:2.1.6 and 2.1.5 as NGC published them on 2026-11-18
+LIGHTNING = "metadata-nemotron-3.5-lightning-30b-a3b-2.1.6.json"
+LIGHTNING_215 = "metadata-nemotron-3.5-lightning-30b-a3b-2.1.5.json"
+LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
+LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
+LIGHTNING_NVFP4_LORA = "15766f03e594ee013d9328b909c1b4bbd432f7f7fcdb5503372b354e34d14662"
+LIGHTNING_BF16_TP4 = "cd20534b2bb51e6aebdc98f62d3b16fa7addf820454a1ce04b3ba53e2ad6d710"
+LIGHTNING_BF16_TP8 = "c4360e990fe29363cddc4588704948a60153060e878159bca67b247206613a5a"
 
 
 def group(**overrides: Any) -> dict[str, Any]:
@@ -140,6 +150,7 @@ def test_llama_8b_on_h100_nvl_recommends_tested_fp8() -> None:
         {
             "name": "NVIDIA H100 NVL",
             "pci_device_id": H100_NVL,
+            "pci_device_ids": [H100_NVL],
             "count": 8,
             "available_gpus": 8,
             "fits": 4,
@@ -617,6 +628,579 @@ def test_best_group_among_mixed_gpus() -> None:
     assert [g["name"] for g in result["groups"]] == ["NVIDIA L4", "NVIDIA H100 NVL"]
     assert result["groups"][0]["fits"] == 0
     assert any("GPU types" in note for note in result["notes"])
+
+
+# --- the alternative ---------------------------------------------------------------------------
+
+
+def gb10() -> dict[str, Any]:
+    """A DGX Spark's one GB10 as inspect saw it: unified memory, compute capability 12.1."""
+    return group(name="NVIDIA GB10", pci_device_id=GB10, pci_device_ids=[GB10], memory_mib=None,
+                 memory_gb=128.5, unified_memory=True, compute_capability="12.1", count=1, idle=1,
+                 indices=[0])  # fmt: skip
+
+
+def on_spark(name: str = LIGHTNING, **options: Any) -> dict[str, Any]:
+    """nemotron-3.5-lightning-30b-a3b (2.1.6 unless `name` says) on a DGX Spark (arm64), checked as
+    select checks it."""
+    spark = environment(gb10(), arch="arm64", cpu_count=20, memory_gb=128.5)
+    archs = ["arm64", "amd64"]
+    return run(metadata(name), spark, image_architectures=archs, arch_required=True, **options)
+
+
+def test_dgx_spark_keeps_the_tested_bf16_and_offers_the_untested_nvfp4() -> None:
+    """In 2.1.6, GB10 is in the tested list of one bf16 profile only; the nvfp4 profiles that fit
+    its memory are GPU-agnostic, tested on other GPUs or on none. The tested bf16 profile stays
+    the recommendation, and the nvfp4 profile on 1 GPU without LoRA is offered beside it."""
+    result = on_spark()
+    assert result["verdict"] == "fits"
+    rec = result["recommended"]
+    assert (rec["profile_id"], rec["precision"], rec["tier"]) == (LIGHTNING_BF16, "bf16", "tested")
+    assert [r["profile_id"] for r in result["shortlist"]] == [LIGHTNING_BF16]
+    alternative = result["alternative"]
+    assert alternative == {
+        "confirmed": False,
+        **by_id(result)[LIGHTNING_NVFP4],
+        "offer": "faster (nvfp4) than the recommended bf16, but this image's NGC metadata records "
+        "no test of it on this GPU",
+    }
+    assert (alternative["verdict"], alternative["tier"], alternative["reasons"]) == (
+        "unknown",
+        "agnostic",
+        ["gpu_not_tested"],
+    )
+    assert (alternative["precision"], alternative["backend"], alternative["gpus_required"]) == (
+        "nvfp4",
+        "vllm",
+        1,
+    )
+    assert alternative["why"] == [
+        "GPU-agnostic profile not tested on this GPU (2e12:10de); no tested GPU is recorded",
+        "Needs 30 GB per GPU; each GPU has 128.5 GB",
+        "Needs 1 GPU; 1 is available",
+    ]
+    # the nvfp4 profile tested on B200 alone ranks after it: it has LoRA, which was not asked for
+    unconfirmed = [r["profile_id"] for r in result["unconfirmed"]]
+    assert unconfirmed[:2] == [LIGHTNING_NVFP4, LIGHTNING_NVFP4_LORA]
+
+
+def test_dgx_spark_offers_nothing_when_bf16_ranks_first_or_nothing_fits() -> None:
+    accuracy = on_spark(prefer="accuracy")  # bf16 ranks before every other precision of 2.1.6
+    assert accuracy["recommended"]["profile_id"] == LIGHTNING_BF16
+    assert accuracy["alternative"] is None
+    # with --need-lora the tested bf16 profile fails: nothing fits, so nothing is offered beside
+    lora = on_spark(need_lora=True)
+    assert (lora["verdict"], lora["recommended"], lora["alternative"]) == ("unknown", None, None)
+    assert lora["best_unconfirmed"]["profile_id"] == LIGHTNING_NVFP4_LORA
+    assert on_spark(backend="sglang")["alternative"] is None
+
+
+def untested(profile_id: str, **fields: Any) -> dict[str, Any]:
+    """A GPU-agnostic profile tested on a B200 only: gpu_not_tested on the H100 NVL."""
+    return profile(profile_id, tested_gpu_devices=["2901:10de"], **fields)
+
+
+def alternative_of(*profiles: dict[str, Any], **options: Any) -> str | None:
+    """The id of the profile offered beside a tested bf16 profile ("tested") on the H100 NVL."""
+    found = run({"profiles": [profile("tested"), *profiles]}, **options)["alternative"]
+    return None if found is None else str(found["profile_id"])
+
+
+def test_the_alternative_lacks_only_a_test_on_this_gpu() -> None:
+    assert alternative_of(untested("fp8", precision="fp8")) == "fp8"
+    # any other open check rules it out
+    assert alternative_of(untested("fp8", precision="fp8", min_vram_per_device_gb=None)) is None
+    no_cc = environment(group(compute_capability=None))  # FP8 needs a known compute capability
+    assert alternative_of(untested("fp8", precision="fp8"), env=no_cc) is None
+    # and so does any failure, --max-gpus too
+    assert alternative_of(untested("fp8", precision="fp8", min_vram_per_device_gb=200)) is None
+    two = untested("fp8", precision="fp8", tensor_parallel_size=2)
+    assert alternative_of(two) == "fp8"
+    assert alternative_of(two, max_gpus=1) is None
+    # a profile built for another GPU is never offered
+    other = profile("other", precision="fp8", gpu_device="2901:10de", tested_gpu_devices=[])
+    assert alternative_of(other) is None
+
+
+@pytest.mark.parametrize(
+    ("fields", "options", "offered"),
+    [
+        ({"feat_lora": True}, {"need_lora": True}, True),
+        ({"feat_lora": False}, {"need_lora": True}, False),
+        ({"feat_lora": None}, {"need_lora": True}, False),
+        ({"inference_backend": "vllm"}, {"backend": "vllm"}, True),
+        ({"inference_backend": "sglang"}, {"backend": "vllm"}, False),
+        ({"inference_backend": None}, {"backend": "vllm"}, False),
+    ],
+)
+def test_the_alternative_passes_lora_and_backend_as_asked(
+    fields: dict[str, Any], options: dict[str, Any], offered: bool
+) -> None:
+    tested = profile("tested", feat_lora=True)
+    meta = {"profiles": [tested, untested("fp8", precision="fp8", **fields)]}
+    assert run(meta, **options)["recommended"]["profile_id"] == "tested"
+    assert (run(meta, **options)["alternative"] is not None) == offered
+
+
+def test_the_alternative_has_fewer_bits_than_every_profile_that_fits() -> None:
+    for order in fit.PRECISION_ORDER.values():  # every precision ranked has its width
+        assert set(order) == set(fit.PRECISION_BITS)
+    assert alternative_of(untested("same", precision="bf16")) is None
+    assert alternative_of(untested("worse", precision="fp16")) is None
+    # the best-ranked one is offered, with the GPU counts when they differ
+    awq = untested("awq", precision="int4_awq", tensor_parallel_size=2)
+    result = run({"profiles": [profile("tested"), untested("fp8", precision="fp8"), awq]})
+    assert result["alternative"]["profile_id"] == "awq"
+    assert result["alternative"]["offer"] == (
+        "faster (int4_awq, on 2 GPUs) than the recommended bf16 (on 1 GPU), but this image's NGC "
+        "metadata records no test of it on this GPU"
+    )
+    # under --prefer accuracy a higher precision is offered beside a tested FP8 profile
+    tested_fp8 = profile("tested-fp8", precision="fp8")
+    accuracy = run({"profiles": [tested_fp8, untested("bf16")]}, prefer="accuracy")
+    assert accuracy["alternative"]["offer"] == (
+        "more accurate (bf16) than the recommended fp8, but this image's NGC metadata records no "
+        "test of it on this GPU"
+    )
+    assert alternative_of(untested("fp8", precision="fp8"), prefer="accuracy") is None
+    # a tested profile that fits beside the recommended one already has that precision: the
+    # untested one is no faster choice
+    tested_fp8_too = profile("tested-fp8", precision="fp8", feat_lora=True)
+    assert alternative_of(tested_fp8_too, untested("fp8", precision="fp8")) is None
+    assert alternative_of(tested_fp8_too, untested("awq", precision="int4_awq")) == "awq"
+    # a precision outside the order ranks last, which says nothing of speed: no claim is made
+    assert alternative_of(untested("int4", precision="int4")) is None
+    tested_int4 = profile("tested-int4", precision="int4")
+    assert run({"profiles": [tested_int4, untested("fp8", precision="fp8")]})["alternative"] is None
+
+
+@pytest.mark.parametrize(
+    ("prefer", "recommended", "offered"),
+    [
+        ("throughput", "fp16", "bf16"),
+        ("throughput", "int8", "fp8"),
+        ("throughput", "mxfp4", "nvfp4"),
+        ("throughput", "fp4", "mxfp4"),
+        ("accuracy", "fp16", "bf16"),
+        ("accuracy", "int8", "fp8"),
+        ("accuracy", "nvfp4", "mxfp4"),
+    ],
+)
+def test_no_alternative_of_the_same_width(prefer: str, recommended: str, offered: str) -> None:
+    """The order ranks one before the other, but neither is faster or more accurate: no offer
+    would be true."""
+    meta = {
+        "profiles": [profile("tested", precision=recommended), untested("x", precision=offered)]
+    }
+    result = run(meta, prefer=prefer)
+    assert result["recommended"]["profile_id"] == "tested"
+    assert result["alternative"] is None
+
+
+def test_no_alternative_on_a_b200_where_a_tested_nvfp4_profile_fits() -> None:
+    """On one B200, 2.1.6 recommends its bf16 profile built for the B200, and the shortlist has an
+    nvfp4 profile tested on it: no untested nvfp4 profile is offered as the faster choice."""
+    b200 = group(name="NVIDIA B200", pci_device_id="2901:10de", pci_device_ids=["2901:10de"],
+                 memory_mib=183359, memory_gb=192.26, compute_capability="10.0", count=1, idle=1,
+                 indices=[0])  # fmt: skip
+    archs = ["arm64", "amd64"]
+    meta = metadata(LIGHTNING)
+    result = run(meta, environment(b200), image_architectures=archs, arch_required=True)
+    assert (result["recommended"]["precision"], result["recommended"]["tier"]) == ("bf16", "direct")
+    tested = [
+        (r["profile_id"], r["tier"]) for r in result["shortlist"] if r["precision"] == "nvfp4"
+    ]
+    assert tested == [(LIGHTNING_NVFP4_LORA, "tested")]
+    assert LIGHTNING_NVFP4 in [r["profile_id"] for r in result["unconfirmed"]]
+    assert result["alternative"] is None
+
+
+def test_a_pinned_profile_stays_on_the_gpu_type_chosen_on_every_profile() -> None:
+    """select --profile: GB10 (1 GPU) and RTX PRO 4500 (2 GPUs) leave the nvfp4 profile unknown
+    alike, and alone the GPUs with more of them would win the tie. The GB10, where the tested bf16
+    profile made select offer it, stays the GPU type."""
+    rtx = group(name="NVIDIA RTX PRO 4500 Blackwell Server Edition", pci_device_id="2c3a:10de",
+                pci_device_ids=["2c3a:10de"], memory_mib=32623, memory_gb=34.2,
+                compute_capability="12.0", count=2, idle=2, indices=[1, 2])  # fmt: skip
+    both = environment(gb10(), rtx, arch="arm64")
+    archs = ["arm64", "amd64"]
+    first = run(metadata(LIGHTNING), both, image_architectures=archs, arch_required=True)
+    assert (first["group"]["name"], first["alternative"]["profile_id"]) == (
+        "NVIDIA GB10",
+        LIGHTNING_NVFP4,
+    )
+    pinned = run(metadata(LIGHTNING), both, image_architectures=archs, arch_required=True,
+                 profile=LIGHTNING_NVFP4)  # fmt: skip
+    assert (pinned["verdict"], pinned["group"]["name"]) == ("unknown", "NVIDIA GB10")
+    assert pinned["best_unconfirmed"]["profile_id"] == LIGHTNING_NVFP4
+    assert (pinned["profiles_total"], pinned["recommended"], pinned["alternative"]) == (
+        1,
+        None,
+        None,
+    )
+    assert [(g["name"], g["unknown"]) for g in pinned["groups"]] == [
+        ("NVIDIA GB10", 1),
+        ("NVIDIA RTX PRO 4500 Blackwell Server Edition", 1),
+    ]
+    # the tested bf16 profile pinned fits there
+    bf16 = run(metadata(LIGHTNING), both, image_architectures=archs, arch_required=True,
+               profile=LIGHTNING_BF16)  # fmt: skip
+    assert (bf16["verdict"], bf16["recommended"]["profile_id"]) == ("fits", LIGHTNING_BF16)
+
+
+def test_the_older_image_that_tested_the_nvfp4_profile_on_gb10_gives_the_faster_fit() -> None:
+    """2.1.5 lists the GB10 as tested for the 1-GPU nvfp4 profiles that 2.1.6 tested on no GPU or
+    on the B200 only: faster_fit names the one without LoRA, which fits there."""
+    newest, older = on_spark(top=1000), on_spark(LIGHTNING_215, top=1000)
+    assert [r["profile_id"] for r in newest["shortlist"]] == [LIGHTNING_BF16]
+    found = fit.faster_fit(newest["shortlist"], older["shortlist"], "throughput")
+    assert found == by_id(older)[LIGHTNING_NVFP4]
+    assert (found["verdict"], found["tier"], found["precision"], found["reasons"]) == (
+        "fits",
+        "tested",
+        "nvfp4",
+        [],
+    )
+    assert found["why"][0] == f"Tested on this GPU ({GB10})"
+    offer = fit.faster_fit_offer(
+        found, newest["recommended"], "throughput", "the older image 2.1.5"
+    )
+    assert offer == "faster (nvfp4) and tested on this GPU, but in the older image 2.1.5"
+    # nothing of 2.1.5 is more accurate than the bf16 profile, nor is 2.1.6 faster than 2.1.5
+    accurate = on_spark(prefer="accuracy", top=1000)["shortlist"]
+    older_accurate = on_spark(LIGHTNING_215, prefer="accuracy", top=1000)["shortlist"]
+    assert fit.faster_fit(accurate, older_accurate, "accuracy") is None
+    assert fit.faster_fit(older["shortlist"], newest["shortlist"], "throughput") is None
+
+
+# --- the records of other images (FitOptions.other_records) ---------------------------------------
+
+CARRIED_WHY = (
+    f"Tested on this GPU ({GB10}) in 2.1.5 (same profile id); this image's metadata records no test"
+)
+
+
+def records_of(*names: tuple[str, str]) -> dict[str, list[fit.OtherRecord]]:
+    """FitOptions.other_records from the fixtures named, as (image tag, file name)."""
+    return fit.other_records((tag, metadata(name)) for tag, name in names)
+
+
+def test_a_test_another_image_records_for_the_same_profile_id_counts_here() -> None:
+    """2.1.6 on a DGX Spark, with what 2.1.5 records: its nvfp4 profile without LoRA was tested on
+    the GB10 there, so it counts as tested in 2.1.6 too and is recommended, with a why line naming
+    2.1.5. The bf16 profile 2.1.6 itself tested on the GB10 stays a fit below it, and nothing is
+    left to offer as the faster choice."""
+    result = on_spark(top=1000, other_records=records_of(("2.1.5", LIGHTNING_215)))
+    assert result["verdict"] == "fits"
+    rec = result["recommended"]
+    assert (rec["profile_id"], rec["precision"], rec["tier"], rec["reasons"]) == (
+        LIGHTNING_NVFP4,
+        "nvfp4",
+        "tested",
+        [fit.TESTED_ELSEWHERE],
+    )
+    assert rec["why"] == [
+        CARRIED_WHY,
+        "Needs 30 GB per GPU; each GPU has 128.5 GB",
+        "Needs 1 GPU; 1 is available",
+    ]
+    shortlist = [(r["profile_id"], r["precision"], r["reasons"]) for r in result["shortlist"]]
+    assert shortlist[:3] == [
+        (LIGHTNING_NVFP4, "nvfp4", [fit.TESTED_ELSEWHERE]),
+        (LIGHTNING_NVFP4_LORA, "nvfp4", [fit.TESTED_ELSEWHERE]),  # LoRA, not asked for: after
+        (LIGHTNING_BF16, "bf16", []),  # tested on the GB10 by 2.1.6's own metadata
+    ]
+    assert by_id(result)[LIGHTNING_BF16]["why"][0] == f"Tested on this GPU ({GB10})"
+    assert result["alternative"] is None
+    assert fit.TESTED_ELSEWHERE_NOTE in result["notes"]
+    assert fit.UNTESTED_NOTE not in result["notes"]
+    # --prefer accuracy: the bf16 profile tested here ranks first, as without the records
+    accuracy = on_spark(prefer="accuracy", other_records=records_of(("2.1.5", LIGHTNING_215)))
+    assert (accuracy["recommended"]["profile_id"], accuracy["alternative"]) == (
+        LIGHTNING_BF16,
+        None,
+    )
+    # without the records, 2.1.6 alone: the bf16 profile, and the nvfp4 one offered unconfirmed
+    alone = on_spark()
+    assert alone["recommended"]["profile_id"] == LIGHTNING_BF16
+    assert alone["alternative"]["profile_id"] == LIGHTNING_NVFP4
+    assert fit.TESTED_ELSEWHERE_NOTE not in alone["notes"]
+
+
+def test_only_a_record_of_the_same_profile_id_that_names_this_gpu_counts() -> None:
+    """A record counts only for the exact profile id, only when it names one of this GPU's PCI
+    ids, and only when the profile's own record names none of them: its own comes first."""
+    untested_fp8 = untested("fp8", precision="fp8")
+    tested_here = fit.OtherRecord("2.1.5", (), (H100_NVL,))
+    elsewhere = fit.OtherRecord("2.1.5", (), ("2901:10de",))
+
+    def record_of(profile_: dict[str, Any], records: dict[str, list[fit.OtherRecord]]) -> Any:
+        return by_id(run({"profiles": [profile_]}, other_records=records))[profile_["profile_id"]]
+
+    carried = record_of(untested_fp8, {"fp8": [tested_here]})
+    assert (carried["verdict"], carried["tier"], carried["reasons"]) == (
+        "fits",
+        "tested",
+        [fit.TESTED_ELSEWHERE],
+    )
+    assert carried["why"][0] == (
+        f"Tested on this GPU ({H100_NVL}) in 2.1.5 (same profile id); this image's metadata "
+        "records no test"
+    )
+    for records in (
+        {"FP8": [tested_here]},  # ids are matched exactly
+        {"fp8-other": [tested_here]},  # another profile id
+        {"fp8": [elsewhere]},  # another GPU
+        {},
+    ):
+        kept = record_of(untested_fp8, records)
+        assert (kept["verdict"], kept["reasons"]) == ("unknown", ["gpu_not_tested"]), records
+    # a build for this GPU in another image is named as such; the first record that names this
+    # GPU is the one named (the caller gives them newest version first)
+    built = record_of(untested_fp8, {"fp8": [elsewhere, fit.OtherRecord("2.1.4", (H100_NVL,), ())]})
+    assert built["why"][0].startswith(f"Built for this GPU ({H100_NVL}) in 2.1.4 (same profile id)")
+    assert built["tier"] == "tested"
+    newest = record_of(
+        untested_fp8, {"fp8": [tested_here, fit.OtherRecord("2.1.4", (), (H100_NVL,))]}
+    )
+    assert newest["why"][0].startswith(f"Tested on this GPU ({H100_NVL}) in 2.1.5")
+    # the profile's own record comes first: no note, and its own why line
+    own = record_of(profile("fp8", precision="fp8"), {"fp8": [tested_here]})
+    assert (own["tier"], own["reasons"], own["why"][0]) == (
+        "tested",
+        [],
+        f"Tested on this GPU ({H100_NVL})",
+    )
+    direct = record_of(profile("fp8", gpu_device=H100_NVL), {"fp8": [tested_here]})
+    assert (direct["tier"], direct["reasons"]) == ("direct", [])
+    # this GPU's PCI id unknown (a Kubernetes product the table lacks): nothing to match on
+    no_pci = environment(group(pci_device_id=None, pci_device_ids=[]))
+    unknown = by_id(run({"profiles": [untested_fp8]}, no_pci, other_records={"fp8": [tested_here]}))
+    assert unknown["fp8"]["reasons"] == ["pci_unknown"]
+
+
+def test_a_record_elsewhere_is_evidence_as_a_record_here_would_be() -> None:
+    """As for a profile tested on this GPU by its own metadata: the precision limits of
+    GPU-agnostic profiles are not applied (FP8 on an A100, compute capability 8.0), a build for
+    another GPU is still tested here, a match on a PCI id inferred from the product name says so,
+    and every other check still applies."""
+    a100 = environment(group(name="NVIDIA A100-SXM4-80GB", pci_device_id="20b2:10de",
+                             pci_device_ids=["20b2:10de"], compute_capability="8.0"))  # fmt: skip
+    on_a100 = {"fp8": [fit.OtherRecord("2.0.13", (), ("20b2:10de",))]}
+    fp8 = untested("fp8", precision="fp8")
+    alone = by_id(run({"profiles": [fp8]}, a100))["fp8"]
+    assert alone["reasons"] == ["precision_unsupported", "gpu_not_tested"]
+    carried = by_id(run({"profiles": [fp8]}, a100, other_records=on_a100))["fp8"]
+    assert (carried["verdict"], carried["reasons"]) == ("fits", [fit.TESTED_ELSEWHERE])
+    tested_here = {"fp8": [fit.OtherRecord("2.1.5", (), (H100_NVL,))]}
+    b200_build = profile("fp8", precision="fp8", gpu_device="2901:10de", tested_gpu_devices=[])
+    assert run({"profiles": [b200_build]})["rejected"]["counts"] == {"gpu_mismatch": 1}
+    assert run({"profiles": [b200_build]}, other_records=tested_here)["verdict"] == "fits"
+    inferred = environment(group(pci_source="product-table"))
+    result = run({"profiles": [fp8]}, inferred, other_records=tested_here)
+    assert result["recommended"]["reasons"] == [fit.TESTED_ELSEWHERE, "pci_inferred"]
+    assert result["notes"][:2] == [
+        f"Some profiles {fit.PCI_INFERRED_NOTE}.",
+        fit.TESTED_ELSEWHERE_NOTE,
+    ]
+    too_big = untested("fp8", precision="fp8", min_vram_per_device_gb=200)
+    rejected = run({"profiles": [too_big]}, other_records=tested_here)["rejected"]
+    assert rejected["counts"] == {"vram_too_small": 1}
+    assert rejected["examples"][0]["tier"] == "tested"
+
+
+def test_a_record_here_outranks_a_record_elsewhere_that_uses_more_gpus() -> None:
+    """2.1.6 on 8 H100 SXM, with what 2.1.5 records: 2.1.6 records its 4-GPU bf16 profile as tested
+    on the H100 and no tested GPU for its 8-GPU bf16 profile, which 2.1.5 records as tested on it.
+    Equal on tier, precision, backend and LoRA, the profile this image's own metadata tested is
+    recommended, as without the records, and the 8-GPU one stays a fit below it. With a record of
+    its own, the 8-GPU profile would win on its GPU count."""
+    h100 = group(name="NVIDIA H100 80GB HBM3", pci_device_id=H100_SXM, pci_device_ids=[H100_SXM],
+                 memory_mib=81559, memory_gb=85.52)  # fmt: skip
+    sxm = environment(h100)
+    records = records_of(("2.1.5", LIGHTNING_215))
+    result = run(metadata(LIGHTNING), sxm, top=1000, other_records=records)
+    rec = result["recommended"]
+    assert (rec["profile_id"], rec["gpus_required"], rec["reasons"]) == (LIGHTNING_BF16_TP4, 4, [])
+    assert rec["why"][0] == f"Tested on this GPU ({H100_SXM})"
+    carried = by_id(result)[LIGHTNING_BF16_TP8]
+    assert (carried["verdict"], carried["tier"], carried["reasons"]) == (
+        "fits",
+        "tested",
+        [fit.TESTED_ELSEWHERE],
+    )
+    # this image's own tests first, then the records of 2.1.5, each by GPU count
+    shortlist = [(r["precision"], r["gpus_required"], r["reasons"]) for r in result["shortlist"]]
+    assert shortlist[:4] == [
+        ("bf16", 4, []),
+        ("bf16", 1, []),
+        ("bf16", 8, [fit.TESTED_ELSEWHERE]),
+        ("bf16", 2, [fit.TESTED_ELSEWHERE]),
+    ]
+    # as 2.1.6 alone, without the records
+    assert run(metadata(LIGHTNING), sxm)["recommended"]["profile_id"] == LIGHTNING_BF16_TP4
+    # with a record of its own, the 8-GPU profile would rank first, on its GPU count
+    own = metadata(LIGHTNING)
+    for prof in own["profiles"]:
+        if prof["profile_id"] == LIGHTNING_BF16_TP8:
+            prof["tested_gpu_devices"] = [H100_SXM]
+    assert run(own, sxm, other_records=records)["recommended"]["profile_id"] == LIGHTNING_BF16_TP8
+
+
+def test_a_record_of_other_files_under_the_same_profile_id_never_counts() -> None:
+    """A profile id hashes the profile's configuration, not its files: on 2026-11-19 the 1.8.0-RTX
+    tags of three repositories list the same five ids with other workspace hashes. A record whose
+    workspace_hash differs from the profile's, both recorded, is of other files and never counts;
+    with the same hash, or when either records none, the id decides, and the first record that
+    counts is the one named."""
+    with_files = untested("fp8", precision="fp8", workspace_hash="aaa")
+
+    def reasons(*records: fit.OtherRecord, profile_: dict[str, Any] = with_files) -> Any:
+        result = run({"profiles": [profile_]}, other_records={"fp8": list(records)})
+        return by_id(result)["fp8"]["reasons"]
+
+    assert reasons(fit.OtherRecord("2.0.13", (), (H100_NVL,), "bbb")) == ["gpu_not_tested"]
+    assert reasons(fit.OtherRecord("2.0.13", (H100_NVL,), (), "bbb")) == ["gpu_not_tested"]
+    for same in ("aaa", None):
+        assert reasons(fit.OtherRecord("2.0.13", (), (H100_NVL,), same)) == [fit.TESTED_ELSEWHERE]
+    no_files = untested("fp8", precision="fp8")
+    other_files = fit.OtherRecord("2.0.13", (), (H100_NVL,), "bbb")
+    assert reasons(other_files, profile_=no_files) == [fit.TESTED_ELSEWHERE]
+    records = {
+        "fp8": [
+            fit.OtherRecord("2.1.5", (), (H100_NVL,), "bbb"),
+            fit.OtherRecord("2.1.4", (), (H100_NVL,), "aaa"),
+        ]
+    }
+    named = by_id(run({"profiles": [with_files]}, other_records=records))["fp8"]
+    assert named["why"][0].startswith(f"Tested on this GPU ({H100_NVL}) in 2.1.4 (same profile")
+
+
+def test_other_records_keep_each_record_that_names_a_gpu_by_profile_id() -> None:
+    """By profile id, in the order the documents are given, with the profile's workspace_hash
+    there: 2.1.6 records no tested GPU for the nvfp4 profile without LoRA, so only 2.1.5's record
+    of it is kept."""
+    records = records_of(("2.1.5", LIGHTNING_215), ("2.1.6", LIGHTNING))
+    tested_215 = ("2901:10de", "2941:10de", "2bb5:10de", GB10, "3182:10de", "31c2:10de")
+    files = {p["profile_id"]: p["workspace_hash"] for p in metadata(LIGHTNING_215)["profiles"]}
+    nvfp4 = files[LIGHTNING_NVFP4]
+    assert nvfp4.startswith("5c2a8a92774e")  # the nvfp4 files of 2.1.5 and 2.1.6
+    assert records[LIGHTNING_NVFP4] == [fit.OtherRecord("2.1.5", (), tested_215, nvfp4)]
+    assert records[LIGHTNING_NVFP4_LORA] == [
+        fit.OtherRecord("2.1.5", (), tested_215, nvfp4),
+        fit.OtherRecord("2.1.6", (), ("2901:10de",), nvfp4),
+    ]
+    b200_build = "0307da6933369f40342ccb0880d07c7eb00ab0e7c6a0f8a7ea2a39a9b4b8f575"
+    assert records[b200_build] == [
+        fit.OtherRecord("2.1.5", ("2901:10de",), ("2901:10de",), files[b200_build])
+    ]
+    # a profile with no id, or with no GPU recorded, gives no record
+    loose = {"profiles": [{"precision": "bf16", "tested_gpu_devices": [H100_NVL]},
+                          {"profile_id": "none", "tested_gpu_devices": []}, "x"]}  # fmt: skip
+    assert fit.other_records([("1.0.0", loose)]) == {}
+
+
+def test_recorded_everywhere_gives_the_most_records_can_change() -> None:
+    """The list fits an image as if every profile id were recorded as tested on these GPUs: on a
+    DGX Spark 2.1.6's nvfp4 profile then ranks first, as the records of 2.1.5 make it; on one B200
+    nothing changes, as its bf16 profile built for the B200 ranks first whatever the records."""
+    spark = environment(gb10(), arch="arm64", cpu_count=20, memory_gb=128.5)
+    everywhere = fit.recorded_everywhere(metadata(LIGHTNING), spark)
+    assert set(everywhere) == {p["profile_id"] for p in metadata(LIGHTNING)["profiles"]}
+    assert everywhere[LIGHTNING_NVFP4] == [fit.OtherRecord("another image", (), (GB10,))]
+    most = on_spark(other_records=everywhere)
+    assert most["recommended"]["profile_id"] == LIGHTNING_NVFP4
+    b200 = group(name="NVIDIA B200", pci_device_id="2901:10de", pci_device_ids=["2901:10de"],
+                 memory_mib=183359, memory_gb=192.26, compute_capability="10.0", count=1, idle=1,
+                 indices=[0])  # fmt: skip
+    one_b200 = environment(b200)
+    alone = run(metadata(LIGHTNING), one_b200)
+    most = run(metadata(LIGHTNING), one_b200, other_records=fit.recorded_everywhere(
+        metadata(LIGHTNING), one_b200))  # fmt: skip
+    assert alone["recommended"] == most["recommended"]
+    assert alone["recommended"]["tier"] == "direct"
+
+
+def fits_of(*profiles: dict[str, Any], **options: Any) -> list[dict[str, Any]]:
+    """The records of every profile that fits the H100 NVL, in rank order."""
+    shortlist: list[dict[str, Any]] = run({"profiles": list(profiles)}, top=1000, **options)[
+        "shortlist"
+    ]
+    return shortlist
+
+
+def faster_id(
+    chosen: list[dict[str, Any]], fits: list[dict[str, Any]], prefer: fit.Prefer = "throughput"
+) -> str | None:
+    found = fit.faster_fit(chosen, fits, prefer)
+    return None if found is None else str(found["profile_id"])
+
+
+def test_faster_fit_beats_every_profile_that_fits_in_the_chosen_image() -> None:
+    chosen = fits_of(profile("bf16"))
+    fp8, nvfp4 = profile("fp8", precision="fp8"), profile("nvfp4", precision="nvfp4")
+    assert faster_id(chosen, fits_of(profile("old-bf16"), fp8)) == "fp8"
+    # the first in rank order: nvfp4 before fp8 (or, with a tier between them, the direct one)
+    assert faster_id(chosen, fits_of(fp8, nvfp4)) == "nvfp4"
+    direct_fp8 = profile("direct-fp8", precision="fp8", gpu_device=H100_NVL)
+    assert faster_id(chosen, fits_of(nvfp4, direct_fp8)) == "direct-fp8"
+    # the chosen image has a profile that fits with as few bits: that is the faster choice
+    direct_bf16 = profile("direct-bf16", gpu_device=H100_NVL)
+    chosen_fp8_too = fits_of(direct_bf16, profile("tested-fp8", precision="fp8"))
+    assert chosen_fp8_too[0]["profile_id"] == "direct-bf16"  # the recommended one
+    assert faster_id(chosen_fp8_too, fits_of(fp8)) is None
+    assert faster_id(chosen_fp8_too, fits_of(fp8, nvfp4)) == "nvfp4"
+    # the same width is no faster, a precision outside the order says nothing, nor does a
+    # recommended profile with one
+    assert faster_id(chosen, fits_of(profile("fp16", precision="fp16"))) is None
+    assert faster_id(chosen, fits_of(profile("int4", precision="int4"))) is None
+    assert faster_id(fits_of(profile("int4", precision="int4")), fits_of(fp8)) is None
+    # another profile of the chosen image with such a precision is left out of the comparison:
+    # fp8 is still faster than the recommended bf16
+    chosen_int4_too = fits_of(profile("bf16"), profile("int4", precision="int4"))
+    assert [record["profile_id"] for record in chosen_int4_too] == ["bf16", "int4"]
+    assert faster_id(chosen_int4_too, fits_of(fp8)) == "fp8"
+    # --prefer accuracy: more bits
+    chosen_fp8 = fits_of(fp8, prefer="accuracy")
+    assert faster_id(chosen_fp8, fits_of(profile("bf16"), prefer="accuracy"), "accuracy") == "bf16"
+    assert faster_id(chosen_fp8, fits_of(nvfp4, prefer="accuracy"), "accuracy") is None
+    # only a profile that fits, and only beside a chosen image with one
+    unknown = run({"profiles": [untested("fp8", precision="fp8")]})["unconfirmed"]
+    assert faster_id(chosen, unknown) is None
+    assert faster_id([], fits_of(fp8)) is None
+    # nor one that fits there only by what a third image records: the select of its note checks
+    # that image alone
+    third = {"fp8": [fit.OtherRecord("2.0.13", (), (H100_NVL,))]}
+    carried = fits_of(untested("fp8", precision="fp8"), other_records=third)
+    assert carried[0]["reasons"] == [fit.TESTED_ELSEWHERE]
+    assert faster_id(chosen, carried) is None
+    assert faster_id(chosen, [*carried, *fits_of(nvfp4)]) == "nvfp4"
+
+
+def test_faster_fit_offer_names_the_evidence_and_the_gpu_counts() -> None:
+    recommended = fits_of(profile("bf16"))[0]
+    direct = fits_of(
+        profile("nvfp4", precision="nvfp4", gpu_device=H100_NVL, tensor_parallel_size=2)
+    )
+    where = "the hardware variant llama-3.1-8b-instruct-dgx-spark:1.0.0-variant"
+    assert fit.faster_fit_offer(direct[0], recommended, "throughput", where) == (
+        "faster (nvfp4, on 2 GPUs instead of 1) and built for this GPU, but in the hardware "
+        "variant llama-3.1-8b-instruct-dgx-spark:1.0.0-variant"
+    )
+    fp8 = fits_of(profile("fp8", precision="fp8"))[0]
+    accurate = fits_of(profile("bf16"), prefer="accuracy")[0]
+    assert fit.faster_fit_offer(accurate, fp8, "accuracy", "the older image 2.0.13") == (
+        "more accurate (bf16) and tested on this GPU, but in the older image 2.0.13"
+    )
+
+
+def test_no_alternative_without_a_recommended_profile() -> None:
+    result = run({"profiles": [untested("fp8", precision="fp8"), untested("bf16")]})
+    assert (result["verdict"], result["recommended"]) == ("unknown", None)
+    assert result["best_unconfirmed"]["profile_id"] == "fp8"
+    assert result["alternative"] is None
+    # on the H100 NVL the agnostic nvfp4 profiles of llama-3.1-8b-instruct fail: nothing to offer
+    assert run(metadata(LLAMA_8B))["alternative"] is None
 
 
 def test_usable_profiles_drops_anything_that_is_not_a_profile() -> None:

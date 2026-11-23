@@ -43,7 +43,10 @@ runs and hands off nothing.
    fit, the hardware variants, the repository's tag for this GPU (`1.8.0-RTX` on an RTX GPU), and
    the older versions: the earlier builds of the newest's major.minor line, newest first, in the
    places left after the newest build of the two older major.minor lines, which keep theirs; at
-   most 6, and no more after the first that fits. Each repository record gives the tags, CPU
+   most 6, and no more after the first that fits, unless the tests the repository's other images
+   record for the same profile ids could change the row: then it reads every image of the
+   repository that select checks and fits each with the others' records, as select does
+   (`tested_in_other_image`, `references/fit-rules.md`). Each repository record gives the tags, CPU
    architectures, `canGuestPull` and the card's Deployment Geography; the image list is read when
    the NIM can be pulled without a key. The row
    shows the image select would pick (choose.pick), with its verdict and `kind`, so a row and
@@ -56,8 +59,8 @@ runs and hands off nothing.
 | `model` | NGC: `TEAM/REPO` of the base model; select takes it at the pick. CND: the image without its tag (`io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b`) |
 | `image` | the image the row shows, with its tag: select's choice. A CND image with no tag but latest is shown with no tag (`pinned` false) |
 | `verdict` | `fits`, `unknown`, `does_not_fit`, `no_metadata` (NGC publishes no profiles for the images checked) or `ngc_build_unknown` (CND: no known NGC build) |
-| `kind` | `newest`; `variant` (a hardware build: another repository or a tag such as `1.8.0-RTX`; `variant_of` names the newest image); `older` (an older version: the newer images checked are not confirmed to fit; on 2026-11-11, on 8x H100 NVL, llama-3.1-8b-instruct shows 2.1.5, as no profile of 2.1.6 was tested there). An older build whose metadata records less (no VRAM need, no CPU architectures) is `unknown` where a newer image's own records rule it out, and is then the row (`references/fit-rules.md`, Image choice): on 2026-11-11 one GB10 row and two L40S rows, which did not fit with only the newest checked |
-| `reasons` | `unknown`: the checks the profile shown left open (`gpu_not_tested`, `vram_not_recorded` ...). `does_not_fit`: the rejection codes, the most frequent first. `fits`: notes only, such as `pci_inferred` on Kubernetes. `ngc_build_unknown`: that code |
+| `kind` | `newest`; `variant` (a hardware build: another repository or a tag such as `1.8.0-RTX`; `variant_of` names the newest image); `older` (an older version: the newer images checked are not confirmed to fit, even with the tests the repository's other images record for the same profile ids; on 2026-11-19, on 8x H100 NVL, llama-3.1-8b-instruct shows 2.1.7, the newest, whose fp8 profile 2.1.5 records as tested there). An older build whose metadata records less (no VRAM need, no CPU architectures) is `unknown` where a newer image's own records rule it out, and is then the row (`references/fit-rules.md`, Image choice): on 2026-11-11 one GB10 row and two L40S rows, which did not fit with only the newest checked |
+| `reasons` | `unknown`: the checks the profile shown left open (`gpu_not_tested`, `vram_not_recorded` ...). `does_not_fit`: the rejection codes, the most frequent first. `fits`: notes only: `pci_inferred` on Kubernetes, and `tested_in_other_image` (the row's image records no test of the profile on this GPU; another image of its repository records one for the same profile id). `ngc_build_unknown`: that code |
 | `tier` | how the profile shown matched the GPU: `direct`, `tested` or `agnostic` |
 | `gpus_min` | `fits`: the fewest GPUs among the profiles that fit; `unknown`: among the best unconfirmed ones; null for the other verdicts |
 | `gpu_type` | the GPU type the row judged; null when no profile was read |
@@ -155,9 +158,9 @@ read (a reset, a timeout, an odd answer) is in `facts.not_checked` with its erro
 goes on; three models in a row that NGC or the CND does not answer stop it (exit 4), and so does
 NGC's first 429 left after the retries (`ngc_rate_limited`): no model starts after it. Models the
 120 s cut are in `facts.not_checked` with `why` `deadline`, and those not started after a stop with
-`stopped`. Listing again is faster, as the cache answers what NGC answered. On 2026-11-11 a full NGC
-list (152 models) took 20 to 70 s and 464 requests with an empty cache, and under a second with a
-full one.
+`stopped`. Listing again is faster, as the cache answers what NGC answered. On 2026-11-19 a full NGC
+list (154 models) took 78 to 94 s and 434 to 539 requests with an empty cache, by GPU type, and
+under a second with a full one.
 
 ## A CND list (`--source tgcr`, `turingcm` or `lichan`)
 - Only the chosen CND, never NGC's catalog or another CND: TGC's resource list (page by page),

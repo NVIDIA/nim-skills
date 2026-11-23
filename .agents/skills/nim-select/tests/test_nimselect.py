@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import choose
+import fit
 import ngc_api
 import nimselect
 import ns_common as ns
@@ -872,9 +873,11 @@ def test_fit_via_metadata_api(tmp_path: Path) -> None:
     facts = assert_fits_with_handoff(payload)
     assert facts["metadata"] == "published"
     assert not any("--metadata-file" in note for note in facts["notes"])
-    [query] = [path for path in requested if path.startswith(METADATA_PATH)]
+    query, *lenders = [path for path in requested if path.startswith(METADATA_PATH)]
     assert "tag=2.1.4" in query
     assert "llama-3.1-8b-instruct" in query
+    # then, for their test records alone, the other images a select without a tag checks
+    assert lenders == [meta_key(LLAMA_ID, "2.0.13"), meta_key(LLAMA_ID, "1.15.5")]
 
 
 def test_fit_after_inspect_end_to_end(tmp_path: Path) -> None:
@@ -1421,7 +1424,13 @@ def test_select_respects_the_tag_the_user_named(tmp_path: Path) -> None:
         assert considered(payload) == [("2.0.13", "requested", "published", "does_not_fit")]
         assert payload["facts"]["image_choice"]["kind"] == "requested"
         assert "handoff" not in payload["facts"]
-        assert not any(path.startswith(SEARCH_PATH) for path in requested)
+        # the images of the repository a select without a tag checks are read for their test
+        # records alone, and its hardware variant (another repository) not at all
+        assert [path for path in requested if path.startswith(METADATA_PATH)] == [
+            meta_key(LLAMA_ID, "2.0.13"),
+            meta_key(LLAMA_ID, "2.1.4"),
+            meta_key(LLAMA_ID, "1.15.5"),
+        ]
 
 
 def test_select_keeps_going_past_a_404_and_a_metadata_error(tmp_path: Path) -> None:
@@ -2065,7 +2074,9 @@ def test_select_replaces_a_requested_moving_alias_with_its_build(
     assert considered(payload) == [("1.7.0-variant", "requested", "published", "fits")]
     assert facts["handoff"]["image"] == f"nvcr.io/{QWEN35_ID}:1.7.0-variant"
     assert any("is a moving tag" in n and "the same image digest" in n for n in facts["notes"])
-    assert not any(path.startswith(SEARCH_PATH) for path in requested)
+    # no other version is listed, so no other image lends its test records
+    metadata = [path for path in requested if path.startswith(METADATA_PATH)]
+    assert metadata == [meta_key(QWEN35_ID, "1.7.0-variant")]
 
 
 def test_select_falls_back_to_the_older_build_not_its_alias(tmp_path: Path) -> None:
@@ -2285,6 +2296,1238 @@ def test_select_on_kubernetes_with_hidden_gpus_asks_for_whole_gpus(tmp_path: Pat
     assert "context" in error["fix"] and requested == []
 
 
+# --- a faster profile (facts.alternative), and --profile ---------------------------------------
+
+LIGHTNING_ID = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
+LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
+LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
+LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
+
+
+def spark_env() -> dict[str, Any]:
+    """The DGX Spark of the report: one GB10 (2e12:10de, compute capability 12.1) that shares the
+    host's 128.5 GB, on arm64."""
+    gb10 = {
+        "name": "NVIDIA GB10",
+        "pci_device_id": "2e12:10de",
+        "pci_device_ids": ["2e12:10de"],
+        "pci_source": "nvidia-smi",
+        "memory_mib": None,
+        "memory_gb": 128.5,
+        "unified_memory": True,
+        "compute_capability": "12.1",
+        "count": 1,
+        "idle": 1,
+        "indices": [0],
+        "idle_indices": [0],
+        "driver_version": "580.95.05",
+    }
+    docker = {"present": True, "nvidia_runtime": True, "cdi": False}
+    return h100_env(groups=[gb10], driver_version="580.95.05", cpu_count=20, memory_gb=128.5,
+                    arch="arm64", disk_free_gb=3000.0, docker=docker)  # fmt: skip
+
+
+def lightning_routes(*published: str) -> dict[str, Any]:
+    """NGC's nemotron-3.5-lightning-30b-a3b: its record (Deployment Geography Global), every tag
+    for amd64 and arm64, a search that finds no hardware variant, and the metadata of the tags
+    `published` (2.1.6 alone by default) as NGC published it on 2026-11-18; the other tags answer
+    404."""
+    repo = {
+        "name": "nemotron-3.5-lightning-30b-a3b",
+        "namespace": "nim/nvidia",
+        "latestTag": "latest",
+        "tags": LIGHTNING_TAGS,
+        "canGuestPull": True,
+        "description": "## Deployment Geography:\nGlobal\n",
+    }
+    routes: dict[str, Any] = {
+        f"/v2/repos/{LIGHTNING_ID}": (200, repo),
+        f"/v2/repos/{LIGHTNING_ID}/images": images_body({tag: BOTH for tag in LIGHTNING_TAGS}),
+        SEARCH_PATH: (200, search_body(LIGHTNING_ID)),
+    }
+    for tag in published or ("2.1.6",):
+        document = fixture_json("ngc", f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json")
+        routes[meta_key(LIGHTNING_ID, tag)] = (200, document)
+    return routes
+
+
+def run_on_spark(
+    tmp_path: Path, *args: str, published: tuple[str, ...] = ("2.1.6",)
+) -> tuple[int, dict[str, Any], list[str]]:
+    routes = lightning_routes(*published)
+    return run_select(tmp_path, routes, LIGHTNING_ID, *args, env=spark_env())
+
+
+def test_select_on_a_dgx_spark_offers_the_faster_profile_not_tested_there(tmp_path: Path) -> None:
+    """On a DGX Spark, 2.1.6's bf16 profile tested on GB10 fits and stays the recommendation. No
+    older image publishes metadata here, so its own nvfp4 profile, GPU-agnostic and tested on no
+    GPU, is offered beside it, unconfirmed, with the select that pins it."""
+    code, payload, _ = run_on_spark(tmp_path)
+    assert code == 0, payload
+    assert (payload["state"], payload["next"]) == ("fits", "confirm_with_user")
+    facts = payload["facts"]
+    assert considered(payload)[0] == ("2.1.6", "newest", "published", "fits")
+    assert facts["image_choice"]["reason"] == "newest version that fits"
+    assert facts["recommended"]["profile_id"] == LIGHTNING_BF16
+    assert (facts["handoff"]["model_profile"], facts["handoff"]["verdict"]) == (
+        LIGHTNING_BF16,
+        "fits",
+    )
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "newest",
+        False,
+    )
+    assert (alternative["profile_id"], alternative["precision"], alternative["backend"]) == (
+        LIGHTNING_NVFP4,
+        "nvfp4",
+        "vllm",
+    )
+    assert (alternative["gpus_required"], alternative["reasons"]) == (1, ["gpu_not_tested"])
+    [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
+    assert note == (
+        f"facts.alternative, the profile {LIGHTNING_NVFP4}, is faster (nvfp4) than the "
+        "recommended bf16, but this image's NGC metadata records no test of it on this GPU: offer "
+        "it in the confirm question beside the recommended profile, as a choice that stays "
+        "unconfirmed. On a yes, "
+        f"run select {LIGHTNING_ID} --tag 2.1.6 --profile {LIGHTNING_NVFP4} with the other "
+        "options as before, and hand off that result (verdict unknown: say the profile is "
+        "unconfirmed)."
+    )
+    # --prefer accuracy ranks bf16 first: nothing is offered
+    code, payload, _ = run_on_spark(tmp_path, "--prefer", "accuracy")
+    assert code == 0, payload
+    assert payload["facts"]["alternative"] is None
+    assert not any(note.startswith("facts.alternative") for note in payload["facts"]["notes"])
+
+
+SPARK_215 = ("2.1.6", "2.1.5")  # the documents NGC published on 2026-11-18
+
+
+LIGHTNING_NVFP4_LORA = "15766f03e594ee013d9328b909c1b4bbd432f7f7fcdb5503372b354e34d14662"
+CARRIED_WHY = (
+    "Tested on this GPU (2e12:10de) in 2.1.5 (same profile id); this image's metadata records no "
+    "test"
+)
+
+
+def test_select_on_a_dgx_spark_counts_the_gb10_test_2_1_5_records_for_the_same_profile(
+    tmp_path: Path,
+) -> None:
+    """NGC on 2026-11-18: 2.1.6 records the GB10 as tested only for its bf16 profile, and 2.1.5
+    records it for the nvfp4 profiles with the same ids. A profile id is one profile, so select
+    counts 2.1.5's test in 2.1.6 too: it recommends 2.1.6, the newest image, with the nvfp4 profile
+    without LoRA, and a why line naming 2.1.5. The bf16 profile 2.1.6 tested itself stays a fit
+    below it, and nothing is left to offer as the faster choice."""
+    code, payload, _ = run_on_spark(tmp_path, published=SPARK_215)
+    assert code == 0, payload
+    assert (payload["state"], payload["next"]) == ("fits", "confirm_with_user")
+    facts = payload["facts"]
+    assert considered(payload) == [
+        ("2.1.6", "newest", "published", "fits"),
+        ("2.1.5", "older", "published", "fits"),
+        ("2.1.4", "older", "not_published", None),
+        ("2.0.13", "older", "not_published", None),
+    ]
+    assert facts["image_choice"] == {
+        "image": f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "kind": "newest",
+        "reason": "newest version that fits",
+    }
+    recommended = facts["recommended"]
+    assert (recommended["profile_id"], recommended["verdict"], recommended["tier"]) == (
+        LIGHTNING_NVFP4,
+        "fits",
+        "tested",
+    )
+    assert (recommended["precision"], recommended["backend"], recommended["gpus_required"]) == (
+        "nvfp4",
+        "vllm",
+        1,
+    )
+    assert recommended["reasons"] == ["tested_in_other_image"]
+    assert recommended["why"] == [
+        CARRIED_WHY,
+        "Needs 30 GB per GPU; each GPU has 128.5 GB",
+        "Needs 1 GPU; 1 is available",
+    ]
+    assert facts["handoff"] == {
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "image": f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "model_profile": LIGHTNING_NVFP4,
+        "verdict": "fits",
+        "backend": "vllm",
+        "gpus": "device=0",
+        "gpu_ids": [0],
+        "gpu_count": 1,
+        "gpu_name": "NVIDIA GB10",
+        "confirm_with": "list-model-profiles",
+    }
+    shortlist = [
+        (r["profile_id"], r["precision"], r["reasons"], r["verdict"]) for r in facts["shortlist"]
+    ]
+    assert shortlist[:3] == [
+        (LIGHTNING_NVFP4, "nvfp4", ["tested_in_other_image"], "fits"),
+        (LIGHTNING_NVFP4_LORA, "nvfp4", ["tested_in_other_image"], "fits"),  # LoRA, not asked for
+        (LIGHTNING_BF16, "bf16", [], "fits"),  # tested on the GB10 by 2.1.6's own metadata
+    ]
+    assert facts["alternative"] is None
+    assert alternative_notes(payload) == []
+    assert fit.TESTED_ELSEWHERE_NOTE in facts["notes"]
+    # the entry of 2.1.6 names the profile and its note, which leaves no check open
+    newest = facts["images_considered"][0]
+    assert (newest["profile_id"], newest["tier"], newest["reasons"]) == (
+        LIGHTNING_NVFP4,
+        "tested",
+        ["tested_in_other_image"],
+    )
+    # 2.1.5 is judged with 2.1.6's records as well; its own record names the GB10
+    older = facts["images_considered"][1]
+    assert (older["profile_id"], older["reasons"]) == (LIGHTNING_NVFP4, [])
+    # --prefer accuracy: the bf16 profile tested by 2.1.6 itself ranks first, and nothing is more
+    # accurate
+    code, payload, _ = run_on_spark(tmp_path, "--prefer", "accuracy", published=SPARK_215)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["recommended"]["profile_id"], facts["recommended"]["reasons"]) == (
+        LIGHTNING_BF16,
+        [],
+    )
+    assert facts["alternative"] is None
+    # --tag 2.1.6 and fit check that image alone, and read the other images a select without a
+    # tag checks for their test records: the same nvfp4 profile, with the same why line
+    code, payload, requested = run_on_spark(tmp_path, "--tag", "2.1.6", published=SPARK_215)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert considered(payload) == [("2.1.6", "requested", "published", "fits")]
+    assert (facts["recommended"]["profile_id"], facts["recommended"]["why"][0]) == (
+        LIGHTNING_NVFP4,
+        CARRIED_WHY,
+    )
+    assert (facts["handoff"]["model_profile"], facts["handoff"]["verdict"]) == (
+        LIGHTNING_NVFP4,
+        "fits",
+    )
+    assert facts["alternative"] is None
+    assert [path for path in requested if path.startswith(METADATA_PATH)] == [
+        meta_key(LIGHTNING_ID, tag) for tag in ("2.1.6", "2.1.5", "2.1.4", "2.0.13")
+    ]
+    env_file = write_env(tmp_path, spark_env())
+    with serve(lightning_routes(*SPARK_215)) as server:
+        code, payload = run_cli(
+            "nimselect.py",
+            "fit",
+            LIGHTNING_ID,
+            "--tag",
+            "2.1.6",
+            "--env",
+            str(env_file),
+            env=ngc_env(server),
+        )
+    assert code == 0, payload
+    assert (payload["facts"]["recommended"]["why"][0], payload["facts"]["alternative"]) == (
+        CARRIED_WHY,
+        None,
+    )
+    assert payload["facts"]["handoff"]["model_profile"] == LIGHTNING_NVFP4
+    # only --max-images 1 reads 2.1.6 alone, with no record of another image: the bf16 profile,
+    # with the nvfp4 one offered beside it, unconfirmed
+    code, payload, requested = run_on_spark(tmp_path, "--max-images", "1", published=SPARK_215)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert facts["recommended"]["profile_id"] == LIGHTNING_BF16
+    assert not any(note == fit.TESTED_ELSEWHERE_NOTE for note in facts["notes"])
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "newest",
+        False,
+    )
+    assert alternative["profile_id"] == LIGHTNING_NVFP4
+    assert [path for path in requested if path.startswith(METADATA_PATH)] == [
+        meta_key(LIGHTNING_ID, "2.1.6")
+    ]
+
+
+def gb300_node_env() -> dict[str, Any]:
+    """The Kubernetes GPU node of the report's GB300 check: four GB300 (31c2:10de from the product
+    table, compute capability 10.3, 298.01 GB each) on an arm64 node."""
+    gb300 = {
+        "name": "NVIDIA-GB300",
+        "pci_device_id": "31c2:10de",
+        "pci_device_ids": ["31c2:10de"],
+        "pci_source": "product-table",
+        "memory_mib": 284208,
+        "memory_gb": 298.01,
+        "unified_memory": False,
+        "compute_capability": "10.3",
+        "count": 4,
+        "idle": 4,
+        "indices": [],
+        "idle_indices": [],
+        "node_count": 1,
+        "arch": "arm64",
+        "cpu_count": 144,
+        "driver_version": "580.167.08",
+        "host_memory_gb": 1027.27,
+    }
+    return h100_env(target="k8s", context="c", namespace="default", groups=[gb300],
+                    driver_version="580.167.08", cpu_count=16, memory_gb=134.2, arch=None,
+                    disk_free_gb=None, docker=None)  # fmt: skip
+
+
+def test_select_on_gb300_nodes_keeps_the_nvfp4_profile_and_takes_the_newest_image(
+    tmp_path: Path,
+) -> None:
+    """GB300 nodes: 2.1.6 records no test of any profile on the GB300, and 2.1.5 records it for
+    the nvfp4 profile on 4 GPUs that select took from 2.1.5 before. With 2.1.5's records that
+    profile counts as tested in 2.1.6 as well, so the choice is the same profile, fits, in the
+    newest image. Without 2.1.5's metadata 2.1.6 stays unknown."""
+    nvfp4_tp4 = "f55a64aafb792fd5cb325c00850e2cb10c7f1c1e9ecb0da7a45cb318dd0f1929"
+    routes = lightning_routes(*SPARK_215)
+    code, payload, _ = run_select(tmp_path, routes, LIGHTNING_ID, env=gb300_node_env())
+    assert code == 0, payload
+    assert (payload["state"], payload["next"]) == ("fits", "confirm_with_user")
+    facts = payload["facts"]
+    assert considered(payload)[:2] == [
+        ("2.1.6", "newest", "published", "fits"),
+        ("2.1.5", "older", "published", "fits"),
+    ]
+    recommended = facts["recommended"]
+    assert (recommended["profile_id"], recommended["precision"]) == (nvfp4_tp4, "nvfp4")
+    assert (recommended["gpus_required"], recommended["tier"]) == (4, "tested")
+    assert recommended["reasons"] == ["tested_in_other_image", "pci_inferred"]
+    assert recommended["why"][0] == (
+        "Tested on this GPU (31c2:10de) in 2.1.5 (same profile id); this image's metadata records "
+        "no test"
+    )
+    handoff = facts["handoff"]
+    assert (handoff["image"], handoff["model_profile"], handoff["gpus"], handoff["verdict"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        nvfp4_tp4,
+        4,
+        "fits",
+    )
+    # 2.1.5's own entry: the same profile, tested there by its own metadata
+    assert facts["images_considered"][1]["profile_id"] == nvfp4_tp4
+    assert facts["alternative"] is None
+    # 2.1.6 alone: no profile is tested on the GB300, so it is unknown
+    code, payload, _ = run_select(tmp_path, lightning_routes(), LIGHTNING_ID, env=gb300_node_env())
+    assert code == 0, payload
+    assert considered(payload)[0] == ("2.1.6", "newest", "published", "unknown")
+    assert payload["facts"]["best_unconfirmed"]["reasons"][0] == "gpu_not_tested"
+
+
+def test_a_record_counts_only_within_the_repository_and_for_the_same_profile_id(
+    tmp_path: Path,
+) -> None:
+    """The newest llama image's fp8 profile `shared` was tested on a B200 only. The DGX Spark
+    variant, another repository, records the same id as tested on the H100 NVL, and 2.0.13 records
+    another id: neither counts, so 2.1.4 stays unknown and select takes the variant, which fits by
+    its own record. 2.0.13 recording `shared` itself, an image of the same repository on an older
+    line, makes it count in 2.1.4, which then fits."""
+    shared_b200 = blackwell("shared", "fp8")
+    images = {
+        f"{LLAMA_ID}:2.1.4": meta(shared_b200),
+        f"{SPARK_ID}:1.0.0-variant": meta(blackwell("shared", "fp8", (H100_PCI,))),
+        f"{LLAMA_ID}:2.0.13": meta(blackwell("other-id", "fp8", (H100_PCI,))),
+    }
+    code, payload, _ = run_select(tmp_path, select_routes(images))
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert considered(payload) == [
+        ("2.1.4", "newest", "published", "unknown"),
+        ("1.0.0-variant", "variant", "published", "fits"),
+        ("2.0.13", "older", "published", "fits"),
+        ("1.15.5", "older", "not_published", None),
+    ]
+    assert facts["images_considered"][0]["reasons"] == ["gpu_not_tested"]
+    assert (facts["image"], facts["recommended"]["reasons"]) == (
+        f"nvcr.io/{SPARK_ID}:1.0.0-variant",
+        [],
+    )
+    assert fit.TESTED_ELSEWHERE_NOTE not in facts["notes"]
+    images[f"{LLAMA_ID}:2.0.13"] = meta(blackwell("shared", "fp8", (H100_PCI,)))
+    code, payload, _ = run_select(tmp_path, select_routes(images))
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert considered(payload)[0] == ("2.1.4", "newest", "published", "fits")
+    assert facts["image_choice"]["image"] == f"nvcr.io/{LLAMA_ID}:2.1.4"
+    assert facts["recommended"]["why"][0] == (
+        f"Tested on this GPU ({H100_PCI}) in 2.0.13 (same profile id); this image's metadata "
+        "records no test"
+    )
+
+
+def test_a_confirmed_alternative_fits_by_its_own_images_record(tmp_path: Path) -> None:
+    """2.1.4 fits with a bf16 profile. The fp8 profile `fp8-shared` fits in 2.0.13 only by what
+    1.15.5 records, and in 1.15.5 by its own record: the alternative names 1.15.5, whose select
+    alone, as its note gives it, fits, as an offer "tested on this GPU in 1.15.5" says. A select of
+    2.0.13 with its tag reads 1.15.5's record too, so the profile fits there as well."""
+    images = {
+        f"{LLAMA_ID}:2.1.4": meta(blackwell("bf16-tested", "bf16", (H100_PCI,))),
+        f"{SPARK_ID}:1.0.0-variant": OTHER_GPU,
+        f"{LLAMA_ID}:2.0.13": meta(blackwell("fp8-shared", "fp8")),
+        f"{LLAMA_ID}:1.15.5": meta(blackwell("fp8-shared", "fp8", (H100_PCI,))),
+    }
+    routes = select_routes(images)
+    code, payload, _ = run_select(tmp_path, routes)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert [(i["tag"], i["verdict"], i["reasons"]) for i in facts["images_considered"]] == [
+        ("2.1.4", "fits", []),
+        ("1.0.0-variant", "does_not_fit", []),
+        ("2.0.13", "fits", ["tested_in_other_image"]),
+        ("1.15.5", "fits", []),
+    ]
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["profile_id"], alternative["confirmed"]) == (
+        f"nvcr.io/{LLAMA_ID}:1.15.5",
+        "fp8-shared",
+        True,
+    )
+    assert alternative["offer"] == (
+        "faster (fp8) and tested on this GPU, but in the older image 1.15.5"
+    )
+    [note] = alternative_notes(payload)
+    assert f"run select {LLAMA_ID} --tag 1.15.5 --profile fp8-shared with" in note
+    pinned = ("--tag", "1.15.5", "--profile", "fp8-shared")
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, *pinned)
+    assert (code, payload["state"], payload["facts"]["handoff"]["verdict"]) == (0, "fits", "fits")
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, "--tag", "2.0.13")
+    assert (code, payload["state"]) == (0, "fits")
+    assert payload["facts"]["recommended"]["why"][0] == (
+        f"Tested on this GPU ({H100_PCI}) in 1.15.5 (same profile id); this image's metadata "
+        "records no test"
+    )
+
+
+def test_select_pinned_to_the_alternative_of_an_older_image_hands_it_off_as_fits(
+    tmp_path: Path,
+) -> None:
+    """The user takes the nvfp4 profile of 2.1.5: the select of the note checks that profile of
+    2.1.5 alone, which fits on the GB10, and hands off that image."""
+    out = tmp_path / "select.json"
+    code, payload, _ = run_on_spark(
+        tmp_path,
+        "--tag",
+        "2.1.5",
+        "--profile",
+        LIGHTNING_NVFP4,
+        "--out",
+        str(out),
+        published=SPARK_215,
+    )
+    assert code == 0, payload
+    assert (payload["state"], payload["next"]) == ("fits", "confirm_with_user")
+    facts = payload["facts"]
+    assert considered(payload) == [("2.1.5", "requested", "published", "fits")]
+    assert facts["image_choice"]["reason"] == "the tag you asked for; it fits"
+    assert facts["handoff"] == {
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "image": f"nvcr.io/{LIGHTNING_ID}:2.1.5",
+        "model_profile": LIGHTNING_NVFP4,
+        "verdict": "fits",
+        "backend": "vllm",
+        "gpus": "device=0",
+        "gpu_ids": [0],
+        "gpu_count": 1,
+        "gpu_name": "NVIDIA GB10",
+        "confirm_with": "list-model-profiles",
+    }
+    assert [record["profile_id"] for record in facts["shortlist"]] == [LIGHTNING_NVFP4]
+    assert facts["alternative"] is None
+    assert json.loads(out.read_text(encoding="utf-8")) == facts
+
+
+def test_an_image_whose_metadata_could_not_be_read_lends_no_record_and_a_note_says_so(
+    tmp_path: Path,
+) -> None:
+    """2.1.5's metadata answers HTTP 500, so its GB10 test of the nvfp4 profile is not counted:
+    2.1.6 recommends its bf16 profile, with or without --tag, and a note names 2.1.5 and says a
+    later select may recommend another profile. With 2.1.5 read there is no such note."""
+    failure = (500, {"requestStatus": {"statusCode": "INTERNAL_ERROR", "requestId": "req-500"}})
+    routes = {**lightning_routes(), meta_key(LIGHTNING_ID, "2.1.5"): failure}
+    note = nimselect.unread_records_note([f"nvcr.io/{LIGHTNING_ID}:2.1.5"])
+    assert note == (
+        f"Could not read the metadata of nvcr.io/{LIGHTNING_ID}:2.1.5: the tests recorded there "
+        "for the same profile ids (tested_in_other_image) were not counted, so a select once it "
+        "can be read may recommend another profile or image."
+    )
+    for args in ([], ["--tag", "2.1.6"]):
+        code, payload, _ = run_select(tmp_path, routes, LIGHTNING_ID, *args, env=spark_env())
+        assert code == 0, payload
+        facts = payload["facts"]
+        assert facts["recommended"]["profile_id"] == LIGHTNING_BF16, args
+        assert note in facts["notes"], args
+    code, payload, _ = run_on_spark(tmp_path, published=SPARK_215)
+    assert code == 0, payload
+    assert not any(n.startswith("Could not read the metadata") for n in payload["facts"]["notes"])
+
+
+B200_PCI = OTHER_PCI
+RTX_PRO_PCI = "2bb5:10de"  # RTX PRO 6000 Blackwell Server Edition
+
+
+def b200_env(count: int = 4) -> dict[str, Any]:
+    """A host with `count` idle B200 (compute capability 10.0, 192 GB each)."""
+    b200 = {
+        **h100_env()["groups"][0],
+        "name": "NVIDIA B200",
+        "pci_device_id": B200_PCI,
+        "pci_device_ids": [B200_PCI],
+        "memory_mib": 183359,
+        "memory_gb": 192.26,
+        "compute_capability": "10.0",
+        "count": count,
+        "idle": count,
+        "indices": list(range(count)),
+        "idle_indices": list(range(count)),
+    }
+    return h100_env(groups=[b200])
+
+
+def blackwell(
+    pid: str, precision: str, tested: tuple[str, ...] = (B200_PCI,), tp: int = 1, **fields: Any
+) -> dict[str, Any]:
+    """A vllm profile, GPU-agnostic unless `fields` say, tested on the GPUs `tested`."""
+    return {
+        "profile_id": pid,
+        "precision": precision,
+        "inference_backend": "vllm",
+        "tensor_parallel_size": tp,
+        "pipeline_parallel_size": 1,
+        "min_vram_per_device_gb": 20.0,
+        "feat_lora": False,
+        "tested_gpu_devices": list(tested),
+        **fields,
+    }
+
+
+def b200_routes(metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The llama repo on B200s: 2.1.4 fits with a bf16 profile tested on the B200 and has an nvfp4
+    one tested on no GPU; the DGX Spark variant has a profile for the H100 NVL only; 2.0.13 has an
+    nvfp4 profile for 2 GPUs tested on the B200; 1.15.5 publishes nothing. `metadata` replaces
+    some of them."""
+    newest = meta(blackwell("bf16-tested", "bf16"), blackwell("nvfp4-untested", "nvfp4", ()))
+    return select_routes(
+        {
+            f"{LLAMA_ID}:2.1.4": newest,
+            f"{SPARK_ID}:1.0.0-variant": meta(profile("h100-only")),
+            f"{LLAMA_ID}:2.0.13": meta(blackwell("nvfp4-tested-tp2", "nvfp4", tp=2)),
+            **(metadata or {}),
+        }
+    )
+
+
+def test_select_offers_the_faster_profile_of_an_older_image_within_max_gpus(
+    tmp_path: Path,
+) -> None:
+    env = b200_env()
+    code, payload, _ = run_select(tmp_path, b200_routes(), LLAMA_ID, env=env)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert considered(payload) == [
+        ("2.1.4", "newest", "published", "fits"),
+        ("1.0.0-variant", "variant", "published", "does_not_fit"),
+        ("2.0.13", "older", "published", "fits"),
+        ("1.15.5", "older", "not_published", None),
+    ]
+    assert facts["recommended"]["profile_id"] == "bf16-tested"
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.0.13",
+        "older",
+        True,
+    )
+    assert (alternative["profile_id"], alternative["gpus_required"]) == ("nvfp4-tested-tp2", 2)
+    assert alternative["offer"] == (
+        "faster (nvfp4, on 2 GPUs instead of 1) and tested on this GPU, but in the older image "
+        "2.0.13"
+    )
+    [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
+    pinned = f"run select {LLAMA_ID} --tag 2.0.13 --profile nvfp4-tested-tp2 with the other"
+    assert pinned in note
+    # --max-gpus 1 rules the 2-GPU profile out, so 2.0.13 does not fit: the untested nvfp4 profile
+    # of 2.1.4 is offered instead, unconfirmed
+    code, payload, _ = run_select(tmp_path, b200_routes(), LLAMA_ID, "--max-gpus", "1", env=env)
+    assert code == 0, payload
+    assert considered(payload)[2] == ("2.0.13", "older", "published", "does_not_fit")
+    alternative = payload["facts"]["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.1.4",
+        "newest",
+        False,
+    )
+    assert alternative["profile_id"] == "nvfp4-untested"
+    # an image select did not check is never offered: --max-images 1 checks the newest alone
+    code, payload, _ = run_select(tmp_path, b200_routes(), LLAMA_ID, "--max-images", "1", env=env)
+    assert code == 0, payload
+    assert [item["tag"] for item in payload["facts"]["images_considered"]] == ["2.1.4"]
+    assert payload["facts"]["alternative"]["confirmed"] is False
+    # the user takes it: the select of the note checks that profile of 2.0.13 alone; it fits
+    code, payload, _ = run_select(
+        tmp_path, b200_routes(), LLAMA_ID, "--tag", "2.0.13", "--profile", "nvfp4-tested-tp2",
+        env=env,
+    )  # fmt: skip
+    assert (code, payload["state"], payload["next"]) == (0, "fits", "confirm_with_user")
+    handoff = payload["facts"]["handoff"]
+    assert (handoff["image"], handoff["model_profile"], handoff["verdict"], handoff["gpus"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.0.13",
+        "nvfp4-tested-tp2",
+        "fits",
+        "device=0,1",
+    )
+
+
+def test_the_first_image_checked_with_a_faster_profile_that_fits_is_offered(
+    tmp_path: Path,
+) -> None:
+    """The hardware variant is checked before the older versions, so its profile built for the
+    B200 is offered, with the variant's own repository in the select of the note. A chosen image
+    with an nvfp4 profile that fits gets no offer, even when --top shows only its first profile."""
+    variant = meta(blackwell("variant-nvfp4", "nvfp4", (), gpu_device=B200_PCI))
+    routes = b200_routes({f"{SPARK_ID}:1.0.0-variant": variant})
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, env=b200_env())
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert considered(payload)[1:3] == [
+        ("1.0.0-variant", "variant", "published", "fits"),
+        ("2.0.13", "older", "published", "fits"),
+    ]
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["tier"]) == (
+        f"nvcr.io/{SPARK_ID}:1.0.0-variant",
+        "variant",
+        "direct",
+    )
+    assert alternative["offer"] == (
+        "faster (nvfp4) and built for this GPU, but in the hardware variant "
+        "llama-3.1-8b-instruct-dgx-spark:1.0.0-variant"
+    )
+    [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
+    assert "it fits, but in a hardware variant, so ask whether that image is acceptable" in note
+    assert f"run select {SPARK_ID} --tag 1.0.0-variant --profile variant-nvfp4 with" in note
+    # 2.1.4 has an nvfp4 profile that fits too, ranked after its bf16 one built for the B200
+    newest = meta(
+        blackwell("bf16-direct", "bf16", (), gpu_device=B200_PCI),
+        blackwell("nvfp4-tested", "nvfp4"),
+    )
+    routes = b200_routes({f"{LLAMA_ID}:2.1.4": newest, f"{SPARK_ID}:1.0.0-variant": variant})
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, "--top", "1", env=b200_env())
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert [record["profile_id"] for record in facts["shortlist"]] == ["bf16-direct"]
+    assert facts["alternative"] is None
+
+
+def test_no_alternative_from_an_image_whose_select_takes_another_gpu_type() -> None:
+    """Two B200 and one RTX PRO 6000: the image chosen fits on the RTX PRO alone. An older image
+    whose nvfp4 profile fits on both GPU types picks the B200 (more GPUs), where its select would
+    hand it off, so it is not offered for the RTX PRO; tested on the RTX PRO alone, it is."""
+    rtx = {
+        **b200_env(2)["groups"][0],
+        "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+        "pci_device_id": RTX_PRO_PCI,
+        "pci_device_ids": [RTX_PRO_PCI],
+        "memory_gb": 102.0,
+        "compute_capability": "12.0",
+        "count": 1,
+        "idle": 1,
+        "indices": [2],
+        "idle_indices": [2],
+    }
+    env = h100_env(groups=[b200_env(2)["groups"][0], rtx])
+    every = fit.FitOptions(top=nimselect.LIST_TOP)
+    chosen = fit.evaluate({"profiles": [blackwell("bf16", "bf16", (RTX_PRO_PCI,))]}, env, every)
+    assert (chosen["verdict"], chosen["group"]["name"]) == ("fits", rtx["name"])
+    entries = [
+        {"image": f"nvcr.io/{LLAMA_ID}:{tag}", "resource_id": LLAMA_ID, "tag": tag, "kind": kind}
+        for tag, kind in (("2.1.4", "newest"), ("2.0.13", "older"))
+    ]
+
+    def older(*tested: str) -> dict[str, Any]:
+        return fit.evaluate({"profiles": [blackwell("nvfp4", "nvfp4", tested)]}, env, every)
+
+    both = older(B200_PCI, RTX_PRO_PCI)
+    assert both["group"]["name"] == "NVIDIA B200"
+    assert nimselect.other_image_alternative(0, entries, [chosen, both], "throughput") is None
+    rtx_only = older(RTX_PRO_PCI)
+    found = nimselect.other_image_alternative(0, entries, [chosen, rtx_only], "throughput")
+    assert found is not None
+    assert (found["image"], found["profile_id"], found["confirmed"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.0.13",
+        "nvfp4",
+        True,
+    )
+    # nothing is offered beside an image that does not fit
+    unknown = fit.evaluate({"profiles": [blackwell("bf16", "bf16", ())]}, env, every)
+    assert unknown["verdict"] == "unknown"
+    assert nimselect.other_image_alternative(0, entries, [unknown, rtx_only], "throughput") is None
+
+
+def rtx_pro_env() -> dict[str, Any]:
+    """A host with one idle RTX PRO 6000 Blackwell Server Edition, a GPU that 1.8.0-RTX names."""
+    rtx = {
+        **b200_env(1)["groups"][0],
+        "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+        "pci_device_id": RTX_PRO_PCI,
+        "pci_device_ids": [RTX_PRO_PCI],
+        "memory_mib": 97887,
+        "memory_gb": 102.64,
+        "compute_capability": "12.0",
+    }
+    return h100_env(groups=[rtx])
+
+
+def alternative_notes(payload: dict[str, Any]) -> list[str]:
+    return [note for note in payload["facts"]["notes"] if note.startswith("facts.alternative")]
+
+
+def test_the_select_of_an_alternative_reads_the_records_its_image_was_judged_with(
+    tmp_path: Path,
+) -> None:
+    """Two B200 and four RTX PRO 6000. 2.1.6 fits best on the RTX PRO 6000 (fp8). On that GPU type
+    2.1.5's vllm nvfp4 profile fits by its own record, and its TensorRT-LLM one `nvfp4-shared` by
+    2.1.4's record alone, which makes the RTX PRO 6000 2.1.5's GPU type too (TensorRT-LLM ranks
+    before the vllm profile 2.1.5 tests on the B200): the vllm profile is
+    the alternative. The select its note gives reads 2.1.6 and 2.1.4 for their records as the first
+    select did, so it picks the same GPU type and hands the profile off as fits; without 2.1.4's
+    record it would pick the B200, where that profile is not tested."""
+    rtx = {
+        **rtx_pro_env()["groups"][0],
+        "count": 4,
+        "idle": 4,
+        "indices": [2, 3, 4, 5],
+        "idle_indices": [2, 3, 4, 5],
+    }
+    env = h100_env(groups=[b200_env(2)["groups"][0], rtx])
+    trt = {"inference_backend": "tensorrt_llm"}
+    routes = lightning_routes()
+    for tag, document in {
+        "2.1.6": meta(blackwell("fp8-rtx", "fp8", (RTX_PRO_PCI,)), blackwell("bf16-b200", "bf16")),
+        "2.1.5": meta(
+            blackwell("nvfp4-vllm-b200", "nvfp4", tp=2),
+            blackwell("nvfp4-vllm-rtx", "nvfp4", (RTX_PRO_PCI,)),
+            blackwell("nvfp4-shared", "nvfp4", (), **trt),
+        ),
+        "2.1.4": meta(blackwell("nvfp4-shared", "nvfp4", (RTX_PRO_PCI,), **trt)),
+    }.items():
+        routes[meta_key(LIGHTNING_ID, tag)] = document
+    code, payload, _ = run_select(tmp_path, routes, LIGHTNING_ID, env=env)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["image"], facts["recommended"]["profile_id"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "fp8-rtx",
+    )
+    assert facts["handoff"]["gpu_name"] == rtx["name"]
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["profile_id"], alternative["confirmed"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.5",
+        "nvfp4-vllm-rtx",
+        True,
+    )
+    pinned = ("--tag", "2.1.5", "--profile", "nvfp4-vllm-rtx")
+    code, payload, _ = run_select(tmp_path, routes, LIGHTNING_ID, *pinned, env=env)
+    assert (code, payload["state"]) == (0, "fits")
+    handoff = payload["facts"]["handoff"]
+    assert (handoff["model_profile"], handoff["gpu_name"], handoff["gpus"]) == (
+        "nvfp4-vllm-rtx",
+        rtx["name"],
+        "device=2",
+    )
+
+
+def test_the_repositorys_tag_for_the_gpu_is_offered_in_its_version_order(tmp_path: Path) -> None:
+    """select checks 1.8.0-RTX, the repository's tag for this GPU, before the older versions, but
+    the alternative goes newest version first: 2.0.13, newer than 1.8.0, with an nvfp4 profile
+    tested here, comes before the fp8 profile of 1.8.0-RTX. Without it, 1.8.0-RTX is offered as
+    what it is beside 2.1.4: an older image."""
+    rtx = (RTX_PRO_PCI,)
+    images = {
+        f"{LLAMA_ID}:2.1.4": meta(blackwell("bf16-tested", "bf16", rtx)),
+        f"{LLAMA_ID}:1.8.0-RTX": meta(blackwell("rtx-fp8", "fp8", rtx)),
+        f"{LLAMA_ID}:2.0.13": meta(blackwell("nvfp4-tested", "nvfp4", rtx)),
+    }
+    code, payload, _ = run_select(tmp_path, select_routes(images, LLAMA_ID), env=rtx_pro_env())
+    assert code == 0, payload
+    assert considered(payload)[:3] == [
+        ("2.1.4", "newest", "published", "fits"),
+        ("1.8.0-RTX", "variant", "published", "fits"),
+        ("2.0.13", "older", "published", "fits"),
+    ]
+    alternative = payload["facts"]["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["profile_id"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.0.13",
+        "older",
+        "nvfp4-tested",
+    )
+    assert alternative["offer"] == (
+        "faster (nvfp4) and tested on this GPU, but in the older image 2.0.13"
+    )
+    images[f"{LLAMA_ID}:2.0.13"] = meta(blackwell("bf16-older", "bf16", rtx))
+    code, payload, _ = run_select(tmp_path, select_routes(images, LLAMA_ID), env=rtx_pro_env())
+    assert code == 0, payload
+    alternative = payload["facts"]["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["profile_id"]) == (
+        f"nvcr.io/{LLAMA_ID}:1.8.0-RTX",
+        "variant",
+        "rtx-fp8",
+    )
+    assert alternative["offer"] == (
+        "faster (fp8) and tested on this GPU, but in the older image 1.8.0-RTX"
+    )
+    [note] = alternative_notes(payload)
+    assert "it fits, but in an older version, so ask whether that image is acceptable" in note
+    assert f"run select {LLAMA_ID} --tag 1.8.0-RTX --profile rtx-fp8 with" in note
+
+
+def test_an_alternative_newer_than_the_chosen_gpu_build_is_called_newer(tmp_path: Path) -> None:
+    """2.1.4 has no profile for the RTX PRO 6000, so select takes 1.8.0-RTX, the repository's tag
+    for this GPU. 2.0.13, a newer version than 1.8.0, fits with a faster profile: the offer and
+    the note call it newer, as it is beside the image chosen, never older."""
+    images = {
+        f"{LLAMA_ID}:2.1.4": meta(profile("h100-only")),
+        f"{LLAMA_ID}:1.8.0-RTX": meta(blackwell("rtx-bf16", "bf16", (), gpu_device=RTX_PRO_PCI)),
+        f"{LLAMA_ID}:2.0.13": meta(blackwell("fp8-tested", "fp8", (RTX_PRO_PCI,))),
+    }
+    code, payload, _ = run_select(tmp_path, select_routes(images, LLAMA_ID), env=rtx_pro_env())
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["image"], facts["image_choice"]["kind"]) == (
+        f"nvcr.io/{LLAMA_ID}:1.8.0-RTX",
+        "variant",
+    )
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.0.13",
+        "older",
+        True,
+    )
+    assert alternative["offer"] == (
+        "faster (fp8) and tested on this GPU, but in the newer image 2.0.13"
+    )
+    [note] = alternative_notes(payload)
+    assert "it fits, but in a newer version, so ask whether that image is acceptable" in note
+    assert f"run select {LLAMA_ID} --tag 2.0.13 --profile fp8-tested with" in note
+
+
+def test_a_precision_outside_the_order_in_the_chosen_image_does_not_hide_the_alternative(
+    tmp_path: Path,
+) -> None:
+    """2.1.4 fits with a bf16 profile and an int4 one, a precision the --prefer orders do not
+    list, which says nothing of speed: the nvfp4 profile of 2.0.13 is faster than the recommended
+    bf16 and is still offered. A recommended int4 profile gets no alternative."""
+    nvfp4 = meta(blackwell("nvfp4-tested", "nvfp4"))
+    newest = meta(blackwell("bf16-tested", "bf16"), blackwell("int4-tested", "int4"))
+    routes = b200_routes({f"{LLAMA_ID}:2.1.4": newest, f"{LLAMA_ID}:2.0.13": nvfp4})
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, env=b200_env())
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert [record["profile_id"] for record in facts["shortlist"]] == [
+        "bf16-tested",
+        "int4-tested",
+    ]
+    assert (facts["alternative"]["image"], facts["alternative"]["profile_id"]) == (
+        f"nvcr.io/{LLAMA_ID}:2.0.13",
+        "nvfp4-tested",
+    )
+    newest = meta(blackwell("int4-tested", "int4"))
+    routes = b200_routes({f"{LLAMA_ID}:2.1.4": newest, f"{LLAMA_ID}:2.0.13": nvfp4})
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, env=b200_env())
+    assert code == 0, payload
+    assert payload["facts"]["recommended"]["profile_id"] == "int4-tested"
+    assert payload["facts"]["alternative"] is None
+
+
+def test_an_image_the_note_could_not_pin_is_never_offered() -> None:
+    """The note names the alternative's image in a select command and the hand-off pins it: an
+    older line known only by its alias (`2.0`), a variant known only as latest, or a repository
+    whose id a command line cannot carry as one word is never named; a fixed build is."""
+    env = b200_env()
+    every = fit.FitOptions(top=nimselect.LIST_TOP)
+    chosen = fit.evaluate({"profiles": [blackwell("bf16", "bf16")]}, env, every)
+    faster = fit.evaluate({"profiles": [blackwell("nvfp4", "nvfp4")]}, env, every)
+
+    def entry(resource_id: str, tag: str, kind: str) -> dict[str, Any]:
+        image = f"nvcr.io/{resource_id}:{tag}"
+        return {"image": image, "resource_id": resource_id, "tag": tag, "kind": kind}
+
+    newest = entry(LLAMA_ID, "2.1.4", "newest")
+    for other in (
+        entry(LLAMA_ID, "2.0", "older"),
+        entry(SPARK_ID, "latest", "variant"),
+        entry(f"{SPARK_ID}-$(id)", "1.0.0", "variant"),
+    ):
+        checked = [newest, other]
+        assert nimselect.other_image_alternative(0, checked, [chosen, faster], "throughput") is None
+    older = entry(LLAMA_ID, "2.0.13", "older")
+    found = nimselect.other_image_alternative(0, [newest, older], [chosen, faster], "throughput")
+    assert found is not None
+    assert (found["image"], found["profile_id"]) == (older["image"], "nvfp4")
+    # the note checks the image again: an alternative named by an alias is dropped with its note
+    alias = entry(LLAMA_ID, "2.0", "older")
+    facts: dict[str, Any] = {
+        "source": "ngc",
+        "resource_id": LLAMA_ID,
+        "model": "meta/llama-3.1-8b-instruct",
+        "tag": "2.1.4",
+        "image": newest["image"],
+        "images_considered": [newest, alias],
+    }
+    aliased = {**found, "image": alias["image"]}
+    nimselect.add_fit_result(facts, {**chosen, "alternative": aliased}, env, "published", [])
+    assert facts["alternative"] is None
+    assert alternative_notes({"facts": facts}) == []
+
+
+def test_select_profile_hands_off_that_profile_alone_unconfirmed(tmp_path: Path) -> None:
+    out = tmp_path / "select.json"
+    code, payload, requested = run_on_spark(
+        tmp_path, "--tag", "2.1.6", "--profile", LIGHTNING_NVFP4, "--out", str(out)
+    )
+    assert code == 0, payload
+    assert (payload["state"], payload["next"]) == ("unknown", "ask_user")
+    facts = payload["facts"]
+    assert considered(payload) == [("2.1.6", "requested", "published", "unknown")]
+    best = facts["best_unconfirmed"]
+    assert (best["profile_id"], best["precision"], best["reasons"]) == (
+        LIGHTNING_NVFP4,
+        "nvfp4",
+        ["gpu_not_tested"],
+    )
+    assert (facts["recommended"], facts["shortlist"], facts["alternative"]) == (None, [], None)
+    assert [record["profile_id"] for record in facts["unconfirmed"]] == [LIGHTNING_NVFP4]
+    assert (facts["profiles_total"], facts["rejected"]["total"]) == (1, 0)
+    assert facts["handoff"] == {
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "image": f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "model_profile": LIGHTNING_NVFP4,
+        "verdict": "unknown",
+        "backend": "vllm",
+        "gpus": "device=0",
+        "gpu_ids": [0],
+        "gpu_count": 1,
+        "gpu_name": "NVIDIA GB10",
+        "confirm_with": "list-model-profiles",
+    }
+    assert (
+        f"Only the profile {LIGHTNING_NVFP4} was checked (--profile): this result names no "
+        "other profile of the image."
+    ) in facts["notes"]
+    assert fit.UNTESTED_NOTE in facts["notes"]
+    assert json.loads(out.read_text(encoding="utf-8")) == facts
+    # the older images, read for their test records, publish none here
+    assert [path for path in requested if path.startswith(METADATA_PATH)] == [
+        meta_key(LIGHTNING_ID, tag) for tag in ("2.1.6", "2.1.5", "2.1.4", "2.0.13")
+    ]
+    # the tested bf16 profile pinned the same way fits, ready for the confirm question
+    code, payload, _ = run_on_spark(tmp_path, "--tag", "2.1.6", "--profile", LIGHTNING_BF16)
+    assert (code, payload["state"], payload["next"]) == (0, "fits", "confirm_with_user")
+    assert payload["facts"]["handoff"]["model_profile"] == LIGHTNING_BF16
+
+
+def test_select_profile_the_image_lacks_is_profile_not_found(tmp_path: Path) -> None:
+    out = tmp_path / "select.json"
+    out.write_text('{"earlier": true}', encoding="utf-8")
+    short = LIGHTNING_NVFP4[:12]  # ids are matched in full
+    code, payload, _ = run_on_spark(
+        tmp_path, "--tag", "2.1.6", "--profile", short, "--out", str(out)
+    )
+    assert code == 2
+    assert (payload["ok"], payload["state"], payload["next"]) == (False, "select", "fix_errors")
+    [error] = payload["errors"]
+    assert error["code"] == "profile_not_found"
+    assert error["message"] == (
+        f"the metadata of nvcr.io/{LIGHTNING_ID}:2.1.6 has no profile {short} (ids are matched "
+        "in full)"
+    )
+    for named in ("facts.shortlist", "facts.unconfirmed", "facts.alternative"):
+        assert named in error["fix"]
+    [entry] = payload["facts"]["images_considered"]
+    assert (entry["metadata"], entry["verdict"], entry["error_code"]) == (
+        "published",
+        None,
+        "profile_not_found",
+    )
+    # the earlier result, whose hand-off still stands, is kept
+    assert json.loads(out.read_text(encoding="utf-8")) == {"earlier": True}
+
+
+def test_select_profile_without_a_tag_takes_the_first_image_that_has_it(tmp_path: Path) -> None:
+    routes = select_routes(
+        {
+            f"{LLAMA_ID}:2.1.4": FITS,
+            f"{SPARK_ID}:1.0.0-variant": OTHER_GPU,
+            f"{LLAMA_ID}:2.0.13": meta(profile("fits-older"), profile("fits-here")),
+        }
+    )
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, "--profile", "fits-older")
+    assert code == 0, payload
+    assert considered(payload) == [
+        ("2.1.4", "newest", "published", None),
+        ("1.0.0-variant", "variant", "published", None),
+        ("2.0.13", "older", "published", "fits"),
+        ("1.15.5", "older", "not_published", None),
+    ]
+    facts = payload["facts"]
+    codes = [item["error_code"] for item in facts["images_considered"]]
+    assert codes == ["profile_not_found", "profile_not_found", None, None]
+    assert [record["profile_id"] for record in facts["shortlist"]] == ["fits-older"]
+    assert facts["handoff"]["model_profile"] == "fits-older"
+    assert facts["image_choice"]["reason"] == (
+        "older version: the newer images checked are not confirmed to fit (2.1.4: no profile "
+        "with the id asked for (--profile); llama-3.1-8b-instruct-dgx-spark:1.0.0-variant: no "
+        "profile with the id asked for (--profile))"
+    )
+    # no image has it: profile_not_found names the images that publish profiles but not that one
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, "--profile", "nowhere")
+    assert code == 2, payload
+    [error] = payload["errors"]
+    assert error["code"] == "profile_not_found"
+    for image in (f"{LLAMA_ID}:2.1.4", f"{SPARK_ID}:1.0.0-variant", f"{LLAMA_ID}:2.0.13"):
+        assert f"nvcr.io/{image}" in error["message"]
+    assert "1.15.5" not in error["message"]  # it publishes no profile at all
+
+
+@pytest.mark.parametrize("value", ["", "920207996e4e 0", "$(id)", "920207996e4e;id"])
+def test_select_profile_is_one_id(tmp_path: Path, value: str) -> None:
+    env_file = write_env(tmp_path, spark_env())
+    code, payload = run_cli(
+        "nimselect.py",
+        "select",
+        LIGHTNING_ID,
+        "--env",
+        str(env_file),
+        "--profile",
+        value,
+        direct=True,
+    )
+    assert code == 2
+    [error] = payload["errors"]
+    assert error["code"] == "bad_input" and "--profile" in error["message"]
+
+
+def test_select_help_says_when_to_use_profile() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPTS / "nimselect.py"), "select", "--help"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = " ".join(proc.stdout.split())
+    assert "[--profile ID]" in text
+    assert "Use it when the user takes facts.alternative" in text
+    assert "--tag TAG --profile ID" in text
+
+
+def test_fit_offers_the_alternative_with_the_select_that_pins_it(tmp_path: Path) -> None:
+    env_file = write_env(tmp_path, spark_env())
+    with serve(lightning_routes()) as server:
+        code, payload = run_cli(
+            "nimselect.py",
+            "fit",
+            LIGHTNING_ID,
+            "--tag",
+            "2.1.6",
+            "--env",
+            str(env_file),
+            env=ngc_env(server),
+        )
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["recommended"]["profile_id"], facts["alternative"]["profile_id"]) == (
+        LIGHTNING_BF16,
+        LIGHTNING_NVFP4,
+    )
+    # fit checks one image: its own profile, unconfirmed, with no image kind
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        None,
+        False,
+    )
+    pinned = f"run select {LIGHTNING_ID} --tag 2.1.6 --profile {LIGHTNING_NVFP4}"
+    assert sum(f"{pinned} with the other options as before, and" in n for n in facts["notes"]) == 1
+    # select takes no --metadata-file: the note says to drop it
+    published = fixture("ngc", "metadata-nemotron-3.5-lightning-30b-a3b-2.1.6.json")
+    with serve(lightning_routes()) as server:
+        code, payload = run_cli(
+            "nimselect.py",
+            "fit",
+            LIGHTNING_ID,
+            "--tag",
+            "2.1.6",
+            "--env",
+            str(env_file),
+            "--metadata-file",
+            str(published),
+            env=ngc_env(server),
+        )
+    assert code == 0, payload
+    assert (payload["facts"]["metadata"], payload["facts"]["alternative"]["profile_id"]) == (
+        "file",
+        LIGHTNING_NVFP4,
+    )
+    kept = (
+        f"{pinned} with the other options as before but --metadata-file (select reads the "
+        "metadata NGC publishes), and"
+    )
+    assert sum(kept in note for note in payload["facts"]["notes"]) == 1
+
+
+def test_select_profile_keeps_the_gpu_type_of_the_select_it_came_from(tmp_path: Path) -> None:
+    """A host with the GB10 (GPU 0) and two RTX PRO 4500 (GPUs 1 and 2): the nvfp4 profile is
+    untested on both types, and on its own the type with more GPUs would win. The select pinned
+    to it hands it off on GPU 0, the GB10 the first select chose and offered it for."""
+    rtx = {
+        **spark_env()["groups"][0],
+        "name": "NVIDIA RTX PRO 4500 Blackwell Server Edition",
+        "pci_device_id": "2c3a:10de",
+        "pci_device_ids": ["2c3a:10de"],
+        "memory_mib": 32623,
+        "memory_gb": 34.2,
+        "unified_memory": False,
+        "compute_capability": "12.0",
+        "count": 2,
+        "idle": 2,
+        "indices": [1, 2],
+        "idle_indices": [1, 2],
+    }
+    env = {**spark_env(), "groups": [spark_env()["groups"][0], rtx]}
+    routes = lightning_routes()
+    code, payload, _ = run_select(tmp_path, routes, LIGHTNING_ID, "--tag", "2.1.6", env=env)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["handoff"]["gpus"], facts["alternative"]["profile_id"]) == (
+        "device=0",
+        LIGHTNING_NVFP4,
+    )
+    code, payload, _ = run_select(
+        tmp_path, routes, LIGHTNING_ID, "--tag", "2.1.6", "--profile", LIGHTNING_NVFP4, env=env
+    )
+    assert code == 0, payload
+    facts = payload["facts"]
+    handoff = facts["handoff"]
+    assert (handoff["model_profile"], handoff["verdict"], handoff["gpus"], handoff["gpu_name"]) == (
+        LIGHTNING_NVFP4,
+        "unknown",
+        "device=0",
+        "NVIDIA GB10",
+    )
+    assert (
+        f"Only the profile {LIGHTNING_NVFP4} was checked (--profile), on the GPU type select picks "
+        "without it (NVIDIA GB10): this result names no other profile of the image."
+    ) in facts["notes"]
+    # the summary of each GPU type names its PCI ids too
+    assert [g["pci_device_ids"] for g in facts["environment_summary"]["groups"]] == [
+        ["2e12:10de"],
+        ["2c3a:10de"],
+    ]
+
+
+def test_select_profile_names_an_image_whose_metadata_could_not_be_read(tmp_path: Path) -> None:
+    """No image read has the id, but one could not be read: the error says so, never only that
+    the id is wrong."""
+    failure = (500, {"requestStatus": {"statusCode": "INTERNAL_ERROR", "requestId": "req-500"}})
+    routes = select_routes(
+        {
+            f"{LLAMA_ID}:2.1.4": failure,
+            f"{SPARK_ID}:1.0.0-variant": OTHER_GPU,
+            f"{LLAMA_ID}:2.0.13": FITS,
+        }
+    )
+    code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, "--profile", "nowhere")
+    assert code == 2, payload
+    [error] = payload["errors"]
+    assert error["code"] == "profile_not_found"
+    assert error["message"] == (
+        f"the metadata of nvcr.io/{SPARK_ID}:1.0.0-variant, nvcr.io/{LLAMA_ID}:2.0.13 has no "
+        "profile nowhere (ids are matched in full); the metadata of "
+        f"nvcr.io/{LLAMA_ID}:2.1.4 could not be read (see facts.images_considered[].error), so "
+        "whether it has that profile is not known"
+    )
+    assert "run the same select again later" in error["fix"]
+
+
+def test_an_alternative_whose_id_a_command_line_cannot_carry_is_not_offered() -> None:
+    """The note puts the id in a select command: an id with shell characters is never offered."""
+    tested = {
+        "profile_id": "tested",
+        "precision": "bf16",
+        "min_vram_per_device_gb": 20.0,
+        "tested_gpu_devices": [H100_PCI],
+    }
+    untested = {**tested, "profile_id": "$(id)", "precision": "fp8", "tested_gpu_devices": []}
+    env = h100_env()
+    result = fit.evaluate({"profiles": [tested, untested]}, env, fit.FitOptions())
+    assert result["alternative"]["profile_id"] == "$(id)"
+    facts: dict[str, Any] = {
+        "source": "ngc",
+        "resource_id": LLAMA_ID,
+        "model": "meta/llama-3.1-8b-instruct",
+        "tag": "2.1.4",
+        "image": f"nvcr.io/{LLAMA_ID}:2.1.4",
+    }
+    nimselect.add_fit_result(facts, result, env, "published", [])
+    assert facts["alternative"] is None
+    assert not any(note.startswith("facts.alternative") for note in facts["notes"])
+    assert facts["handoff"]["model_profile"] == "tested"
+    # nor one whose repository or tag the same command line cannot carry as one word
+    plain = {**untested, "profile_id": "fp8"}
+    result = fit.evaluate({"profiles": [tested, plain]}, env, fit.FitOptions())
+    assert result["alternative"]["profile_id"] == "fp8"
+    for changes in ({"resource_id": f"{LLAMA_ID}$(id)"}, {"tag": "2.1.4;id"}, {}):
+        facts = {"source": "ngc", "model": "meta/llama-3.1-8b-instruct", **changes}
+        facts.setdefault("resource_id", LLAMA_ID)
+        facts.setdefault("tag", "2.1.4")
+        facts["image"] = f"nvcr.io/{facts['resource_id']}:{facts['tag']}"
+        nimselect.add_fit_result(facts, result, env, "published", [])
+        offered = facts["alternative"] is not None
+        assert offered == (not changes), changes
+        assert any(note.startswith("facts.alternative") for note in facts["notes"]) == offered
+
+
+def test_a_confirmed_alternative_names_an_image_select_checked() -> None:
+    """The select in the note of a confirmed alternative takes its image's repository and tag from
+    facts.images_considered: one that names an image select did not check is never offered."""
+    tested = {
+        "profile_id": "tested",
+        "precision": "bf16",
+        "min_vram_per_device_gb": 20.0,
+        "tested_gpu_devices": [H100_PCI],
+    }
+    env = h100_env()
+    result = fit.evaluate({"profiles": [tested]}, env, fit.FitOptions())
+    older = f"nvcr.io/{LLAMA_ID}:2.0.13"
+    offer = "faster (fp8) and tested on this GPU, but in the older image 2.0.13"
+    elsewhere = {"image": older, "kind": "older", "confirmed": True, **result["recommended"]}
+    elsewhere.update(profile_id="fp8-older", precision="fp8", offer=offer)
+    base: dict[str, Any] = {
+        "source": "ngc",
+        "resource_id": LLAMA_ID,
+        "model": "meta/llama-3.1-8b-instruct",
+        "tag": "2.1.4",
+        "image": f"nvcr.io/{LLAMA_ID}:2.1.4",
+    }
+    entry = {"image": older, "resource_id": LLAMA_ID, "tag": "2.0.13", "kind": "older"}
+    with_older = {**result, "alternative": elsewhere}
+    facts = {**base, "images_considered": [entry]}
+    nimselect.add_fit_result(facts, with_older, env, "published", [], "newest")
+    assert facts["alternative"] == elsewhere
+    [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
+    assert f"run select {LLAMA_ID} --tag 2.0.13 --profile fp8-older with the other" in note
+    facts = {**base, "images_considered": []}
+    nimselect.add_fit_result(facts, with_older, env, "published", [], "newest")
+    assert facts["alternative"] is None
+    assert not any(note.startswith("facts.alternative") for note in facts["notes"])
+
+
 # --- China NIM distributors (CNDs) ------------------------------------------------------------
 
 LICHAN_REPO = "io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b"
@@ -2465,6 +3708,48 @@ def test_fit_a_lichan_image_hands_off_that_image(tmp_path: Path) -> None:
         QWEN35_NGC,
         "version_label",
     )
+
+
+def test_a_cnd_alternative_is_pinned_on_the_cnd_image_and_its_own_tag(tmp_path: Path) -> None:
+    """On a CND select checks one image, so the alternative is always a profile of that image,
+    unconfirmed. The note on facts.alternative names the CND repository and the CND tag, never the
+    NGC build; the select it names hands off the CND image with that profile, unconfirmed."""
+    awq = {"profile_id": "awq", "precision": "int4_awq", "min_vram_per_device_gb": 20.0}
+    routes = lichan_routes(metadata=meta(profile("fits-here"), awq))
+    code, payload, _ = run_cnd(tmp_path, routes, "select", LICHAN_IMAGE)
+    assert code == 0, payload
+    facts = payload["facts"]
+    assert (facts["recommended"]["profile_id"], facts["alternative"]["profile_id"]) == (
+        "fits-here",
+        "awq",
+    )
+    alternative = facts["alternative"]
+    assert (alternative["image"], alternative["kind"], alternative["confirmed"]) == (
+        LICHAN_IMAGE,
+        "requested",
+        False,
+    )
+    [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
+    assert f"run select {LICHAN_REPO} --tag 1.0.0 --profile awq " in note
+    code, payload, _ = run_cnd(
+        tmp_path, routes, "select", LICHAN_REPO, "--tag", "1.0.0", "--profile", "awq"
+    )
+    assert code == 0, payload
+    handoff = payload["facts"]["handoff"]
+    assert (handoff["image"], handoff["model_profile"], handoff["verdict"]) == (
+        LICHAN_IMAGE,
+        "awq",
+        "unknown",
+    )
+    # a CND image listed only as latest has no tag to pin yet: the user gives its own first
+    awq_too = {**tgcr_routes(), meta_key(QWEN36_ID, "1.7.0-variant"): meta(profile("x"), awq)}
+    code, payload, _ = run_cnd(tmp_path, awq_too, "select", "qwen3.6-27b", "--source", "tgcr")
+    assert code == 0, payload
+    assert payload["facts"]["handoff"]["image"] is None
+    assert payload["facts"]["alternative"]["image"] is None  # never IMAGE:latest
+    [note] = [note for note in payload["facts"]["notes"] if note.startswith("facts.alternative")]
+    assert "once the user gives the image's own version tag" in note
+    assert "--profile awq" in note and "--tag" not in note
 
 
 def test_a_public_ngc_url_label_comes_first(tmp_path: Path) -> None:
@@ -3024,3 +4309,19 @@ def test_only_locate_checks_google_and_nothing_sends_credentials(tmp_path: Path)
         sent = [{key.lower(): value for key, value in item.items()} for item in server.headers]
     assert all("authorization" not in headers and "cookie" not in headers for headers in sent)
     assert not any("secret-key" in value for headers in sent for value in headers.values())
+
+
+def test_a_list_row_ignores_notes_when_it_looks_for_fewer_gpus() -> None:
+    """A note (tested_in_other_image, pci_inferred) leaves no check open: a 1-GPU profile with the
+    same open check as the best unknown one is the row's profile, not the 8-GPU one."""
+
+    def record(pid: str, gpus: int, reasons: list[str]) -> dict[str, object]:
+        return {"profile_id": pid, "tier": "tested", "reasons": reasons, "gpus_required": gpus,
+                "precision": "nvfp4", "backend": "vllm", "verdict": "unknown"}  # fmt: skip
+
+    best = record("eight", 8, ["vram_not_recorded"])
+    one = record("one", 1, ["vram_not_recorded", "tested_in_other_image"])
+    other = record("other", 1, ["vram_not_recorded", "driver_unknown"])
+    result = {"verdict": "unknown", "best_unconfirmed": best, "unconfirmed": [best, one, other]}
+    row = nimselect.row_profile(result)
+    assert row is not None and row["profile_id"] == "one"

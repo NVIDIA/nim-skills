@@ -7,8 +7,9 @@
 
 nimselect.py runs the list: it reads the catalog of the source (NGC, or one China NIM distributor)
 and checks the images select checks for every model (on NGC the newest; when it does not fit, the
-hardware variants and older versions) with select's own tag, fit and ranking code. This module
-holds the parts that send no request:
+hardware variants and older versions; and every image of the repository select checks when the
+tests they record for the same profile ids could change the row, as select counts them) with
+select's own tag, fit and ranking code. This module holds the parts that send no request:
 - which catalog entries are models to list: the skill's own name lists (NON_LLM, MODEL_FREE,
   NOT_A_NIM, written from the NGC, TGC, TuringCM and Lichan catalogs of 2026-11-11), the catalog's
   or the labels' category, and production branches; after the metadata read, the profiles'

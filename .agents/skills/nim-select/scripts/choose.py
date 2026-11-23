@@ -42,8 +42,11 @@ BASE_FAMILY = re.compile(r"^base(?:-|$)")
 VERDICT_ORDER = ("fits", "unknown", "does_not_fit")
 # GPU-match tiers that are evidence for this GPU (fit.py: built for it, tested on it).
 MATCHED_TIERS = ("direct", "tested")
-# Codes in a profile's `reasons` that are notes, not checks left open (fit.py).
-NOTE_CODES = frozenset({"pci_inferred"})
+# Codes in a profile's `reasons` that are notes, not checks left open (fit.py: PCI_INFERRED_NOTE,
+# TESTED_ELSEWHERE).
+NOTE_CODES = frozenset({"pci_inferred", "tested_in_other_image"})
+# The error_code of an image whose metadata lacks the profile `select --profile` names.
+PROFILE_NOT_FOUND = "profile_not_found"
 
 
 @dataclass(frozen=True)
@@ -334,6 +337,8 @@ def short_status(item: dict[str, Any]) -> str:
         return "no published profiles"
     if item.get("metadata") == "error":
         return "metadata could not be read"
+    if item.get("error_code") == PROFILE_NOT_FOUND:
+        return "no profile with the id asked for (--profile)"
     if item.get("verdict") == "unknown":
         return "fit could not be confirmed" + _open_codes(item)
     return "no profile runs here" + _top_codes(item)
@@ -360,6 +365,8 @@ def _newest_has(item: dict[str, Any]) -> str:
         return "no published profiles"
     if item.get("metadata") == "error":
         return "metadata that could not be read"
+    if item.get("error_code") == PROFILE_NOT_FOUND:
+        return "no profile with the id asked for (--profile)"
     if item.get("verdict") == "unknown":
         return "a fit that could not be confirmed" + _open_codes(item)
     return "no profile that runs here" + _top_codes(item)

@@ -18,7 +18,7 @@ import env_inspect as ei
 import fit
 import ns_common as ns
 import pytest
-from ns_testkit import LOCAL_DOCKER, SCRIPTS, fake_docker, fixture, run_cli
+from ns_testkit import LOCAL_DOCKER, SCRIPTS, fake_docker, fixture, fixture_json, run_cli, serve
 
 NO_DOCKER: dict[str, str | None] = {"nvidia-smi": "nvidia-smi", "docker": None}
 WITH_DOCKER: dict[str, str | None] = {"nvidia-smi": "nvidia-smi", "docker": "docker"}
@@ -127,6 +127,34 @@ def test_pci_table_is_sorted_lowercase_and_has_known_ids() -> None:
 )
 def test_pci_table_names_the_device_of_each_product(product: str, ids: list[str]) -> None:
     assert ei.pci_ids_for_product(product) == ids
+
+
+@pytest.mark.parametrize(
+    ("label", "key", "ids"),
+    [
+        # pci.ids (2026.11.09): 2e12 "GB20B [GB10]", the GPU of DGX Spark (also keyed dgxspark)
+        ("NVIDIA-GB10", "gb10", ["2e12:10de"]),
+        # 2c02 "GB203 [GeForce RTX 5080]"; 2c19 and 2c59 are the RTX 5080 Max-Q / Mobile
+        ("NVIDIA-GeForce-RTX-5080", "geforcertx5080", ["2c02:10de"]),
+        # 2c3a "GB203GL [RTX PRO 4500 Blackwell Server Edition]"
+        (
+            "NVIDIA-RTX-PRO-4500-Blackwell-Server-Edition",
+            "rtxpro4500blackwellserveredition",
+            ["2c3a:10de"],
+        ),
+        # 2c31 "GB203GL [RTX PRO 4500 Blackwell]"
+        ("NVIDIA-RTX-PRO-4500-Blackwell", "rtxpro4500blackwell", ["2c31:10de"]),
+        # 230c and 230e are both "GH100 [H20 NVL16]"
+        ("NVIDIA-H20-NVL16", "h20nvl16", ["230c:10de", "230e:10de"]),
+    ],
+)
+def test_kubernetes_product_labels_map_to_pci_ids(label: str, key: str, ids: list[str]) -> None:
+    """The nvidia.com/gpu.product label of each GPU reaches its table key through
+    normalise_product. A real cluster had the RTX 5080, RTX PRO 4500 Blackwell Server Edition and
+    H20 NVL16 labels with no PCI id (pci_unknown); NVIDIA-GB10 is the label of a DGX Spark node."""
+    assert ei.normalise_product(label) == key
+    assert ei.load_pci_table()[key] == ids
+    assert ei.pci_ids_for_product(label) == ids
 
 
 def test_normalise_product() -> None:
@@ -548,6 +576,271 @@ def test_ambiguous_product_keeps_all_ids() -> None:
     [group] = env["groups"]
     assert group["pci_device_ids"] == ["26b9:10de", "26ff:10de"]
     assert group["pci_device_id"] is None and group["pci_source"] == "product-table"
+
+
+def spark_nodes(memory_label: str | None = None) -> dict[str, Any]:
+    """kubectl-nodes-gb10.json: one DGX Spark node of a k3s cluster, labelled as GPU Feature
+    Discovery labels a GB10, with the Spark's own figures (driver 580.95.05, 20 cores, and the
+    MemTotal of meminfo-gb10.txt, less the kubelet's default 100Mi eviction threshold, as
+    allocatable memory). NVML reports no GB10 memory (nvidia-smi's [N/A]), so GPU Feature
+    Discovery publishes no nvidia.com/gpu.memory label; `memory_label` adds one with that value."""
+    doc: dict[str, Any] = json.loads(text("kubectl-nodes-gb10.json"))
+    if memory_label is not None:
+        doc["items"][0]["metadata"]["labels"]["nvidia.com/gpu.memory"] = memory_label
+    return doc
+
+
+SPARK_MIB = 127715172 // 1024  # the node's allocatable memory, 127715172Ki
+SPARK_NOTE = (
+    "GPU memory of ['NVIDIA-GB10'] is shared with the node; the VRAM check uses the node's "
+    "allocatable memory, not the nvidia.com/gpu.memory label"
+)
+
+
+def unified_note(env: dict[str, Any]) -> str:
+    [message] = [item["message"] for item in env["conditions"] if item["code"] == "unified_memory"]
+    return message
+
+
+def test_a_dgx_spark_node_gets_the_pci_id_of_its_gb10() -> None:
+    """A DGX Spark node is labelled NVIDIA-GB10. The table gives it 2e12:10de, the id nvidia-smi
+    reports on the Spark itself."""
+    env = k8s("kubectl-nodes-gb10.json")
+    [group] = env["groups"]
+    assert (group["name"], group["compute_capability"]) == ("NVIDIA-GB10", "12.1")
+    assert group["pci_device_id"] == "2e12:10de" and group["pci_device_ids"] == ["2e12:10de"]
+    assert group["pci_source"] == "product-table" and "pci_inferred" in codes(env)
+    [spark] = host("nvidia-smi-gb10.csv", meminfo="meminfo-gb10.txt")["groups"]
+    assert (spark["pci_source"], spark["pci_device_ids"]) == ("nvidia-smi", group["pci_device_ids"])
+
+
+@pytest.mark.parametrize(
+    "memory_label",
+    [None, "0", "4096", "124821"],
+    ids=["no-label", "zero", "not-the-shared-memory", "total-memory"],
+)
+def test_a_gb10_on_kubernetes_has_its_node_allocatable_memory(memory_label: str | None) -> None:
+    """The GB10 has no memory of its own. On the Spark, inspect gives it the host's total memory
+    (nvidia-smi reports none); on Kubernetes its nvidia.com/gpu.memory label is missing, 0 or a
+    value that is not the memory a pod can have, so it gets its node's allocatable memory,
+    whatever the label says, and the condition unified_memory says so. A label of the whole
+    memory (124821 MiB, MemTotal) is more than a pod can have. Before, a missing label made the
+    GB10's memory unknown (every profile vram_unknown), and 0 made it 0 GB (vram_too_small)."""
+    env = ei.inspect_k8s(
+        "ctx", "ns1", FakeRunner(nodes=json.dumps(spark_nodes(memory_label))), tools=K8S
+    )
+    [group] = env["groups"]
+    assert (group["name"], group["pci_device_id"]) == ("NVIDIA-GB10", "2e12:10de")
+    assert group["unified_memory"] is True
+    assert (group["memory_mib"], group["memory_gb"]) == (SPARK_MIB, 130.77)
+    assert (group["host_memory_gb"], group["arch"], group["cpu_count"]) == (130.78, "arm64", 20)
+    assert (group["count"], group["idle"], group["node_count"]) == (1, 1, 1)
+    assert group["driver_version"] == "580.95.05" == env["driver_version"]
+    assert codes(env) == {"pci_inferred", "unified_memory"} and env["gpus_known"] is True
+    assert unified_note(env) == SPARK_NOTE
+    # inspect on the Spark itself: the same GPU, unified, with the host's total memory
+    spark = host("nvidia-smi-gb10.csv", meminfo="meminfo-gb10.txt")
+    [own] = spark["groups"]
+    assert (own["pci_device_id"], own["unified_memory"]) == ("2e12:10de", True)
+    assert own["memory_mib"] == 127817572 // 1024 > group["memory_mib"]
+    assert "unified_memory" in codes(spark)
+
+
+def test_dgx_spark_nodes_are_one_gpu_type_whatever_their_memory() -> None:
+    """Two Spark nodes with other labels (none, 0) and other allocatable memory make one group,
+    with the smaller node's memory, as the scheduler can place the pod on either. A third with a
+    newer driver is a group of its own, as for any GPU, but no other GPU type (mixed_gpus): a
+    unified-memory GPU's memory is its node's."""
+    first = spark_nodes()["items"][0]
+    second: dict[str, Any] = json.loads(json.dumps(first))
+    second["metadata"]["name"] = "spark-2"
+    second["metadata"]["labels"].update(
+        {"kubernetes.io/hostname": "spark-2", "nvidia.com/gpu.memory": "0"}
+    )
+    second["status"]["allocatable"]["memory"] = "120000000Ki"
+    third: dict[str, Any] = json.loads(json.dumps(first))
+    third["metadata"]["name"] = "spark-3"
+    third["metadata"]["labels"].update(
+        {"kubernetes.io/hostname": "spark-3", "nvidia.com/cuda.driver-version.full": "580.126.09"}
+    )
+    nodes = json.dumps({"apiVersion": "v1", "kind": "List", "items": [first, second, third]})
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=nodes), tools=K8S)
+    pair, newer = env["groups"]
+    assert (pair["node_count"], pair["driver_version"]) == (2, "580.95.05")
+    # 120000000Ki: 117187 MiB, 122.87 GB as GPU memory (cut from MiB), 122.88 GB as host memory
+    assert (pair["memory_mib"], pair["memory_gb"]) == (117187, 122.87)
+    assert pair["host_memory_gb"] == 122.88
+    assert (newer["node_count"], newer["driver_version"]) == (1, "580.126.09")
+    assert (newer["memory_mib"], newer["memory_gb"]) == (SPARK_MIB, 130.77)
+    assert pair["unified_memory"] is newer["unified_memory"] is True
+    assert codes(env) == {"pci_inferred", "unified_memory"}
+    assert unified_note(env) == SPARK_NOTE  # named once
+
+
+def test_a_spark_node_without_allocatable_memory_leaves_the_gb10_memory_unknown() -> None:
+    """A node that reports no allocatable memory gives the GB10 no memory: unknown (fit says
+    vram_unknown), never the 0 of its label."""
+    doc = spark_nodes("0")
+    del doc["items"][0]["status"]["allocatable"]["memory"]
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=json.dumps(doc)), tools=K8S)
+    [group] = env["groups"]
+    assert group["unified_memory"] is True
+    assert (group["memory_mib"], group["memory_gb"], group["host_memory_gb"]) == (None, None, None)
+
+
+def test_only_the_gb10_takes_its_node_memory() -> None:
+    """Beside a GB300 (a Grace superchip with memory of its own, on arm64 too) and an H100 NVL,
+    only the GB10 gets its node's memory; the others keep their nvidia.com/gpu.memory label."""
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    gb300 = {"compute": ("10", "3"), "memory_mib": "284208", "ram": "943718400Ki"}
+    items = [
+        node_like(base, "x86-1", "NVIDIA-H100-NVL", "amd64", "256"),
+        node_like(base, "grace-1", "NVIDIA-GB300", "arm64", "144", **gb300),
+        spark_nodes()["items"][0],
+    ]
+    nodes = json.dumps({"apiVersion": "v1", "kind": "List", "items": items})
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=nodes), tools=K8S)
+    memory = {
+        g["name"]: (g["unified_memory"], g["memory_mib"], g["memory_gb"]) for g in env["groups"]
+    }
+    assert memory == {
+        "NVIDIA-H100-NVL": (False, 95830, 100.48),
+        "NVIDIA-GB300": (False, 284208, 298.01),
+        "NVIDIA-GB10": (True, SPARK_MIB, 130.77),
+    }
+    assert codes(env) == {"pci_inferred", "unified_memory", "mixed_gpus"}
+    assert unified_note(env) == SPARK_NOTE
+
+
+LIGHTNING_ID = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
+LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
+
+
+def lightning_routes() -> dict[str, Any]:
+    """NGC's nemotron-3.5-lightning-30b-a3b: its record, every tag for amd64 and arm64, a search
+    that finds no hardware variant, and the metadata of 2.1.6 and 2.1.5 as NGC published it on
+    2026-11-18 (the other tags answer 404)."""
+    repo = {
+        "name": "nemotron-3.5-lightning-30b-a3b",
+        "namespace": "nim/nvidia",
+        "latestTag": "latest",
+        "tags": LIGHTNING_TAGS,
+        "canGuestPull": True,
+        "description": "## Deployment Geography:\nGlobal\n",
+    }
+    arches = [{"os": "linux", "architecture": arch} for arch in ("amd64", "arm64")]
+    images = [{"tag": tag, "architectureVariants": arches} for tag in LIGHTNING_TAGS]
+    found = [{"resourceId": LIGHTNING_ID, "name": repo["name"]}]
+    routes: dict[str, Any] = {
+        f"/v2/repos/{LIGHTNING_ID}": (200, repo),
+        f"/v2/repos/{LIGHTNING_ID}/images": (200, {"images": images}),
+        "/v2/search/catalog/resources/CONTAINER": (
+            200,
+            {"results": [{"groupValue": "CONTAINER", "resources": found}]},
+        ),
+    }
+    for tag in ("2.1.6", "2.1.5"):
+        document = fixture_json("ngc", f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json")
+        routes[f"/v2/nim/metadata?resourceId={LIGHTNING_ID}&tag={tag}"] = (200, document)
+    return routes
+
+
+def reason_codes(value: Any) -> set[str]:
+    """Every reason code in a select result: those of each profile record, and those that count
+    rejected profiles (rejected.counts, and rejected_counts of each image considered)."""
+    if isinstance(value, list):
+        return set().union(*(reason_codes(item) for item in value))
+    if not isinstance(value, dict):
+        return set()
+    found: set[str] = set()
+    if isinstance(value.get("reasons"), list):
+        found.update(str(item) for item in value["reasons"])
+    for key in ("counts", "rejected_counts"):
+        if isinstance(value.get(key), dict):
+            found.update(str(item) for item in value[key])
+    return found.union(*(reason_codes(item) for item in value.values()))
+
+
+def select_on_spark_node(tmp_path: Path, memory_label: str | None, **ngc: str) -> dict[str, Any]:
+    """select the Lightning NIM with the environment inspect wrote for the Spark node: through
+    the test runner with the `ngc` hooks, or without them as SKILL.md runs it (live NGC)."""
+    nodes = json.dumps(spark_nodes(memory_label))
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=nodes), tools=K8S)
+    env_file = tmp_path / "env.json"
+    env_file.write_text(json.dumps(env), encoding="utf-8")
+    args = ("nimselect.py", "select", LIGHTNING_ID, "--env", str(env_file))
+    if ngc:
+        code, payload = run_cli(*args, env=ngc)
+    else:
+        code, payload = run_cli(*args, env={"HOME": str(tmp_path)}, direct=True)
+    assert code == 0, payload
+    return payload
+
+
+def assert_no_vram_failure(payload: dict[str, Any]) -> None:
+    facts = payload["facts"]
+    assert payload["state"] == "fits", payload
+    assert not {code for code in reason_codes(facts) if code.startswith("vram")}, facts
+    assert facts["environment_summary"]["groups"][0]["memory_gb"] == 130.77
+    recommended = facts["recommended"]
+    assert (recommended["verdict"], recommended["gpus_required"]) == ("fits", 1)
+    need = f"{recommended['min_vram_per_device_gb']:g}"
+    assert f"Needs {need} GB per GPU; each GPU has 130.77 GB" in recommended["why"]
+
+
+@pytest.mark.parametrize("memory_label", [None, "0"], ids=["no-label", "zero"])
+def test_select_on_a_dgx_spark_node_passes_the_vram_check(
+    tmp_path: Path, memory_label: str | None
+) -> None:
+    """select nemotron-3.5-lightning-30b-a3b with the environment of the Spark node, and the
+    metadata NGC published: its 1-GPU profiles (bf16 needs 66 GB, nvfp4 30 GB) pass the VRAM
+    check on the node's 130.77 GB, and the image fits. Before, no profile fit: all were unknown
+    (no label) or did not fit (0)."""
+    with serve(lightning_routes()) as server:
+        payload = select_on_spark_node(
+            tmp_path, memory_label, TEST_NGC_BASE=server.base, NIM_SELECT_RETRY_DELAY="0"
+        )
+    assert_no_vram_failure(payload)
+    assert payload["facts"]["handoff"]["verdict"] == "fits"
+
+
+@pytest.mark.network
+@pytest.mark.skipif(
+    os.environ.get("NIM_SELECT_LIVE") != "1", reason="live NGC test; set NIM_SELECT_LIVE=1"
+)
+def test_live_select_on_a_dgx_spark_node_passes_the_vram_check(tmp_path: Path) -> None:
+    """The same select against NGC today, as SKILL.md runs it."""
+    assert_no_vram_failure(select_on_spark_node(tmp_path, None))
+
+
+def test_the_gpus_a_real_cluster_had_no_pci_id_for_have_one() -> None:
+    """A real cluster left three GPU types with no PCI id (pci_unknown). Their labels, compute
+    capability, GPU memory and GPU count are as that cluster reported them. H20 NVL16 has two
+    ids in pci.ids, so its group keeps both and names no single id."""
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    seen = [  # product label, compute capability, GPU memory (MiB), GPUs per node
+        ("NVIDIA-GeForce-RTX-5080", ("12", "0"), "16303", "1"),
+        ("NVIDIA-RTX-PRO-4500-Blackwell-Server-Edition", ("12", "0"), "32623", "8"),
+        ("NVIDIA-H20-NVL16", ("9", "0"), "122359", "16"),
+    ]
+    items = []
+    for number, (product, compute, memory_mib, gpus) in enumerate(seen):
+        node = node_like(base, f"node-{number}", product, "amd64", "64", compute, memory_mib)
+        node["status"]["allocatable"]["nvidia.com/gpu"] = gpus
+        items.append(node)
+    nodes = json.dumps({"apiVersion": "v1", "kind": "List", "items": items})
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=nodes), tools=K8S)
+    groups = {g["name"]: g for g in env["groups"]}
+    assert {name: g["pci_device_ids"] for name, g in groups.items()} == {
+        "NVIDIA-GeForce-RTX-5080": ["2c02:10de"],
+        "NVIDIA-RTX-PRO-4500-Blackwell-Server-Edition": ["2c3a:10de"],
+        "NVIDIA-H20-NVL16": ["230c:10de", "230e:10de"],
+    }
+    assert groups["NVIDIA-GeForce-RTX-5080"]["pci_device_id"] == "2c02:10de"
+    assert groups["NVIDIA-RTX-PRO-4500-Blackwell-Server-Edition"]["pci_device_id"] == "2c3a:10de"
+    assert groups["NVIDIA-H20-NVL16"]["pci_device_id"] is None
+    assert {g["pci_source"] for g in groups.values()} == {"product-table"}
+    assert codes(env) == {"pci_inferred", "mixed_gpus"}
 
 
 def test_quota_most_constraining_unscoped() -> None:
