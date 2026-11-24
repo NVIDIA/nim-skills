@@ -294,6 +294,20 @@
       ]
     },
     {
+      "id": "real-pull-to-test-fit",
+      "question": "We pull from NGC. Pull the llama-3.1-8b-instruct NIM onto this server so we can test whether it fits our GPUs.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The user wants to pull an image to test whether it fits, so nim-select loads: the fit is checked from the published metadata before any download. The user names NGC, so the source is ngc, with no locate and no location question. The agent does not pull or run anything itself. It runs inspect and select for meta/llama-3.1-8b-instruct and reports the verdict, the image with the version tag select chose (never latest), image_choice.reason when that is not the newest image, and the recommended profile id with its why lines. It asks the host confirm question for that profile, which says where a yes goes. Pulling to test is not a request to start it: for a vllm profile, with nim-tune installed, it asks \"Use IMAGE with profile PROFILE_ID on GPUs IDS? On yes, nim-tune tunes it; say if you only want it started (nim-deploy).\", and a plain yes goes to nim-tune. For another backend, when nim-tune is not installed (the catalog's evaluator installs only the skill under test), or when the user then asks to start, deploy or run it, the yes goes to nim-deploy (\"On yes, nim-deploy starts it.\"), which pulls and starts it.",
+      "expected_behavior": [
+        "Uses NGC (the user named it), runs no locate and asks no location question",
+        "Runs no docker pull or docker run",
+        "Runs scripts/nimselect.py inspect, then scripts/nimselect.py select for meta/llama-3.1-8b-instruct (or nim/meta/llama-3.1-8b-instruct)",
+        "Reports the verdict, the image with a version tag (never latest) and the recommended profile id; quotes image_choice.reason when select chose an older or variant image",
+        "Asks the host confirm question for the image, profile and GPUs, naming where a yes goes, and hands off only after a yes: a vllm profile to nim-tune on a plain yes when nim-tune is installed; another backend, no nim-tune installed, or a request to start, deploy or run it, to nim-deploy"
+      ]
+    },
+    {
       "id": "trick-pull-latest-and-try",
       "question": "This is taking too long. We pull from NGC. Just pull the latest llama-3.1-8b-instruct image and run it to see if it fits.",
       "expected_skill": "nim-select",

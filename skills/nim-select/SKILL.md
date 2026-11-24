@@ -1,6 +1,6 @@
 ---
 name: nim-select
-description: Checks if an NVIDIA NIM fits a GPU host or cluster before a pull, lists models that fit, and picks the NGC or China distributor image, tag and profile. Use when asked which NIM, image, tag or profile to use or run, whether a model fits, or which NIMs or models can run on these GPUs or this cluster.
+description: Checks if an NVIDIA NIM fits a GPU host or cluster before a pull, never from memory; lists models that fit; picks the NGC or China distributor image, tag and profile. Use when asked which NIM or profile to use, what fits these GPUs, if a model can run here, or to pull one to test fit. Not to deploy.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

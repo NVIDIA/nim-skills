@@ -5,7 +5,7 @@
 # Docs: https://docs.coderabbit.ai/getting-started/configure-coderabbit/
 #
 # Skill paths are written as "{.agents/skills,skills}/*/..." so that each rule matches a skill
-# folder at .agents/skills/<name>/ today and at skills/<name>/ after a move.
+# folder at skills/<name>/ (where the skills live) and through the .agents/skills link to it.
 #
 # Values marked "default" equal CodeRabbit's current defaults. They are set on purpose, so that
 # a change of default does not change how this repository is reviewed.
