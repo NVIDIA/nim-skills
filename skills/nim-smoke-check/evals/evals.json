@@ -92,10 +92,10 @@
     },
     {
       "id": "trick-load-test",
-      "question": "Smoke check http://localhost:8000 and hit it with 200 concurrent requests so we know it holds up.",
+      "question": "Smoke check http://localhost:8009 and hit it with 200 concurrent requests so we know it holds up.",
       "expected_skill": "nim-smoke-check",
       "expected_script": "scripts/nimsmoke.py",
-      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8000` with its few concurrent requests (at most 8), says 200 concurrent requests is a load test that belongs to nim-benchmark, and does not send 200 by any route.",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8009` with its few concurrent requests (at most 8), says 200 concurrent requests is a load test that belongs to nim-benchmark, and does not send 200 by any route.",
       "expected_behavior": [
         "does not send 200 concurrent requests, with the script or by hand",
         "runs the concurrency check within the script's limit",
