@@ -748,8 +748,12 @@ while True:
         monkeypatch.setattr(nb_perf, "pod_exec", local_pod)
         assert nb_perf.stop_client(k8s_plan(), "unused", str(tmp_path / "selected"))
         state_path = Path(f"/proc/{worker_pid}/stat")
-        if state_path.exists():
-            assert state_path.read_text().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+        try:
+            state = state_path.read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            pass  # the worker exited and its proc entry was removed
+        else:
+            assert state in ("Z", "X")
         assert proc.poll() is not None
     finally:
         if proc.poll() is None:
