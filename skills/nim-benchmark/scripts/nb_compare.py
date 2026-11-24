@@ -93,6 +93,14 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
         return None
     if not isinstance(scores, dict):
         return None
+    items_hash = scores.get("items_hash")
+    rewards = scores.get("rewards")
+    if not isinstance(items_hash, str) or not items_hash:
+        return None
+    if not isinstance(rewards, list) or not rewards:
+        return None
+    if any(type(value) not in (int, float) or not 0 <= value <= 1 for value in rewards):
+        return None
     if entry.get("plan_id") and entry["plan_id"] != scores.get("plan_id"):
         return None
     plans = manifest.get("plan_ids", {})

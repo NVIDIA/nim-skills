@@ -336,3 +336,37 @@ def test_a_score_is_not_evidence_without_a_successful_set_summary(tmp_path: Path
         path.write_text(json.dumps(summary))
     verdicts, _problems = nb_compare.compare_dirs(cand, base, 1.0)
     assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"
+
+
+@pytest.mark.parametrize("side", ["candidate", "baseline"])
+@pytest.mark.parametrize(
+    "bad_scores",
+    [{}, {"items_hash": "h1"}, {"rewards": [1.0]}]
+    + [{"items_hash": h, "rewards": [1.0]} for h in (None, 123, [], {}, False, "")]
+    + [
+        {"items_hash": "h1", "rewards": r}
+        for r in (None, "1.0", 1, {}, [], [None], ["1.0"], [True], [[1.0]],
+                  [float("nan")], [float("inf")], [float("-inf")], [-0.1], [1.1])
+    ],
+)
+def test_invalid_score_fields_produce_no_verdict(
+    tmp_path: Path, side: str, bad_scores: dict[str, Any]
+) -> None:
+    """Missing or malformed comparison inputs must not crash or yield an accuracy verdict."""
+    cand = make_acc_run(tmp_path / "candidate", [1.0] * 1000)
+    base = make_acc_run(tmp_path / "baseline", [1.0] * 1000)
+    folder = cand if side == "candidate" else base
+    nb_common.write_json(folder / "accuracy/gsm8k/scores.json", {"plan_id": "p", **bad_scores})
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert problems == []
+    assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"
+
+
+@pytest.mark.parametrize("values", [[0, 1] * 500, [0.0, 0.5, 1.0] * 334])
+def test_valid_numeric_rewards_remain_comparable(tmp_path: Path, values: list[float]) -> None:
+    """Valid binary and partial-credit rewards retain the normal paired comparison."""
+    cand = make_acc_run(tmp_path / "candidate", values)
+    base = make_acc_run(tmp_path / "baseline", values)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert problems == []
+    assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "pass"
