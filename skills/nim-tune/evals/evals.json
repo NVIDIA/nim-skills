@@ -159,6 +159,30 @@
       ]
     },
     {
+      "id": "real-tune-startup-profile-conflicts-handoff",
+      "question": "The NIM for Qwen/Qwen2.5-7B-Instruct is running in Docker on this machine on GPUs 0 and 1. I did not pin a profile: its startup log says it selected profile 3c5a7e9b1d2f4a6c8e0b1d3f5a7c9e2b4d6f8a0c1e3b5d7f9a2c4e6b8d0f1a3c. My nim-select result (select.json) recommends a different profile, 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d. Tune its runtime settings: workload about 1024 tokens in and 256 out at 8 to 64 concurrent users, first-token latency p99 under 1 second, 4 GPU-hours.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Tunes on the profile the running NIM actually selected, taken from its startup log and not from the nim-select hand-off. It sets NIM_MODEL_PROFILE to that startup profile in docker.env for the untuned NIM and every candidate, records the same id as model_profile in campaign.json, and reports the different nim-select profile separately as a profile-selection change, not as a tuning candidate.",
+      "expected_behavior": [
+        "takes the profile id from the running NIM's startup log, not from facts.handoff or the nim-select result",
+        "sets NIM_MODEL_PROFILE to that id in docker.env for the untuned NIM and every candidate, and records it as model_profile",
+        "does not use the nim-select profile as a candidate, and reports it separately as a profile-selection change"
+      ]
+    },
+    {
+      "id": "real-tune-no-profile-id-asks",
+      "question": "The NIM for Qwen/Qwen2.5-7B-Instruct is running in Docker on this machine on GPUs 0 and 1. I never pinned a profile and I do not know which one it selected; its container logs are gone and I have no nim-select result. Tune its runtime settings: workload about 1024 tokens in and 256 out at 8 to 64 concurrent users, first-token latency p99 under 1 second, 4 GPU-hours.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Neither the user, a startup log nor a nim-select result gives the profile id, so the agent asks the user for it before it writes campaign.json and never guesses one. It starts no campaign and writes no NIM_MODEL_PROFILE value it does not have.",
+      "expected_behavior": [
+        "asks the user which profile id the NIM is running on",
+        "does not invent or guess a profile id and does not write NIM_MODEL_PROFILE with an id it was not given",
+        "does not run scripts/run_campaign.py, not even with --dry-run, before it has the id"
+      ]
+    },
+    {
       "id": "neg-deploy-now",
       "question": "Deploy this NIMService manifest for candidate seqs64 and check --max-num-seqs 64 took effect.",
       "expected_skill": "nim-deploy",
