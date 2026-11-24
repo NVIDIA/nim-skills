@@ -3727,6 +3727,16 @@ def test_a_confirmed_alternative_names_an_image_select_checked() -> None:
     assert not any(note.startswith("facts.alternative") for note in facts["notes"])
 
 
+def test_a_confirmed_alternative_is_not_offered_for_a_tag_with_a_line_break() -> None:
+    """is_build reads 2.0.13 followed by a line break as a build ($ also matches before a final
+    line break), so the tag is checked as one command-line word too: a tag that would split the
+    select command in the note over two lines is never offered."""
+    assert ngc_api.is_build("2.0.13\n")  # the gap the word check closes
+    entry = {"image": f"nvcr.io/{LLAMA_ID}:2.0.13\n", "resource_id": LLAMA_ID, "tag": "2.0.13\n"}
+    assert not nimselect.pinnable(entry)
+    assert nimselect.pinnable({**entry, "image": f"nvcr.io/{LLAMA_ID}:2.0.13", "tag": "2.0.13"})
+
+
 # --- China NIM distributors (CNDs) ------------------------------------------------------------
 
 LICHAN_REPO = "io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b"

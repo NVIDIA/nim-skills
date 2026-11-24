@@ -1461,9 +1461,14 @@ def image_relation(chosen: dict[str, Any], other: dict[str, Any]) -> str:
 def pinnable(entry: dict[str, Any]) -> bool:
     """Whether the note on facts.alternative can name the image of an images_considered entry in
     a select command: a fixed build (never a moving alias such as `1.7`, or latest: hard rule 5),
-    in a repository a command line can carry as one word."""
+    with a repository and a tag a command line can carry as one word each (is_build alone also
+    reads `2.1.4` followed by a line break as a build)."""
     tag, resource_id = str(entry.get("tag") or ""), str(entry.get("resource_id") or "")
-    return ngc_api.is_build(tag) and COMMAND_WORD.fullmatch(resource_id) is not None
+    return (
+        ngc_api.is_build(tag)
+        and COMMAND_WORD.fullmatch(tag) is not None
+        and COMMAND_WORD.fullmatch(resource_id) is not None
+    )
 
 
 def alternative_note(facts: dict[str, Any]) -> str | None:
