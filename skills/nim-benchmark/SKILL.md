@@ -66,7 +66,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | compare | `scripts/nimbench.py compare runs/RUN --baseline runs/OLD` for two finished folders | report | `baseline_mismatch`: rule 6 |
 | report | Read `runs/RUN/report.md`; show the numbers, the ranges and each verdict | done | On failure below |
 
-If a baseline was given, include `--baseline URL_OR_FOLDER` during both planning and execution. Keep `--baseline-model NAME` and `--baseline-api-key-env VARIABLE` unchanged when used. Changing these options after approval changes the plan id.
+If a baseline was given, include `--baseline URL_OR_FOLDER` during both planning and execution. For a URL baseline, keep `--baseline-model NAME` and `--baseline-api-key-env VARIABLE` unchanged: changing them changes the plan id and needs a new approval. These two options have no effect on a folder baseline; omit them when comparing saved runs.
 
 Run `perf` and `accuracy` into the same `--out` for "both": one manifest, one report. Each needs its own approval, because each has its own plan id.
 

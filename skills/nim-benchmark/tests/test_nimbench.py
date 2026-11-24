@@ -795,3 +795,69 @@ def test_a_failed_client_stop_does_not_start_the_baseline(
     assert len(starts) == 1
     assert result["facts"]["verdicts"] == {}
     assert not (tmp_path / "baseline").exists()
+
+
+@pytest.mark.parametrize("bad", [None, [], "broken", {"perf": {}, "plan_ids": None}, {"perf": {}, "plan_ids": []}, {"perf": []}])
+def test_malformed_baseline_evidence_drops_saved_verdict_without_crashing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, bad: Any
+) -> None:
+    """Invalid baseline provenance must drop the old mode and still write the new report."""
+    install_perf(monkeypatch, 40, 80)
+    args = perf_args(tmp_path, "--baseline", BASE)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    (tmp_path / "baseline/manifest.json").write_text(json.dumps(bad))
+    install_gym(monkeypatch, 100, 100)
+    args = acc_args(tmp_path)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    assert "perf" not in json.loads((tmp_path / "compare.json").read_text())
+    assert "better" not in (tmp_path / "report.md").read_text()
+
+
+@pytest.mark.parametrize("bad", [None, [], "broken"])
+@pytest.mark.parametrize("field", ["_provenance", "baseline"])
+def test_malformed_saved_provenance_does_not_abort_the_next_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    field: str, bad: Any
+) -> None:
+    """Corrupt provenance metadata is unusable evidence, rather than a fatal runtime error."""
+    install_perf(monkeypatch, 40, 80)
+    args = perf_args(tmp_path, "--baseline", BASE)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    path = tmp_path / "compare.json"
+    saved = json.loads(path.read_text())
+    if field == "_provenance":
+        saved[field] = bad
+    else:
+        saved["_provenance"]["perf"][field] = bad
+    path.write_text(json.dumps(saved))
+    install_gym(monkeypatch, 100, 100)
+    args = acc_args(tmp_path)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    assert run([*args, "--approved", plan["facts"]["plan_id"]], capsys)[0] == 0
+    assert "perf" not in json.loads(path.read_text())
+    assert (tmp_path / "report.md").exists()
+
+
+def test_unconfirmed_gym_stop_does_not_launch_the_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The accuracy baseline must wait until the candidate's Gym container has stopped."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 1, "", "cannot remove client")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    args = acc_args(tmp_path, "--baseline", BASE)
+    _code, plan = run([*args, "--dry-run"], capsys)
+    code, result = run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 4 and len(starts) == 1
+    assert any("may still run" in p["message"] for p in result["errors"])
+    assert not (tmp_path / "baseline").exists()
+    assert result["facts"]["verdicts"] == {}

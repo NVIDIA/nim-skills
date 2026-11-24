@@ -87,8 +87,15 @@ It is part of the plan, and the approval covers it.
 | `judge_required`, `self_judging` | 2 | name a judge model that is not a model measured |
 | `docker_missing` | 3 | install Docker |
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL and the served names |
-| `tool_failed` | 4 | read the `gym.log` the error names; the counts did not match |
+| `tool_failed` | 4 | follow `errors[].fix`: restore output-folder access after cleanup failure, check the Docker client after startup failure, or read a saved log when named; stop a client that may still be running before rerunning |
 | `answers_truncated` | 4 | raise `--max-tokens`, then run again |
 | `literal_secret`, `bad_input` | 2 | a key goes in a variable; fix the flag |
 | `not_approved` | 5 | run `--dry-run` again and ask the user |
 | `baseline_mismatch` | 5 | the images, sets, items, temperature or token limit differ |
+
+Cleanup failures keep any earlier timeout or scoring error. The failed set has no successful
+score, and comparisons require it to appear in the run's successful-set summary. Scores are
+saved only after vision rollout cleanup succeeds; cached vision scores must pass that cleanup
+again before reuse. Other sets continue after ordinary scoring or cleanup failures. If the
+Gym container cannot be confirmed stopped after a timeout, further sets and the baseline do
+not run until it is stopped.

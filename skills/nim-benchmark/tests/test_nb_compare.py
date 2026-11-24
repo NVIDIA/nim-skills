@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -320,3 +322,17 @@ def test_compare_dirs_can_be_held_to_one_mode(tmp_path: Path) -> None:
     assert problems == [] and set(verdicts) == {"perf"}  # the old accuracy is not compared
     _v, problems = nb_compare.compare_dirs(cand, base, 1.0)
     assert problems[0]["code"] == "baseline_mismatch"
+
+
+@pytest.mark.parametrize("summary", [None, {}, {"sets": {}}, {"sets": None}, {"sets": {"gsm8k": None}}, {"sets": {"gsm8k": {"plan_id": "different"}}}])
+def test_a_score_is_not_evidence_without_a_successful_set_summary(tmp_path: Path, summary: Any) -> None:
+    """An undeletable cached score cannot count after its set failed privacy cleanup."""
+    cand = make_acc_run(tmp_path / "c", [1.0] * 1000)
+    base = make_acc_run(tmp_path / "b", [1.0] * 1000)
+    path = cand / "accuracy/summary.json"
+    if summary is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(summary))
+    verdicts, _problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"

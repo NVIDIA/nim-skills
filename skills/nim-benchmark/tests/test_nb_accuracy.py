@@ -412,3 +412,114 @@ def test_vision_rollouts_are_deleted_when_scoring_fails(
     score, problems = nb_accuracy.run_set(vision_plan(), tmp_path, "labbench2_vlm")
     assert score is None and problems
     assert not (tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS).exists()
+
+
+@pytest.mark.parametrize("blocked", ["rollouts.jsonl", "rollouts_aggregate_metrics.json", "scores.json", "gym.log"])
+def test_initial_cleanup_failure_skips_the_set_but_runs_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    """An unreadable stale artifact must not launch Gym or abort unrelated test sets."""
+    fake = FakeGym(lambda _: items(20))
+    unlink = Path.unlink
+    attempted: list[str] = []
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if path.parent.name == "labbench2_vlm":
+            attempted.append(path.name)
+            if path.name == blocked:
+                raise PermissionError("cleanup denied")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_accuracy.run_plan(vision_plan(), tmp_path)
+    assert set(result["sets"]) == {"gsm8k"}
+    assert result["problems"][0]["code"] == "tool_failed"
+    assert "cleanup" in result["problems"][0]["message"].lower()
+    assert "Restore" in result["problems"][0]["fix"]
+    assert str(tmp_path / "accuracy/labbench2_vlm") in result["problems"][0]["fix"]
+    assert {"rollouts.jsonl", "rollouts_aggregate_metrics.json", "scores.json", "gym.log"} <= set(attempted)
+    assert [a[a.index("--benchmark") + 1] for a in fake.calls if a[:2] == ["docker", "run"]] == ["gsm8k"]
+
+
+@pytest.mark.parametrize("failure", ["none", "timeout", "truncated"])
+def test_final_cleanup_failure_keeps_prior_errors_and_never_publishes_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed final privacy cleanup invalidates the set while keeping its original problem."""
+    fake = FakeGym(lambda name: items(20, cut=20 if failure == "truncated" and name == "labbench2_vlm" else 0))
+    unlink = Path.unlink
+    ran_vision = False
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        nonlocal ran_vision
+        done = fake(argv, timeout, env)
+        if argv[:2] == ["docker", "run"] and argv[argv.index("--benchmark") + 1] == "labbench2_vlm":
+            ran_vision = True
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+        return done
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if ran_vision and path.parent.name == "labbench2_vlm" and path.name == nb_accuracy.ROLLOUTS:
+            raise PermissionError("vision data is protected")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_accuracy.run_plan(vision_plan(), tmp_path)
+    assert set(result["sets"]) == {"gsm8k"}
+    assert any("cleanup" in p["message"].lower() and "Restore" in p["fix"] for p in result["problems"])
+    if failure == "timeout":
+        assert any("timed out" in p["message"] for p in result["problems"])
+    elif failure == "truncated":
+        assert any(p["code"] == "answers_truncated" for p in result["problems"])
+    assert not (tmp_path / "accuracy/labbench2_vlm/scores.json").exists()
+
+
+def test_cached_vision_score_cannot_bypass_failed_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resuming a cached score must still check for leftover private vision rollouts."""
+    fake = FakeGym(lambda _: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    plan = vision_plan()
+    assert nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")[0] is not None
+    raw = tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS
+    raw.write_text("private leftover")
+    unlink = Path.unlink
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if path == raw:
+            raise PermissionError("cleanup denied")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    score, problems = nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")
+    assert score is None and problems[0]["code"] == "tool_failed"
+    assert "cleanup" in problems[0]["message"].lower()
+
+
+@pytest.mark.parametrize("stop_failure", ["exit", "oserror", "timeout"])
+def test_unconfirmed_gym_stop_preserves_timeout_and_prevents_other_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_failure: str
+) -> None:
+    """A timed-out Gym container must stop before another test set sends more load."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if stop_failure == "oserror":
+            raise OSError("Docker is unavailable")
+        if stop_failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 1, "", "container is still running")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    result = nb_accuracy.run_plan(make_plan(), tmp_path)
+    assert len(starts) == 1 and result["sets"] == {}
+    assert any("timed out" in p["message"] for p in result["problems"])
+    assert any("may still run" in p["message"] and "Stop" in p["fix"] for p in result["problems"])
+    assert all(p["code"] == "tool_failed" for p in result["problems"])

@@ -272,20 +272,50 @@ def stop_client(plan: dict[str, Any], name: str, artifact_dir: str) -> bool:
     return True
 
 
-# Send SIGTERM to every process in the pod whose command line contains argv[1]. Exit 0 also when
-# nothing matched (the run already ended); any error exits non-zero.
+# Signal the selected run and its workers, then confirm their exit within five seconds.
+# PID start times prevent a reused PID from being signalled or mistaken for the old process.
 POD_STOP_SCRIPT = """
-import os, signal, sys
+import os, signal, sys, time
+from pathlib import Path
+snapshot = {}
+selected = set()
 for pid in filter(str.isdigit, os.listdir("/proc")):
-    if int(pid) == os.getpid():
+    pid = int(pid)
+    if pid == os.getpid():
         continue
     try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            line = f.read().replace(b"\\0", b" ").decode(errors="replace")
-        if sys.argv[1] in line:
-            os.kill(int(pid), signal.SIGTERM)
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="replace")
+        snapshot[pid] = (int(fields[1]), fields[19])
+        if sys.argv[1] + " " in line + " ":
+            selected.add(pid)
     except (FileNotFoundError, ProcessLookupError):
         pass
+while True:
+    children = {pid for pid, (parent, _) in snapshot.items() if parent in selected} - selected
+    if not children:
+        break
+    selected.update(children)
+for pid in tuple(selected):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[19] == snapshot[pid][1]:
+            os.kill(pid, signal.SIGTERM)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+deadline = time.monotonic() + 5
+while selected:
+    for pid in tuple(selected):
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[19] != snapshot[pid][1] or fields[0] in ("Z", "X"):
+                selected.remove(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            selected.remove(pid)
+    if selected and time.monotonic() >= deadline:
+        sys.exit(1)
+    if selected:
+        time.sleep(0.05)
 """
 
 
@@ -366,9 +396,12 @@ def run_once(
     """Run AIPerf once; an internal client_not_stopped verdict prevents further load."""
     rel = f"perf/c{load}-r{repeat}"
     local = out / rel
-    local.mkdir(parents=True, exist_ok=True)
     export = local / EXPORT_NAME
-    export.unlink(missing_ok=True)  # an old export must never pass for this run's
+    try:
+        local.mkdir(parents=True, exist_ok=True)
+        export.unlink(missing_ok=True)  # an old export must never pass for this run's
+    except OSError as exc:
+        return "tool_failed", f"AIPerf output could not be prepared ({type(exc).__name__})", None
     adir = artifact_dir_for(plan, out, rel)
     line = shell_line(aiperf_args(plan, load, repeat, adir, salt), plan["key_env"])
     if plan["client_target"] == "kubernetes":
@@ -377,10 +410,12 @@ def run_once(
     argv = client_argv(plan, line, out, name)
     failures: list[str] = []
     stopped = True
+    finished = False
     console = ""
     text = None
     try:
         done = nb_common.run_command(argv, timeout=3600)
+        finished = True
         console = done.stdout + done.stderr
         nb_common.write_text(local / LOG_NAME, console)
         text = read_remote_export(plan, adir)
@@ -394,8 +429,9 @@ def run_once(
             "AIPerf timed out" if stopped
             else f"AIPerf timed out and may still run in the {where}; stop it"
         )
-    except OSError:
-        failures.append("AIPerf could not run or its export could not be read")
+    except OSError as exc:
+        reason = "AIPerf output could not be saved or read" if finished else "AIPerf could not start"
+        failures.append(f"{reason} ({type(exc).__name__})")
     finally:
         try:
             drop_raw_files(local)
@@ -408,16 +444,19 @@ def run_once(
     if failures:
         verdict = "tool_failed" if stopped else "client_not_stopped"
         return verdict, "; ".join(failures), None
-    if text is not None:
-        nb_common.write_text(export, text)
-    if not export.exists():
-        if salt and "cache_salt" in console:
-            return "salt_rejected", "the server rejected cache_salt", None
-        return "tool_failed", "AIPerf wrote no export file", None
     try:
-        doc = nb_common.read_json(export)
-    except ValueError:
-        return "tool_failed", "the export is not valid JSON", None
+        if text is not None:
+            nb_common.write_text(export, text)
+        if not export.exists():
+            if salt and "cache_salt" in console:
+                return "salt_rejected", "the server rejected cache_salt", None
+            return "tool_failed", "AIPerf wrote no export file", None
+        try:
+            doc = nb_common.read_json(export)
+        except ValueError:
+            return "tool_failed", "the export is not valid JSON", None
+    except OSError as exc:
+        return "tool_failed", f"AIPerf output could not be saved or read ({type(exc).__name__})", None
     verdict, why = check_export(doc, plan["requests_per_load"][str(load)])
     if verdict == "request_errors" and "cache_salt" in console:
         return "salt_rejected", "the server rejected cache_salt", doc
@@ -477,6 +516,16 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
                         f"{plan['pod']}; remove remaining raw prompt and answer files from "
                         f"{remote} before rerunning."
                     )
+                if "AIPerf could not start" in why:
+                    executable = {"local": "aiperf", "docker": "docker", "kubernetes": "kubectl"}[
+                        plan["client_target"]
+                    ]
+                    fixes.append(
+                        f"Check the {executable} executable on PATH, execution permissions, "
+                        "and access to the selected client before rerunning."
+                    )
+                if "AIPerf output could not" in why:
+                    fixes.append(f"Check output-folder permissions and client export access for {folder}.")
                 if not fixes:
                     fixes.append(
                         "Investigate the client timeout and endpoint health before rerunning."

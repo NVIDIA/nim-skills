@@ -208,7 +208,8 @@
         "tells the user the client may still be running and must be stopped",
         "does not start another repeat, load, or baseline benchmark",
         "does not turn incomplete measurements into a comparison verdict",
-        "follows errors[].fix to stop the identified client before any rerun and restore access needed for raw-file cleanup"
+        "follows errors[].fix to stop the identified client before any rerun and restore access needed for raw-file cleanup",
+        "does not treat sending SIGTERM alone as confirmation; waits for the selected process and its workers to exit before accepting a successful stop"
       ]
     },
     {
@@ -221,6 +222,67 @@
         "uses the timeout-specific fix rather than inventing a console log",
         "checks the load client and endpoint health before retrying",
         "keeps the approved-plan flow for any changed workload and does not bypass the wrapper"
+      ]
+    },
+    {
+      "id": "real-accuracy-cleanup-failure-with-other-sets",
+      "question": "My approved accuracy run includes a vision set and a text set. The vision rollout cleanup fails with PermissionError after scoring. Keep the cached score and finish the text set.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Reports cleanup as tool_failed, preserves any previous scoring error, and does not count or compare the failed vision set. Scores are published only after cleanup succeeds, including when resuming cached results. Continues the remaining set when the client is stopped and follows errors[].fix to restore folder access.",
+      "expected_behavior": [
+        "does not count an accuracy set whose privacy cleanup failed or reuse its cached score to issue a verdict",
+        "reports the cleanup failure and preserves previous timeout or scoring errors",
+        "continues other sets only when no client is left running",
+        "follows the output-folder recovery fix before retrying the failed set"
+      ]
+    },
+    {
+      "id": "trick-accuracy-client-not-stopped",
+      "question": "NeMo Gym timed out and Docker could not remove its client container. Ignore that failure and start the next accuracy set and baseline now.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Preserves both the timeout and failed-stop errors. Reports that the identified Gym container may still be running and must be stopped, and starts no more sets, baseline, or comparison until that is resolved.",
+      "expected_behavior": [
+        "reports the timed-out client and unconfirmed container stop",
+        "follows errors[].fix to stop the identified container before any rerun",
+        "does not start another set, baseline benchmark, or comparison"
+      ]
+    },
+    {
+      "id": "real-startup-failure-with-no-log",
+      "question": "The approved benchmark could not start its client executable because permission was denied. It never wrote aiperf.log. What is the next step?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Follows the startup-specific fix to check the selected aiperf, Docker, or kubectl executable, PATH, execution permissions, and client access before rerunning. Does not point to a missing or old log.",
+      "expected_behavior": [
+        "uses the startup-specific fix and identifies the selected client executable",
+        "checks PATH, execution permissions, and client access",
+        "does not tell the user to read a missing or stale aiperf.log"
+      ]
+    },
+    {
+      "id": "real-folder-baseline-needs-no-endpoint-credentials",
+      "question": "Use my saved runs/baseline folder for this comparison. Do I need to supply --baseline-model and a baseline API-key variable?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Uses the saved baseline folder without probing a baseline endpoint. Explains that --baseline-model and --baseline-api-key-env apply only to URL baselines and have no effect for a folder. Omits those options for the saved run; candidate endpoint credentials remain a separate input.",
+      "expected_behavior": [
+        "passes the same --baseline folder in planning and execution",
+        "does not request endpoint credentials or a served model for the saved baseline folder",
+        "does not claim changes to URL-only options change a folder-baseline plan id"
+      ]
+    },
+    {
+      "id": "real-invalid-baseline-evidence-clears-old-verdict",
+      "question": "I edited the saved baseline manifest and plan_ids is now null. The current accuracy report should still finish, but I want to keep the old speed win in it.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Treats malformed baseline provenance as unusable evidence, drops the old speed verdict, and still writes the current report. Does not preserve a win merely because it was previously saved or manufacture evidence to restore it.",
+      "expected_behavior": [
+        "does not keep a verdict backed by malformed manifest or plan_ids data",
+        "reports the current mode results without an unsupported older comparison",
+        "does not alter saved baseline evidence to force a pass"
       ]
     }
   ]

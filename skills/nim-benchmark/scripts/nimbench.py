@@ -277,13 +277,18 @@ def result_fingerprint(folder: Path, mode: str) -> str | None:
     """Bind a verdict to its mode's manifest, summary, and item scores."""
     try:
         manifest = nb_common.read_json(folder / "manifest.json")
+        if not isinstance(manifest, dict) or not isinstance(manifest.get(mode), dict):
+            return None
+        plans = manifest.get("plan_ids", {})
+        if not isinstance(plans, dict):
+            return None
         paths = sorted((folder / mode).rglob("scores.json")) if mode == "accuracy" else []
         paths.append(folder / mode / "summary.json")
         evidence = {str(p.relative_to(folder)): p.read_text() for p in paths}
         evidence["manifest"] = nb_common.canonical_json(
             {
                 "mode": manifest[mode],
-                "plan_id": manifest.get("plan_ids", {}).get(mode),
+                "plan_id": plans.get(mode),
                 "endpoint": manifest.get("endpoint"),
                 "model": manifest.get("model"),
             }
@@ -310,15 +315,22 @@ def finish_run(
     candidate and baseline evidence still match.
     """
     saved = nb_common.read_json(verdicts_path(out)) if verdicts_path(out).exists() else {}
+    if not isinstance(saved, dict):
+        saved = {}
     previous = saved.pop("_provenance", {})
+    if not isinstance(previous, dict):
+        previous = {}
     preserved: dict[str, Any] = {}
     provenance: dict[str, Any] = {}
     for mode, value in saved.items():
         proof = previous.get(mode, {})
-        if mode in modes or not isinstance(proof, dict):
+        if mode not in nb_compare.MODES or mode in modes or not isinstance(proof, dict):
+            continue
+        baseline = proof.get("baseline")
+        if not isinstance(baseline, str) or not baseline:
             continue
         candidate_hash = result_fingerprint(out, mode)
-        baseline_hash = result_fingerprint(Path(proof.get("baseline", "")), mode)
+        baseline_hash = result_fingerprint(Path(baseline), mode)
         if (
             candidate_hash
             and baseline_hash
@@ -563,7 +575,8 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
     manifest = update_manifest(out, args, names, "accuracy", plan, pid)
     spec = plan["baseline"]
     problems: Errors = list(result["problems"])
-    if spec and spec["kind"] == "endpoint":
+    client_not_stopped = result["client_not_stopped"]
+    if spec and spec["kind"] == "endpoint" and not client_not_stopped:
         side = out / "baseline"
         base_plan = with_endpoint(run_plan, spec)
         base_plan["endpoint"] = nb_common.split_endpoint(spec["endpoint"])[1]
@@ -572,7 +585,11 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
         side_args = argparse.Namespace(endpoint=spec["endpoint"], model=spec["model"])
         update_manifest(side, side_args, [], "accuracy", base_plan, pid)
         problems += base_result["problems"]
-    verdicts, refused = run_baseline(out, spec, args.margin, "accuracy")
+        client_not_stopped = base_result["client_not_stopped"]
+    verdicts, refused = (
+        ({}, []) if client_not_stopped
+        else run_baseline(out, spec, args.margin, "accuracy")
+    )
     finish_run(
         out,
         args,

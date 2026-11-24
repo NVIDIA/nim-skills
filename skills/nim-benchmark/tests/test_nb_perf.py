@@ -643,3 +643,158 @@ def test_other_failures_keep_the_saved_log_fix(
     assert fake.calls
     log = tmp_path / "perf/c2-r1/aiperf.log"
     assert log.exists() and result["problems"][0]["fix"] == f"Read {log}"
+
+
+@pytest.mark.parametrize("target", ["local", "docker", "kubernetes"])
+def test_startup_oserror_has_a_client_fix_instead_of_a_missing_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A process that never started cannot have produced this attempt's console log."""
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if target == "kubernetes" and "rm" in argv:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise PermissionError("client cannot execute")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    plan = make_plan(client_target=target, namespace="default", pod="bench-client", loads=[2])
+    result = nb_perf.run_plan(plan, tmp_path)
+    problem = result["problems"][0]
+    assert problem["code"] == "tool_failed"
+    assert "aiperf.log" not in problem["fix"]
+    assert "executable" in problem["fix"] and "permissions" in problem["fix"]
+    assert not (tmp_path / "perf/c2-r1/aiperf.log").exists()
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs Linux process state")
+@pytest.mark.parametrize("behavior", ["exit", "delayed", "ignore", "unrelated"])
+def test_pod_stop_confirms_termination_of_the_selected_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, behavior: str
+) -> None:
+    """A successful signal delivery is not confirmation that a load process has exited."""
+    import time
+
+    ready = tmp_path / "ready"
+    marker = f"artifact-dir {tmp_path}/selected"
+    program = '''
+import signal, sys, time
+from pathlib import Path
+if sys.argv[2] == "ignore":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+elif sys.argv[2] == "delayed":
+    def finish(*args):
+        time.sleep(0.25)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, finish)
+Path(sys.argv[1]).touch()
+while True:
+    time.sleep(0.1)
+'''
+    proc = subprocess.Popen([sys.executable, "-c", program, str(ready), behavior, marker])
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+
+        def local_pod(_plan: Any, *argv: str) -> Any:
+            return subprocess.run(argv, capture_output=True, text=True, timeout=10, check=False)
+
+        monkeypatch.setattr(nb_perf, "pod_exec", local_pod)
+        artifact_dir = str(tmp_path / ("unrelated" if behavior == "unrelated" else "selected"))
+        stopped = nb_perf.stop_client(k8s_plan(), "unused", artifact_dir)
+        if behavior == "ignore":
+            assert not stopped and proc.poll() is None
+        elif behavior == "unrelated":
+            assert stopped and proc.poll() is None
+        else:
+            assert stopped and proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=3)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs Linux process state")
+def test_pod_stop_includes_worker_descendants_without_the_artifact_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A load worker cannot be left running just because its argv omits its parent's folder."""
+    import os
+    import signal
+    import time
+
+    ready = tmp_path / "worker-pid"
+    marker = f"artifact-dir {tmp_path}/selected"
+    program = '''
+import subprocess, sys, time
+from pathlib import Path
+worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+Path(sys.argv[1]).write_text(str(worker.pid))
+while True:
+    time.sleep(0.1)
+'''
+    proc = subprocess.Popen([sys.executable, "-c", program, str(ready), marker])
+    worker_pid = None
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        worker_pid = int(ready.read_text())
+
+        def local_pod(_plan: Any, *argv: str) -> Any:
+            return subprocess.run(argv, capture_output=True, text=True, timeout=10, check=False)
+
+        monkeypatch.setattr(nb_perf, "pod_exec", local_pod)
+        assert nb_perf.stop_client(k8s_plan(), "unused", str(tmp_path / "selected"))
+        state_path = Path(f"/proc/{worker_pid}/stat")
+        if state_path.exists():
+            assert state_path.read_text().rsplit(")", 1)[1].split()[0] in ("Z", "X")
+        assert proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=3)
+        if worker_pid is not None:
+            try:
+                os.kill(worker_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.parametrize("stage", ["prepare", "save", "read"])
+def test_export_io_errors_return_output_recovery_instead_of_escaping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Preparing, saving, and reading the current export all need the same safe I/O boundary."""
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)) if "cat" in argv else "", "")
+
+    write_text = nb_common.write_text
+    read_json = nb_common.read_json
+    unlink = Path.unlink
+
+    def write(path: Path, text: str) -> None:
+        if stage == "save" and path.name == nb_perf.EXPORT_NAME:
+            raise PermissionError("cannot save export")
+        write_text(path, text)
+
+    def read(path: Path) -> Any:
+        if stage == "read" and path.name == nb_perf.EXPORT_NAME:
+            raise PermissionError("cannot read export")
+        return read_json(path)
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if stage == "prepare" and path.name == nb_perf.EXPORT_NAME:
+            raise PermissionError("cannot clear old export")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    monkeypatch.setattr(nb_common, "write_text", write)
+    monkeypatch.setattr(nb_common, "read_json", read)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_perf.run_plan(k8s_plan(), tmp_path)
+    problem = result["problems"][0]
+    assert problem["code"] == "tool_failed"
+    assert "output-folder permissions" in problem["fix"]
+    assert result["loads"] == {}

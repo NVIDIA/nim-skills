@@ -81,13 +81,15 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 - Before each run the script deletes the old `profile_export_aiperf.json`, in the run folder and in
   the pod, so a run that writes no export is refused instead of reusing an older one.
 - On a timeout the script stops everything the run started: the Docker container, the local process
-  group, or the `aiperf` of this run in the pod (a `python3` one-liner, so the pod needs no `pkill`). If it cannot stop it in the pod, the
+  group, or the `aiperf` of this run in the pod (a Python helper, so the pod needs no `pkill`). The helper signals the selected process and
+  its workers, then waits up to five seconds to confirm they exited. If they remain alive, the
   error says so; stop it by hand. The script keeps that warning even if cleanup also fails,
   and starts no further repeat, load, or baseline benchmark until the client is stopped.
 
 ## What counts
 - Local and Kubernetes clients must report AIPerf 0.13.0 before the plan is accepted. The export must report the same version.
 - A failed raw-artifact cleanup fails the attempt; fix access to the named run folder or pod before retrying.
+- A startup failure names the client executable and permissions to check. It never points to a missing or stale log. Output-file errors name the folder or client export access to repair.
 - A run counts only when the export file passes every check: a supported `schema_version` (1.x), a
   finished run, all requested requests answered, no failed request and the five metrics present.
 - A run with failed requests is repeated once, then not counted (`run_had_request_errors`).

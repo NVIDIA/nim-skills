@@ -81,11 +81,24 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
     A set that failed (`answers_truncated`, `tool_failed`) writes no scores.json, and a file
     left by an earlier plan in the same folder is not this run's score.
     """
-    path = folder / "accuracy" / name / "scores.json"
-    if not path.exists():
+    try:
+        summary = nb_common.read_json(folder / "accuracy" / "summary.json")
+        if not isinstance(summary, dict) or not isinstance(summary.get("sets"), dict):
+            return None
+        entry = summary["sets"].get(name)
+        if not isinstance(entry, dict):
+            return None
+        scores = nb_common.read_json(folder / "accuracy" / name / "scores.json")
+    except (OSError, ValueError):
         return None
-    scores: dict[str, Any] = nb_common.read_json(path)
-    plan = manifest.get("plan_ids", {}).get("accuracy")
+    if not isinstance(scores, dict):
+        return None
+    if entry.get("plan_id") and entry["plan_id"] != scores.get("plan_id"):
+        return None
+    plans = manifest.get("plan_ids", {})
+    if not isinstance(plans, dict):
+        return None
+    plan = plans.get("accuracy")
     if plan and scores.get("plan_id") != plan:
         return None
     return scores
