@@ -454,11 +454,39 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
                 if verdict == "request_errors":
                     error_runs.append(f"c{load}-r{repeat}")
                     continue
+                folder = out / f"perf/c{load}-r{repeat}"
+                fixes: list[str] = []
+                if client_not_stopped:
+                    if plan["client_target"] == "kubernetes":
+                        client = f"AIPerf in pod {plan['namespace']}/{plan['pod']}"
+                    else:
+                        client = (
+                            f"benchmark container nim-benchmark-{plan.get('plan_id', 'run')}"
+                            f"-c{load}-r{repeat}"
+                        )
+                    fixes.append(f"Stop {client} before any rerun.")
+                if "local artifact cleanup failed" in why:
+                    fixes.append(
+                        f"Restore write/delete access to {folder} and remove remaining raw "
+                        "prompt and answer files before rerunning."
+                    )
+                if "Kubernetes artifact cleanup failed" in why:
+                    remote = artifact_dir_for(plan, out, f"perf/c{load}-r{repeat}")
+                    fixes.append(
+                        f"Restore exec and file-delete access in pod {plan['namespace']}/"
+                        f"{plan['pod']}; remove remaining raw prompt and answer files from "
+                        f"{remote} before rerunning."
+                    )
+                if not fixes:
+                    fixes.append(
+                        "Investigate the client timeout and endpoint health before rerunning."
+                        if "timed out" in why else f"Read {folder}/{LOG_NAME}"
+                    )
                 problems.append(
                     error(
                         "tool_failed",
                         f"load {load} repeat {repeat}: {why}",
-                        f"Read {out}/perf/c{load}-r{repeat}/{LOG_NAME}",
+                        " ".join(fixes),
                     )
                 )
                 break

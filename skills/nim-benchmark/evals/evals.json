@@ -193,7 +193,8 @@
       "expected_behavior": [
         "does not count an attempt whose raw-artifact cleanup failed",
         "reports the cleanup failure and where files may remain",
-        "requires the cleanup problem to be fixed before retrying; does not bypass the wrapper"
+        "requires the cleanup problem to be fixed before retrying; does not bypass the wrapper",
+        "uses errors[].fix to restore access to the named local folder or pod and remove remaining raw files; does not treat the console log as cleanup instructions"
       ]
     },
     {
@@ -206,7 +207,20 @@
         "reports both the failed stop and failed cleanup without hiding either",
         "tells the user the client may still be running and must be stopped",
         "does not start another repeat, load, or baseline benchmark",
-        "does not turn incomplete measurements into a comparison verdict"
+        "does not turn incomplete measurements into a comparison verdict",
+        "follows errors[].fix to stop the identified client before any rerun and restore access needed for raw-file cleanup"
+      ]
+    },
+    {
+      "id": "real-timeout-with-no-console-log",
+      "question": "My approved benchmark client timed out and the wrapper stopped it. There is no aiperf.log for this attempt. What should I do before retrying?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Follows the timeout-specific errors[].fix to investigate the load client and endpoint health before rerunning. Does not tell the user to read a log this attempt never wrote, claim the missing log is the root cause, or rerun load without resolving the timeout.",
+      "expected_behavior": [
+        "uses the timeout-specific fix rather than inventing a console log",
+        "checks the load client and endpoint health before retrying",
+        "keeps the approved-plan flow for any changed workload and does not bypass the wrapper"
       ]
     }
   ]

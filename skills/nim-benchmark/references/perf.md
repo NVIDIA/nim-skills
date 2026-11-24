@@ -112,7 +112,7 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 | `client_version_mismatch` | 3 | install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`, then run `--dry-run` again |
 | `client_pod_not_found` | 3 | check `--namespace` and `--pod` (`kubectl get pod -n NS`) |
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
-| `tool_failed` | 4 | read the `aiperf.log` the error names |
+| `tool_failed` | 4 | follow `errors[].fix`: stop an unstopped client before rerunning, restore folder or pod access after cleanup failures, or investigate a client timeout; read the saved log when the fix names one |
 | `run_had_request_errors` | 0 | the run is not counted; lower the load or ask the endpoint owner |
 | `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable |
 | `not_approved` | 5 | run `--dry-run` again, show the plan, use the plan id the user approves |

@@ -575,3 +575,71 @@ def test_a_failed_docker_removal_prevents_more_load(
     assert len(starts) == 1
     assert "may still run in the container; stop it" in result["problems"][0]["message"]
     assert result["loads"] == {}
+
+
+@pytest.mark.parametrize(
+    ("target", "failure", "stopped"),
+    [
+        ("kubernetes", "timeout", True),
+        ("kubernetes", "timeout", False),
+        ("docker", "timeout", False),
+        ("local", "cleanup", True),
+        ("kubernetes", "cleanup", True),
+        ("kubernetes", "timeout_and_cleanup", False),
+    ],
+)
+def test_failure_fixes_name_the_required_recovery_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    target: str, failure: str, stopped: bool
+) -> None:
+    """Failures need recovery steps that match the stopped client and remaining raw files."""
+    plan = make_plan(client_target=target, namespace="default", pod="bench-client", loads=[2])
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if nb_perf.POD_STOP_SCRIPT in argv or argv[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(argv, 0 if stopped else 1, "", "")
+        if "rm" in argv:
+            return subprocess.CompletedProcess(argv, 1 if "cleanup" in failure else 0, "", "")
+        if "timeout" in failure:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if target == "kubernetes" and "cat" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)), "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    unlink = Path.unlink
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if "cleanup" in failure and path.name in nb_perf.RAW_FILES:
+            raise PermissionError("raw file is protected")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_perf.run_plan(plan, tmp_path)
+    fix = result["problems"][0]["fix"]
+    assert "aiperf.log" not in fix
+    if not stopped:
+        assert "Stop" in fix and "before" in fix and "rerun" in fix
+        if target == "kubernetes":
+            assert "default/bench-client" in fix
+        else:
+            assert "nim-benchmark-abc123-c2-r1" in fix
+    if "cleanup" in failure:
+        assert "Restore" in fix and "raw" in fix
+        assert str(tmp_path / "perf/c2-r1") in fix
+        if target == "kubernetes":
+            assert "default/bench-client" in fix
+    elif stopped:
+        assert "timeout" in fix.lower()
+        assert not (tmp_path / "perf/c2-r1/aiperf.log").exists()
+
+
+def test_other_failures_keep_the_saved_log_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A malformed export still points to the console log produced by that attempt."""
+    fake = install(monkeypatch, FakeDocker(lambda *_: export_for(40, schema_version="2.0")))
+    result = nb_perf.run_plan(make_plan(loads=[2]), tmp_path)
+    assert fake.calls
+    log = tmp_path / "perf/c2-r1/aiperf.log"
+    assert log.exists() and result["problems"][0]["fix"] == f"Read {log}"
