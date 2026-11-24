@@ -54,7 +54,9 @@ It is part of the plan, and the approval covers it.
 - At most 5% of answers may hit the output token limit. More makes the score invalid
   (`answers_truncated`): a reasoning model needs a larger `--max-tokens`.
 - A set that already finished under the same plan id is skipped on a rerun.
-- One failed set is listed and the others still run. With a baseline, a set that has no
+- A failed set is listed, and other sets still run after ordinary scoring or cleanup failures.
+  If the Gym container cannot be confirmed stopped after a timeout, do not start further sets
+  or the baseline until it is confirmed stopped. With a baseline, a set that has no
   `scores.json` on either side (or only one left by an earlier plan) gets `no verdict`.
 
 ## The score and the verdict
