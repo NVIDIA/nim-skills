@@ -338,16 +338,19 @@ def test_a_score_is_not_evidence_without_a_successful_set_summary(tmp_path: Path
     assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"
 
 
+INVALID_SCORE_HASHES: list[Any] = [None, 123, [], {}, False, ""]
+INVALID_SCORE_REWARDS: list[Any] = [
+    None, "1.0", 1, {}, [], [None], ["1.0"], [True], [[1.0]],
+    [float("nan")], [float("inf")], [float("-inf")], [-0.1], [1.1],
+]
+
+
 @pytest.mark.parametrize("side", ["candidate", "baseline"])
 @pytest.mark.parametrize(
     "bad_scores",
     [{}, {"items_hash": "h1"}, {"rewards": [1.0]}]
-    + [{"items_hash": h, "rewards": [1.0]} for h in (None, 123, [], {}, False, "")]
-    + [
-        {"items_hash": "h1", "rewards": r}
-        for r in (None, "1.0", 1, {}, [], [None], ["1.0"], [True], [[1.0]],
-                  [float("nan")], [float("inf")], [float("-inf")], [-0.1], [1.1])
-    ],
+    + [{"items_hash": h, "rewards": [1.0]} for h in INVALID_SCORE_HASHES]
+    + [{"items_hash": "h1", "rewards": r} for r in INVALID_SCORE_REWARDS],
 )
 def test_invalid_score_fields_produce_no_verdict(
     tmp_path: Path, side: str, bad_scores: dict[str, Any]
