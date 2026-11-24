@@ -83,7 +83,8 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
     if "model_profile" in values and not str(values["model_profile"]).strip():
         message = "model_profile is blank: that would unpin the profile and let NIM pick one"
         fix = (
-            "Never drop model_profile. Set the profile id with set RUN model_profile=ID "
+            "Never drop model_profile. Give the profile id: --set model_profile=ID when "
+            "starting a run with new, or set RUN model_profile=ID on an existing run "
             "(nim-select lists the ids); ask the user if unsure"
         )
         refuse(state["state"], "profile_not_pinned", message, fix)

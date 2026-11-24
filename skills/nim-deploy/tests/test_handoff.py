@@ -719,6 +719,7 @@ def test_a_blank_profile_is_refused_and_the_pin_stays(
     select = froms(write(tmp_path, "s.json", select_data()))
     code, payload = new(capsys, "--set", f"model_profile={blank}", *select)
     assert (code, payload["errors"][0]["code"]) == (2, "profile_not_pinned")
+    assert "--set model_profile=ID" in payload["errors"][0]["fix"]
     _, payload = new(capsys, *select)
     run = payload["facts"]["run_id"]
     code, payload = call(capsys, nimdeploy, "set", run, f"model_profile={blank}")
