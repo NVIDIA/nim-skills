@@ -1270,6 +1270,59 @@ def test_a_row_kept_when_ngc_stops_is_fitted_with_the_records_read(
     )
 
 
+@pytest.mark.parametrize("newer", [False, True], ids=["unknown_newest", "unknown_after_newer"])
+@pytest.mark.parametrize(
+    ("vram", "kept"), [(None, True), (20.0, False)], ids=["no_vram_need", "vram_need"]
+)
+def test_a_fitting_row_is_kept_when_ngc_stops_unless_a_record_could_make_an_earlier_image_fit(
+    tmp_path: Path, newer: bool, vram: float | None, kept: bool
+) -> None:
+    """2.1.6's profile records no test on the H100 NVL (unknown), 2.1.5 fits by its own metadata,
+    and NGC stops (a 429) at 2.1.4, read for its records; with `newer`, a 2.1.7 that needs 16 GPUs
+    whatever the records comes first. A test 2.1.4 records could change 2.1.6's tier and reasons,
+    but with no VRAM need recorded 2.1.6 stays unknown whatever the records, so 2.1.5 is select's
+    pick: the row is kept, marked records_unread (it used to be not_checked). With its VRAM need
+    recorded, 2.1.4's test could make 2.1.6 fit, and select would take it: the model is
+    not_checked. A select that reads 2.1.4 with that test agrees."""
+    unknown = {**OLDER_FITS, "profile_id": "agnostic", "gpu_device": None}
+    unknown["min_vram_per_device_gb"] = vram
+    tags = ["2.1.7", "2.1.6", "2.1.5", "2.1.4"] if newer else ["2.1.6", "2.1.5", "2.1.4"]
+    catalog = catalog_body((RTX_BASE, "Chat 8B"))
+    routes = ngc_routes(catalog)
+    routes.update(
+        {
+            **public("chat-8b", tags),
+            meta_key(RTX_BASE, "2.1.6"): (200, {"profiles": [unknown]}),
+            meta_key(RTX_BASE, "2.1.5"): (200, {"profiles": [OLDER_FITS]}),
+            meta_key(RTX_BASE, "2.1.4"): TOO_MANY,
+            "/v2/search/catalog/resources/CONTAINER": (200, catalog),
+        }
+    )
+    if newer:
+        too_big = {**OLDER_FITS, "profile_id": "tp16", "tensor_parallel_size": 16}
+        routes[meta_key(RTX_BASE, "2.1.7")] = (200, {"profiles": [too_big]})
+    code, listed, _ = run_list(tmp_path, routes, "--source", "ngc", "--query", "chat")
+    assert code == 4, listed
+    rows = every_row(listed)
+    tested = {**unknown, "tested_gpu_devices": [H100]}
+    routes[meta_key(RTX_BASE, "2.1.4")] = (200, {"profiles": [tested]})
+    selected = select_on(tmp_path, routes, RTX_BASE, gpu_env())
+    if kept:
+        [row] = rows
+        assert (row["image"], row["verdict"], row["kind"], row["records_unread"]) == (
+            f"nvcr.io/{RTX_BASE}:2.1.5",
+            "fits",
+            "older",
+            True,
+        )
+        assert listed["facts"]["not_checked"] == []
+        assert_row_is_selects(row, selected)
+    else:
+        assert rows == []
+        assert [item["model"] for item in listed["facts"]["not_checked"]] == ["acme/chat-8b"]
+        assert selected["facts"]["image"] == f"nvcr.io/{RTX_BASE}:2.1.6"
+
+
 def test_an_earlier_build_that_fits_by_the_record_of_the_next_one_is_the_row(
     tmp_path: Path,
 ) -> None:

@@ -343,7 +343,7 @@ so it could hand the profile off on another GPU type than the one the user confi
   `facts.alternative`, which select names only when every rule of Ranking, The alternative
   (above) holds.
 - The user takes it: run the select command the note gives, as written: `select MODEL --tag TAG
-  --profile ID`. MODEL and TAG are those of the alternative's image: for `confirmed` true, its own
+  --profile=ID`. MODEL and TAG are those of the alternative's image: for `confirmed` true, its own
   repository and version tag (a hardware variant's repository, `...-dgx-spark`, is not the MODEL
   first given); for `confirmed` false, the chosen image's (`facts.resource_id` and `facts.tag`; on a
   CND, `facts.cnd_repository` and `facts.cnd_tag`). ID is the alternative's full `profile_id`. Keep

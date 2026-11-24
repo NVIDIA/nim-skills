@@ -2391,7 +2391,7 @@ def test_select_on_a_dgx_spark_offers_the_faster_profile_not_tested_there(tmp_pa
         "recommended bf16, but this image's NGC metadata records no test of it on this GPU: offer "
         "it in the confirm question beside the recommended profile, as a choice that stays "
         "unconfirmed. On a yes, "
-        f"run select {LIGHTNING_ID} --tag 2.1.6 --profile {LIGHTNING_NVFP4} with the other "
+        f"run select {LIGHTNING_ID} --tag 2.1.6 --profile={LIGHTNING_NVFP4} with the other "
         "options as before, and hand off that result (verdict unknown: say the profile is "
         "unconfirmed)."
     )
@@ -2691,7 +2691,7 @@ def test_a_confirmed_alternative_fits_by_its_own_images_record(tmp_path: Path) -
         "faster (fp8) and tested on this GPU, but in the older image 1.15.5"
     )
     [note] = alternative_notes(payload)
-    assert f"run select {LLAMA_ID} --tag 1.15.5 --profile fp8-shared with" in note
+    assert f"run select {LLAMA_ID} --tag 1.15.5 --profile=fp8-shared with" in note
     pinned = ("--tag", "1.15.5", "--profile", "fp8-shared")
     code, payload, _ = run_select(tmp_path, routes, LLAMA_ID, *pinned)
     assert (code, payload["state"], payload["facts"]["handoff"]["verdict"]) == (0, "fits", "fits")
@@ -2909,7 +2909,7 @@ def test_select_offers_the_faster_profile_of_an_older_image_within_max_gpus(
         "2.0.13"
     )
     [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
-    pinned = f"run select {LLAMA_ID} --tag 2.0.13 --profile nvfp4-tested-tp2 with the other"
+    pinned = f"run select {LLAMA_ID} --tag 2.0.13 --profile=nvfp4-tested-tp2 with the other"
     assert pinned in note
     # --max-gpus 1 rules the 2-GPU profile out, so 2.0.13 does not fit: the untested nvfp4 profile
     # of 2.1.4 is offered instead, unconfirmed
@@ -2970,7 +2970,7 @@ def test_the_first_image_checked_with_a_faster_profile_that_fits_is_offered(
     )
     [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
     assert "it fits, but in a hardware variant, so ask whether that image is acceptable" in note
-    assert f"run select {SPARK_ID} --tag 1.0.0-variant --profile variant-nvfp4 with" in note
+    assert f"run select {SPARK_ID} --tag 1.0.0-variant --profile=variant-nvfp4 with" in note
     # 2.1.4 has an nvfp4 profile that fits too, ranked after its bf16 one built for the B200
     newest = meta(
         blackwell("bf16-direct", "bf16", (), gpu_device=B200_PCI),
@@ -3198,7 +3198,7 @@ def test_the_repositorys_tag_for_the_gpu_is_offered_in_its_version_order(tmp_pat
     )
     [note] = alternative_notes(payload)
     assert "it fits, but in an older version, so ask whether that image is acceptable" in note
-    assert f"run select {LLAMA_ID} --tag 1.8.0-RTX --profile rtx-fp8 with" in note
+    assert f"run select {LLAMA_ID} --tag 1.8.0-RTX --profile=rtx-fp8 with" in note
 
 
 def test_an_alternative_newer_than_the_chosen_gpu_build_is_called_newer(tmp_path: Path) -> None:
@@ -3228,7 +3228,7 @@ def test_an_alternative_newer_than_the_chosen_gpu_build_is_called_newer(tmp_path
     )
     [note] = alternative_notes(payload)
     assert "it fits, but in a newer version, so ask whether that image is acceptable" in note
-    assert f"run select {LLAMA_ID} --tag 2.0.13 --profile fp8-tested with" in note
+    assert f"run select {LLAMA_ID} --tag 2.0.13 --profile=fp8-tested with" in note
 
 
 def test_a_precision_outside_the_order_in_the_chosen_image_does_not_hide_the_alternative(
@@ -3440,7 +3440,7 @@ def test_select_help_says_when_to_use_profile() -> None:
     text = " ".join(proc.stdout.split())
     assert "[--profile ID]" in text
     assert "Use it when the user takes facts.alternative" in text
-    assert "--tag TAG --profile ID" in text
+    assert "--tag TAG --profile=ID" in text
 
 
 def test_fit_offers_the_alternative_with_the_select_that_pins_it(tmp_path: Path) -> None:
@@ -3469,7 +3469,7 @@ def test_fit_offers_the_alternative_with_the_select_that_pins_it(tmp_path: Path)
         None,
         False,
     )
-    pinned = f"run select {LIGHTNING_ID} --tag 2.1.6 --profile {LIGHTNING_NVFP4}"
+    pinned = f"run select {LIGHTNING_ID} --tag 2.1.6 --profile={LIGHTNING_NVFP4}"
     assert sum(f"{pinned} with the other options as before, and" in n for n in facts["notes"]) == 1
     # With --metadata-file nothing is offered: that select reads the metadata NGC publishes, not
     # the file. Here NGC publishes none for 2.1.6, so it would check no profile at all.
@@ -3622,6 +3622,48 @@ def test_an_alternative_whose_id_a_command_line_cannot_carry_is_not_offered() ->
         assert any(note.startswith("facts.alternative") for note in facts["notes"]) == offered
 
 
+@pytest.mark.parametrize("confirmed", [False, True], ids=["this_image", "older_image"])
+def test_the_select_of_the_note_reads_an_id_that_starts_with_a_dash_as_the_profile(
+    confirmed: bool,
+) -> None:
+    """The note writes --profile=ID: an id that starts with '-' (one word, which select --profile
+    takes) is the value of --profile in the select it gives, never an option, for a profile of
+    this image and for one that fits in an older image."""
+    tested = {
+        "profile_id": "tested",
+        "precision": "bf16",
+        "min_vram_per_device_gb": 20.0,
+        "tested_gpu_devices": [H100_PCI],
+    }
+    untested = {**tested, "profile_id": "-fast", "precision": "fp8", "tested_gpu_devices": []}
+    env = h100_env()
+    result = fit.evaluate({"profiles": [tested, untested]}, env, fit.FitOptions())
+    facts: dict[str, Any] = {
+        "source": "ngc",
+        "resource_id": LLAMA_ID,
+        "model": "meta/llama-3.1-8b-instruct",
+        "tag": "2.1.4",
+        "image": f"nvcr.io/{LLAMA_ID}:2.1.4",
+    }
+    if confirmed:
+        older = f"nvcr.io/{LLAMA_ID}:2.0.13"
+        offer = "faster (fp8) and tested on this GPU, but in the older image 2.0.13"
+        elsewhere = {"image": older, "kind": "older", "confirmed": True, **result["recommended"]}
+        elsewhere.update(profile_id="-fast", precision="fp8", offer=offer)
+        result = {**result, "alternative": elsewhere}
+        entry = {"image": older, "resource_id": LLAMA_ID, "tag": "2.0.13", "kind": "older"}
+        facts["images_considered"] = [entry]
+    nimselect.add_fit_result(facts, result, env, "published", [], "newest")
+    [note] = alternative_notes({"facts": facts})
+    command = note.split("On a yes, run ")[1].split(" with the other options")[0]
+    args = nimselect.build_parser().parse_args([*command.split(), "--env", "env.json"])
+    assert (args.model, args.tag, args.profile) == (
+        LLAMA_ID,
+        "2.0.13" if confirmed else "2.1.4",
+        "-fast",
+    )
+
+
 def test_no_alternative_of_an_ngc_image_whose_tag_can_move() -> None:
     """The note pins the image's tag in a select command: `latest` (the repository lists no
     version tag) or an alias with no build can move to another build, which that select would
@@ -3678,7 +3720,7 @@ def test_a_confirmed_alternative_names_an_image_select_checked() -> None:
     nimselect.add_fit_result(facts, with_older, env, "published", [], "newest")
     assert facts["alternative"] == elsewhere
     [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
-    assert f"run select {LLAMA_ID} --tag 2.0.13 --profile fp8-older with the other" in note
+    assert f"run select {LLAMA_ID} --tag 2.0.13 --profile=fp8-older with the other" in note
     facts = {**base, "images_considered": []}
     nimselect.add_fit_result(facts, with_older, env, "published", [], "newest")
     assert facts["alternative"] is None
@@ -3887,7 +3929,7 @@ def test_a_cnd_alternative_is_pinned_on_the_cnd_image_and_its_own_tag(tmp_path: 
         False,
     )
     [note] = [note for note in facts["notes"] if note.startswith("facts.alternative")]
-    assert f"run select {LICHAN_REPO} --tag 1.0.0 --profile awq " in note
+    assert f"run select {LICHAN_REPO} --tag 1.0.0 --profile=awq " in note
     code, payload, _ = run_cnd(
         tmp_path, routes, "select", LICHAN_REPO, "--tag", "1.0.0", "--profile", "awq"
     )
@@ -3906,7 +3948,7 @@ def test_a_cnd_alternative_is_pinned_on_the_cnd_image_and_its_own_tag(tmp_path: 
     assert payload["facts"]["alternative"]["image"] is None  # never IMAGE:latest
     [note] = [note for note in payload["facts"]["notes"] if note.startswith("facts.alternative")]
     assert "once the user gives the image's own version tag" in note
-    assert "--profile awq" in note and "--tag" not in note
+    assert "--profile=awq" in note and "--tag" not in note
 
 
 def test_a_public_ngc_url_label_comes_first(tmp_path: Path) -> None:
@@ -4469,16 +4511,17 @@ def test_only_locate_checks_google_and_nothing_sends_credentials(tmp_path: Path)
 
 
 def test_a_list_row_ignores_notes_when_it_looks_for_fewer_gpus() -> None:
-    """A note (tested_in_other_image, pci_inferred) leaves no check open: a 1-GPU profile with the
-    same open check as the best unknown one is the row's profile, not the 8-GPU one."""
+    """A note (tested_in_other_image, pci_inferred) leaves no check open: a 2-GPU profile with the
+    same open check as the best unknown one is the row's profile, not the 8-GPU one, nor a 1-GPU
+    one that leaves another check open."""
 
     def record(pid: str, gpus: int, reasons: list[str]) -> dict[str, object]:
         return {"profile_id": pid, "tier": "tested", "reasons": reasons, "gpus_required": gpus,
                 "precision": "nvfp4", "backend": "vllm", "verdict": "unknown"}  # fmt: skip
 
     best = record("eight", 8, ["vram_not_recorded"])
-    one = record("one", 1, ["vram_not_recorded", "tested_in_other_image"])
+    two = record("two", 2, ["vram_not_recorded", "tested_in_other_image"])
     other = record("other", 1, ["vram_not_recorded", "driver_unknown"])
-    result = {"verdict": "unknown", "best_unconfirmed": best, "unconfirmed": [best, one, other]}
+    result = {"verdict": "unknown", "best_unconfirmed": best, "unconfirmed": [best, two, other]}
     row = nimselect.row_profile(result)
-    assert row is not None and row["profile_id"] == "one"
+    assert row is not None and row["profile_id"] == "two"

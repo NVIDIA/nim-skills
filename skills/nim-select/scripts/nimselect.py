@@ -107,7 +107,8 @@ PROFILE_NOT_FOUND_FIX = (
     "without --profile, or drop --profile; never shorten or guess an id"
 )
 # A profile id as select --profile takes it and the note on facts.alternative puts it in a command
-# line: nothing a shell reads as more than a word (NGC's ids are 64 hexadecimal digits).
+# line: nothing a shell reads as more than a word (NGC's ids are 64 hexadecimal digits). The note
+# writes it as --profile=ID, so an id that starts with '-' is never read as an option.
 PROFILE_ID = re.compile(r"[A-Za-z0-9._-]+")
 # A repository or tag that note puts in the same command line: such words, joined by `/`
 # (`nim/nvidia/nemotron-3.5-lightning-30b-a3b`, `2.1.5`).
@@ -1491,7 +1492,7 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
             f"facts.alternative, the profile {pid} of {image}, is {alternative['offer']}: offer "
             "it in the confirm question beside the recommended profile, as a choice; it fits, but "
             f"in {where}, so ask whether that image is acceptable. On a yes, run select "
-            f"{entry['resource_id']} --tag {entry['tag']} --profile {pid} with the other options "
+            f"{entry['resource_id']} --tag {entry['tag']} --profile={pid} with the other options "
             "as before, and hand off that result (verdict fits, with that image)."
         )
     offer = (
@@ -1501,7 +1502,7 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
     if not facts.get("pinned", True):  # a CND image listed only as latest: no tag to pin yet
         return (
             f"{offer} On a yes, once the user gives the image's own version tag, select again "
-            f"with it and --profile {pid}, and hand off that result (verdict unknown: say the "
+            f"with it and --profile={pid}, and hand off that result (verdict unknown: say the "
             "profile is unconfirmed)."
         )
     on_cnd = facts.get("source") in cnd.CNDS
@@ -1512,7 +1513,7 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
     if not (COMMAND_WORD.fullmatch(str(model)) and COMMAND_WORD.fullmatch(str(tag))):
         return None  # the command line could not carry them: never offered
     return (
-        f"{offer} On a yes, run select {model} --tag {tag} --profile {pid} with the other options "
+        f"{offer} On a yes, run select {model} --tag {tag} --profile={pid} with the other options "
         "as before, and hand off that result (verdict unknown: say the profile is unconfirmed)."
     )
 
@@ -2425,6 +2426,15 @@ def row_outline(result: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def fit_with_every_record(
+    candidate: choose.Candidate, metadata: dict[str, Any], run: ListRun
+) -> dict[str, Any]:
+    """An image's fit as if another image of its repository recorded each of its profile ids as
+    tested on these GPUs (fit.recorded_everywhere): the most records can do."""
+    everywhere = fit.recorded_everywhere(metadata, run.judged)
+    return fit_image(candidate, metadata, run.judged, run.options, records=everywhere)
+
+
 def records_matter(
     candidate: choose.Candidate,
     result: dict[str, Any] | None,
@@ -2432,17 +2442,31 @@ def records_matter(
     run: ListRun,
 ) -> bool:
     """Whether the records of other images of its repository could change what the list takes
-    from this image's fit (row_outline): fitted as if another image recorded each of its profile
-    ids as tested on these GPUs (fit.recorded_everywhere), the most records can do, it gives
-    another outline. When it gives the same, no record can change it: a record only makes a
+    from this image's fit (row_outline): fitted with every record (fit_with_every_record), it
+    gives another outline. When it gives the same, no record can change it: a record only makes a
     profile `tested`, so every record set gives an outline between the two. False for an image
     with nothing to fit."""
     metadata = documents.get(candidate.image)
     if result is None or not metadata:
         return False
-    everywhere = fit.recorded_everywhere(metadata, run.judged)
-    most = fit_image(candidate, metadata, run.judged, run.options, records=everywhere)
-    return row_outline(most) != row_outline(result)
+    return row_outline(fit_with_every_record(candidate, metadata, run)) != row_outline(result)
+
+
+def records_could_fit(
+    candidate: choose.Candidate,
+    result: dict[str, Any] | None,
+    documents: dict[str, dict[str, Any] | None],
+    run: ListRun,
+) -> bool:
+    """Whether the records of other images of its repository could make this image fit: fitted
+    with every record (fit_with_every_record), it fits. A record only makes a profile `tested`:
+    one that a check no record touches keeps from fitting, such as a VRAM need its metadata does
+    not record (vram_not_recorded), never fits by one, though records can change its tier and
+    reasons. False for an image with nothing to fit."""
+    metadata = documents.get(candidate.image)
+    if result is None or not metadata:
+        return False
+    return fit_with_every_record(candidate, metadata, run)["verdict"] == "fits"
 
 
 def list_row(
@@ -2684,8 +2708,9 @@ def pick_on_stop(
     """Whether the images a list row read before NGC stopped, fitted with the records read
     (judge_with_records), give select's pick whatever the images not read record: in select's
     order (plan), one that fits, every image before it read, and none of them able to fit with
-    more records (records_matter: an image of the repository before all were read; another
-    repository's image lends and takes none)."""
+    more records (records_could_fit: an image of the repository before all were read; another
+    repository's image lends and takes none). Select takes the first image that fits, so records
+    that could change only the tier and reasons of an image before it leave its pick as it is."""
     for candidate in plan:
         if candidate.image not in checks:
             return False
@@ -2693,7 +2718,7 @@ def pick_on_stop(
         if entry.get("verdict") == "fits":
             return True
         open_own = candidate.resource_id == rid and not complete
-        if open_own and records_matter(candidate, result, documents, run):
+        if open_own and records_could_fit(candidate, result, documents, run):
             return False
     return False
 
@@ -3337,7 +3362,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="check only this profile, by its full profile_id, in the images select checks (with "
         "--tag, in that image alone), on the GPU type select picks without it; the hand-off "
         "names it. Use it when the user takes "
-        "facts.alternative (select again with --tag TAG --profile ID, as its note says) or "
+        "facts.alternative (select again with --tag TAG --profile=ID, as its note says) or "
         "another profile from facts.shortlist or facts.unconfirmed. An id that no image checked "
         "has is profile_not_found (exit 2)",
     )
