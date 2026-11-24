@@ -729,7 +729,10 @@ def test_pod_stop_includes_worker_descendants_without_the_artifact_argument(
 import subprocess, sys, time
 from pathlib import Path
 worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-Path(sys.argv[1]).write_text(str(worker.pid))
+ready = Path(sys.argv[1])
+pending = ready.with_suffix(".tmp")
+pending.write_text(str(worker.pid))
+pending.replace(ready)
 while True:
     time.sleep(0.1)
 '''
