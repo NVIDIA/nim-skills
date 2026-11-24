@@ -13,6 +13,7 @@ before it connects and records its URL, and the other tests use local servers.""
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import re
@@ -24,7 +25,6 @@ import textwrap
 import urllib.error
 import urllib.request
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import cnd
@@ -364,12 +364,8 @@ def test_out_creates_a_private_folder(tmp_path: Path) -> None:
     assert (tmp_path / "new" / "nim-select").stat().st_mode & 0o777 == 0o700
 
 
-def sssd_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """A fresh home folder (HOME) on a host whose accounts come from SSSD, as on one joined to
-    LDAP: the account list need not hold every account, so no group is known to be private."""
-    conf = tmp_path / "nsswitch.conf"
-    conf.write_text("passwd: files sss\ngroup: files sss\n", encoding="utf-8")
-    monkeypatch.setattr(ns, "NSSWITCH", conf)
+def fresh_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A fresh home folder (HOME)."""
     home = tmp_path / "home"
     home.mkdir(mode=0o750)
     monkeypatch.setenv("HOME", str(home))
@@ -384,7 +380,7 @@ def test_out_creates_each_missing_folder_private_under_a_umask_of_002(
     parents=True would then make a new ~/.cache 0775, which a host whose accounts come from SSSD
     refuses: there the group is not known to be private. Each folder --out creates is 0700, one
     level at a time; the home folder, which exists, is left as it is."""
-    home = sssd_home(monkeypatch, tmp_path)
+    home = fresh_home(monkeypatch, tmp_path)
     home_mode = home.stat().st_mode
     umask = os.umask(0o002)
     try:
@@ -425,9 +421,10 @@ def test_out_refuses_a_folder_other_users_can_change(
     ns.write_json_file(sticky / "env.json", {"a": 1})
     group = tmp_path / "group"
     group.mkdir()
-    group.chmod(0o770)
-    if group.stat().st_gid == os.getgid() and ns.private_group(os.getuid(), os.getgid()):
+    group.chmod(0o770)  # even when its group is the user's own private group
+    with pytest.raises(ns.ScriptError) as grouped:
         ns.write_json_file(group / "env.json", {"a": 1})
+    assert grouped.value.code == "out_not_private"
     owner = os.stat(tmp_path).st_uid
     if owner == 0:
         return  # a folder of root is trusted (root can change any file), so test as a user
@@ -460,113 +457,19 @@ def test_inspect_out_in_a_shared_folder_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
-@pytest.mark.parametrize(
-    ("name", "members", "primary", "private"),
-    [
-        ("me", [], ["me"], True),  # the group useradd makes for the user
-        ("me", ["me"], ["me"], True),
-        ("users", [], ["me"], False),  # a group every user has, as `staff` on macOS
-        ("me", ["me", "you"], ["me"], False),
-        ("me", [], ["me", "you"], False),  # also the primary group of another account
-        ("me", [], [], False),  # the account list leaves out the user, so maybe others too
-        (None, [], ["me"], False),  # a group that cannot be looked up
-    ],
-)
-def test_out_in_a_group_writable_folder_needs_the_users_private_group(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    name: str | None,
-    members: list[str],
-    primary: list[str],
-    private: bool,
-) -> None:
-    """A folder the user's group can write is accepted only when that group is the user's
-    private group: it has the user's name, and no other account is in it, as a member it lists
-    or as an account whose primary group it is (which its member list leaves out). The other
-    accounts of a shared group could replace the file."""
-    import grp
-    import pwd
-
+def test_out_refuses_a_folder_the_users_own_group_can_write(tmp_path: Path) -> None:
+    """A folder the user's group can write is refused even when that group is the user's private
+    group: whether another account is in a group cannot be verified on every host (directory
+    services, initgroups), so no group is trusted. Without the group's write it is accepted."""
     folder = tmp_path / "group"
     folder.mkdir()
     folder.chmod(0o770)
-    if folder.stat().st_gid != os.getgid():
-        pytest.skip("a new folder here does not get the user's group")
-    uids = {"me": os.getuid(), "you": os.getuid() + 1}
-
-    def getgrgid(gid: int) -> SimpleNamespace:
-        if name is None:
-            raise KeyError(gid)
-        return SimpleNamespace(gr_name=name, gr_mem=members)
-
-    def getpwall() -> list[SimpleNamespace]:
-        # the accounts whose primary group is the folder's group, and one of another group
-        other = SimpleNamespace(pw_name="other", pw_uid=os.getuid() + 2, pw_gid=os.getgid() + 1)
-        return [other] + [
-            SimpleNamespace(pw_name=user, pw_uid=uids[user], pw_gid=os.getgid()) for user in primary
-        ]
-
-    monkeypatch.setattr(grp, "getgrgid", getgrgid)
-    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me"))
-    monkeypatch.setattr(pwd, "getpwall", getpwall)
-    conf = tmp_path / "nsswitch.conf"
-    conf.write_text("passwd: files systemd\ngroup: files systemd\n", encoding="utf-8")
-    monkeypatch.setattr(ns, "NSSWITCH", conf)  # accounts from local files: the list is whole
-    if private:
-        ns.write_json_file(folder / "env.json", {"a": 1})
-        return
     with pytest.raises(ns.ScriptError) as info:
         ns.write_json_file(folder / "env.json", {"a": 1})
     assert f"{folder.resolve()} can be written by other users" in info.value.message
     assert not (folder / "env.json").exists()
-
-
-@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
-@pytest.mark.parametrize(
-    ("conf", "listed"),
-    [
-        ("passwd: files systemd\ngroup: files systemd\n", True),
-        ("passwd:  files\ngroup:   files [NOTFOUND=return] # local\n", True),
-        # compat hands its + entries to passwd_compat or group_compat (NIS when they are unset)
-        ("passwd:  compat\ngroup:   files [NOTFOUND=return] # local\n", False),
-        ("passwd: compat\npasswd_compat: sss\ngroup: compat\ngroup_compat: sss\n", False),
-        ("passwd: files sss\ngroup: files sss\n", False),  # SSSD lists no accounts by default
-        ("passwd: files\ngroup: files ldap\n", False),
-        ("passwd: files winbind\ngroup: files\n", False),
-        ("group: files\n", False),  # no passwd line: its sources are not known
-        (None, False),  # no nsswitch.conf
-    ],
-)
-def test_a_private_group_needs_an_account_list_that_lists_every_account(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, conf: str | None, listed: bool
-) -> None:
-    """The account list holds the user, and no other account of the user's group; yet when the
-    accounts come from a directory service that does not list them all, another account whose
-    primary group it is could be missing from it, so the group may not write."""
-    import grp
-    import pwd
-
-    folder = tmp_path / "group"
-    folder.mkdir()
-    folder.chmod(0o770)
-    if folder.stat().st_gid != os.getgid():
-        pytest.skip("a new folder here does not get the user's group")
-    me = SimpleNamespace(pw_name="me", pw_uid=os.getuid(), pw_gid=os.getgid())
-    monkeypatch.setattr(grp, "getgrgid", lambda gid: SimpleNamespace(gr_name="me", gr_mem=[]))
-    monkeypatch.setattr(pwd, "getpwuid", lambda uid: me)
-    monkeypatch.setattr(pwd, "getpwall", lambda: [me])
-    path = tmp_path / "nsswitch.conf"
-    if conf is not None:
-        path.write_text(conf, encoding="utf-8")
-    monkeypatch.setattr(ns, "NSSWITCH", path)
-    assert ns.accounts_all_listed() is listed
-    assert ns.private_group(os.getuid(), os.getgid()) is listed
-    if listed:
-        ns.write_json_file(folder / "env.json", {"a": 1})
-        return
-    with pytest.raises(ns.ScriptError) as info:
-        ns.write_json_file(folder / "env.json", {"a": 1})
-    assert f"{folder.resolve()} can be written by other users" in info.value.message
+    folder.chmod(0o750)
+    ns.write_json_file(folder / "env.json", {"a": 1})
 
 
 @pytest.mark.skipif(
@@ -575,10 +478,10 @@ def test_a_private_group_needs_an_account_list_that_lists_every_account(
 def test_a_group_writable_folder_of_the_user_is_refused_with_the_chmod_that_fixes_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """On a host whose accounts come from SSSD, a ~/.cache that another program made 0775 is
-    refused. The fix names that folder and the chmod g-w that leaves it writable by the user
+    """A ~/.cache that another program made 0775 is refused, even when its group is the user's
+    own private group. The fix names that folder and the chmod g-w that leaves it writable by the user
     alone, never ~/.cache/nim-select/, which is in it."""
-    cache = sssd_home(monkeypatch, tmp_path) / ".cache"
+    cache = fresh_home(monkeypatch, tmp_path) / ".cache"
     cache.mkdir()
     cache.chmod(0o775)
     with pytest.raises(ns.ScriptError) as info:
@@ -600,47 +503,28 @@ def posix_acl(*named: tuple[int, int, int]) -> bytes:
     return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
 
 
-@pytest.mark.skipif(not hasattr(os, "getxattr"), reason="POSIX ACLs as Linux keeps them")
-def test_out_refuses_a_folder_an_acl_lets_another_user_write(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The user's private group may write in a folder, but with a POSIX ACL the group bits show
-    the ACL's mask: after setfacl -m u:bob:rwx shared, bob can write in it, and so rename the
-    folder below it after the check, while it looks writable by the user's group alone. It is
-    refused, with the chmod g-w that takes w out of the mask. An ACL that lets another user only
-    read, or lets only the user and the private group write, is not."""
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="POSIX ACLs as Linux keeps them")
+def test_out_refuses_a_folder_an_acl_lets_another_user_write(tmp_path: Path) -> None:
+    """With a POSIX ACL the group bits show the ACL's mask, which bounds every user and group the
+    ACL names: after setfacl -m u:bob:rwx shared, the mask has w and the folder is refused. After
+    the chmod g-w of the fix the mask loses w, so bob can no longer write, and it is accepted."""
     shared = tmp_path.resolve() / "shared"
     shared.mkdir(mode=0o700)
-    (shared / "out").mkdir(mode=0o700)
-    if shared.stat().st_gid != os.getgid():
-        pytest.skip("a new folder here does not get the user's group")
-    monkeypatch.setattr(ns, "private_group", lambda uid, gid: True)  # the group may write
-    uid, gid = os.getuid(), os.getgid()
     path = shared / "out" / "env.json"
-    for named, refused in (
-        ([(ns.ACL_USER, 0o7, uid + 4242)], True),  # setfacl -m u:bob:rwx
-        ([(ns.ACL_GROUP, 0o7, gid + 4242)], True),  # setfacl -m g:team:rwx
-        ([(ns.ACL_USER, 0o5, uid + 4242)], False),  # bob may only read
-        ([(ns.ACL_USER, 0o7, uid), (ns.ACL_GROUP, 0o7, gid)], False),
-    ):
-        try:
-            os.setxattr(shared, ns.ACL_XATTR, posix_acl(*named), follow_symlinks=False)
-        except OSError as exc:
-            pytest.skip(f"no POSIX ACL here: {exc.strerror}")
-        assert shared.stat().st_mode & 0o070 == 0o070  # the group bits: the mask
-        if not refused:
-            ns.write_json_file(path, {"a": 1})
-            continue
-        with pytest.raises(ns.ScriptError) as info:
-            ns.write_json_file(path, {"a": 1})
-        assert info.value.code == "out_not_private"
-        assert f"{shared} can be written by other users" in info.value.message
-        if uid != 0:  # root: test_root_is_never_told_to_chmod_a_folder_a_group_shares
-            assert f"chmod g-w {shlex.quote(str(shared))}," in info.value.fix
-        assert not path.exists()
-    path.unlink()
-    os.setxattr(shared, ns.ACL_XATTR, posix_acl((ns.ACL_USER, 0o7, uid + 4242)))
-    shared.chmod(0o750)  # the fix: the mask loses w, so bob can no longer write
+    bob = (0x02, 0o7, os.getuid() + 4242)  # a named user (ACL_USER) with rwx
+    try:
+        os.setxattr(shared, "system.posix_acl_access", posix_acl(bob), follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.EPERM):
+            raise
+        pytest.skip(f"this file system or user namespace takes no such ACL: {exc.strerror}")
+    assert shared.stat().st_mode & 0o070 == 0o070  # the group bits: the mask
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(path, {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{shared} can be written by other users" in info.value.message
+    assert not path.exists()
+    shared.chmod(0o750)  # the fix: the mask loses w
     ns.write_json_file(path, {"a": 1})
     assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
 

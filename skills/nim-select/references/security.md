@@ -86,19 +86,13 @@ to a folder of the user's while it is checked. For a folder of
 the user's, the fix names it and the `chmod g-w FOLDER` (`go-w` when others can write) to ask the
 user to run; a file in another folder only the user can write works too. Root gets no chmod in its
 fix: it owns the system folders, and a group shares some of them on purpose (`/var/local` is
-`root:staff 2775` on Debian), so the fix sends root to a folder of its own. The user's own group
-may write only when it is the user's private group, as `useradd` makes one: it has the user's name,
-lists no other member, and is the primary group of the user's account and of no other. The group's
-member list leaves out the accounts whose primary group it is, so the account list is read too.
-That list is trusted only when `/etc/nsswitch.conf` takes the accounts and the groups from the
-local files or systemd alone, not `compat`, whose `+` entries come from another service: a
-directory service such as SSSD or LDAP need not list its accounts, so another account of the group
-could be missing, and then the group may not write. Nor may it when the list leaves out the user,
-or when the group is one other users share, such as `users` or `staff` on macOS. On Linux, a
-folder whose POSIX ACL lets another user or group write (`setfacl -m u:bob:rwx`) is refused too:
-with an ACL, the group bits show the ACL's mask, so the folder looks writable by the user's group
-alone, and `chmod g-w` takes the write access out of the mask. An ACL of another kind, as on
-macOS, is not read. The
+`root:staff 2775` on Debian), so the fix sends root to a folder of its own. A folder a group can
+write is refused even when the group is the user's own private group: whether another account is
+in a group cannot be verified on every host (directory services such as SSSD or LDAP, the
+`initgroups` sources), so no group is trusted, and the user removes the access with the chmod in
+the fix. With a POSIX ACL, the group bits show the ACL's mask, which bounds every user and group
+the ACL names, so the same check covers them, and `chmod g-w` takes the write access out of the
+mask. An ACL of another kind, as on macOS, is not read. The
 JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
 name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
 `--metadata-file` read the file the user names, such as an environment file from another host.

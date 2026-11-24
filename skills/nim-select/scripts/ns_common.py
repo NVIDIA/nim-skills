@@ -16,13 +16,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import json
 import os
 import re
 import shlex
 import stat
-import struct
 import sys
 import tempfile
 import urllib.request
@@ -122,114 +120,30 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
         ) from exc
 
 
-NSSWITCH = Path("/etc/nsswitch.conf")
-LISTED_SOURCES = {"files", "systemd"}  # account sources that list all their accounts
-
-
-def accounts_all_listed() -> bool:
-    """True when /etc/nsswitch.conf takes the accounts and the groups only from sources that list
-    all of theirs: the local files and systemd. A directory service (sss, ldap, winbind) need not
-    list its accounts, so the account list can hold the user yet leave out another account of the
-    same primary group. `compat` is not trusted either: it reads the local files but hands their
-    `+` entries to another source (passwd_compat or group_compat, NIS when they are unset), which
-    need not list its accounts. No file, or no line for them, is not known."""
-    try:
-        text = NSSWITCH.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return False
-    sources: dict[str, set[str]] = {}
-    for line in text.splitlines():
-        database, colon, rest = line.split("#", 1)[0].partition(":")
-        if colon:  # the [STATUS=action] items are not sources
-            sources[database.strip()] = set(re.sub(r"\[[^]]*\]", " ", rest).split())
-    return all(
-        bool(sources.get(database)) and sources[database] <= LISTED_SOURCES
-        for database in ("passwd", "group")
-    )
-
-
-def private_group(uid: int, gid: int) -> bool:
-    """True when the group `gid` is the private group of the user `uid`, as useradd makes one for
-    each user: it has the user's name, lists no other member, and is the primary group of the
-    user's account and of no other (the group's member list leaves out the accounts whose primary
-    group it is, so the account list is read). There a umask of 002 makes the user's folders
-    group-writable, yet no other user can write in them. A group that other users share (`staff`
-    on macOS, `users`), or one that cannot be looked up, is not private. Nor is one when the
-    account list may be partial: when the accounts or groups may come from a directory service,
-    directly or through the `+` entries of `compat` (accounts_all_listed), or the list leaves out
-    the user. It could leave out another account of the group too."""
-    if not accounts_all_listed():
-        return False
-    try:
-        import grp
-        import pwd
-
-        group, user = grp.getgrgid(gid), pwd.getpwuid(uid)
-        if group.gr_name != user.pw_name or not set(group.gr_mem) <= {user.pw_name}:
-            return False
-        primary = {account.pw_uid for account in pwd.getpwall() if account.pw_gid == gid}
-    except (ImportError, KeyError):
-        return False
-    return primary == {uid}
-
-
-# The POSIX ACL of a folder as Linux gives it: a version, then entries (tag, permissions, id).
-ACL_XATTR, ACL_VERSION = "system.posix_acl_access", 2
-ACL_USER, ACL_GROUP, ACL_WRITE = 0x02, 0x08, 0x02  # a named user, a named group; w
-
-
-def acl_lets_others_write(folder: Path, uid: int, own_group: int | None) -> bool:
-    """True when the POSIX ACL of `folder` lets a user other than `uid` (root aside) or a group
-    other than `own_group` write. With an ACL, the group bits of the mode show its mask, not the
-    folder's group: after setfacl -m u:bob:rwx, a folder of the user's private group still looks
-    writable by that group alone. A value that is no POSIX ACL counts as one that lets them.
-    False when the folder has no ACL, or the system keeps none as this attribute (only Linux
-    does: an ACL of another kind, as on macOS, is not read). Read without following a symlink."""
-    getxattr = getattr(os, "getxattr", None)
-    if getxattr is None:
-        return False
-    try:
-        value = getxattr(folder, ACL_XATTR, follow_symlinks=False)
-    except OSError as exc:
-        if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
-            return False  # no ACL, or a file system that keeps none
-        raise
-    if len(value) < 4 or (len(value) - 4) % 8 or struct.unpack_from("<I", value)[0] != ACL_VERSION:
-        return True
-    return any(
-        perm & ACL_WRITE
-        and ((tag == ACL_USER and who not in (uid, 0)) or (tag == ACL_GROUP and who != own_group))
-        for tag, perm, who in struct.iter_unpack("<HHI", value[4:])
-    )
-
-
 def check_private(folder: Path) -> Path:
     """Raise ScriptError out_not_private when another user could replace a file written in
-    `folder`: the folder, or one above it, belongs to another user (root aside), or other users
-    can write in it (others, a group other than the user's private group, or a user or group its
-    POSIX ACL names: acl_lets_others_write) and it has no sticky bit. A sticky folder such as
-    /tmp lets no one replace a file of another user. For a folder of the user's, the fix names it
-    and the chmod that leaves it writable by the user alone (with an ACL, chmod g-w takes w out of
-    its mask); root, which owns the system folders, is sent to a folder of its own instead. Each
-    folder is read as it is (lstat), never through a symlink: one that is no folder now changed
-    after `resolve` (another user can swap a folder of theirs for a symlink to a folder of the
-    user's) and is refused. So once the check passes, no other user can rename or replace a
-    folder on the way, as far as the owners, the mode bits and a POSIX ACL show (an ACL of another
-    kind, as on macOS, is not read). Return the folder checked, its symlinks resolved, to write
-    in: a symlink on the way could change after the check. No check on a system without POSIX
-    owners."""
+    `folder`: the folder, or one above it, belongs to another user (root aside), or a group or
+    other users can write in it, and it has no sticky bit. A sticky folder such as /tmp lets no
+    one replace a file of another user. A folder a group can write is refused even when the group
+    is the user's own: whether another account is in a group cannot be verified everywhere
+    (directory services, initgroups), and with a POSIX ACL the group bits show the ACL's mask,
+    which bounds every user and group the ACL names. For a folder of the user's, the fix names it
+    and the chmod that leaves it writable by the user alone; root, which owns the system folders,
+    is sent to a folder of its own instead. Each folder is read as it is (lstat), never through a
+    symlink: one that is no folder now changed after `resolve` (another user can swap a folder of
+    theirs for a symlink to a folder of the user's) and is refused. So once the check passes, no
+    other user can rename or replace a folder on the way, as far as the owners and the mode bits
+    show (an ACL of another kind, as on macOS, is not read). Return the folder checked, its
+    symlinks resolved, to write in: a symlink on the way could change after the check. No check
+    on a system without POSIX owners."""
     resolved = folder.resolve()
     if not hasattr(os, "getuid"):
         return resolved
-    uid, gid = os.getuid(), os.getgid()
-    own_group = gid if private_group(uid, gid) else None  # the one group that may write
+    uid = os.getuid()
     for part in (resolved, *resolved.parents):
         info = part.lstat()
         mode = info.st_mode
-        shared = mode & stat.S_IWOTH or (
-            mode & stat.S_IWGRP  # with an ACL: its mask
-            and (info.st_gid != own_group or acl_lets_others_write(part, uid, own_group))
-        )
+        shared = mode & (stat.S_IWGRP | stat.S_IWOTH)  # with a POSIX ACL, the group bits: its mask
         fix = "Pass --out a file in a folder of your own, such as ~/.cache/nim-select/"
         if not stat.S_ISDIR(mode):
             problem = "is no longer a folder (it changed during the check)"
