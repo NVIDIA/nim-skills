@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import pytest
@@ -313,8 +314,8 @@ def test_a_key_given_as_a_value_is_refused(
 def test_a_credential_in_any_flag_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Built at runtime so the PII scan does not report a fake credential in the source.
-    secret = "".join(["hf_", "abcdefghijklmnopqrstuvwx"])
+    # Generated at runtime, so the source holds no credential-like value for the PII scan.
+    secret = "hf_" + token_hex(12)
     code, payload = run(perf_args(tmp_path / "a", "--tokenizer", secret, "--dry-run"), capsys)
     assert code == 2 and payload["errors"][0]["code"] == "literal_secret"
 
@@ -395,8 +396,8 @@ def test_check_lists_the_served_models_and_sends_no_load(
 def test_the_output_never_holds_a_key_from_the_environment(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Built at runtime so the PII scan does not report a fake credential in the source.
-    secret = "".join(["never-print-this-", "key-1234"])
+    # Generated at runtime, so the source holds no credential-like value for the PII scan.
+    secret = "scrub-me-" + token_hex(8)
     monkeypatch.setenv("MY_API_KEY", secret)
     nb_common.SCRUBBER.add(secret)
     fake = install_perf(monkeypatch, 40, 40)
