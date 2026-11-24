@@ -287,14 +287,14 @@ rules:
     external endpoint.
 - id: TM2
   path: scripts/runners/docker.py
-  message: '&& sudo '
+  message: '&& sudo'
   reason: >-
     Reviewed 2026-11-24: The matched text is the fix hint for the no_nvidia_runtime error. It is
     returned to the user as a string ("Ask the user to install the NVIDIA Container Toolkit and
     run: ...") and the skill never executes it. The user runs the privileged commands themselves.
 - id: TM2
   path: scripts/log-triage.json
-  message: '&& sudo '
+  message: '&& sudo'
   reason: >-
     Reviewed 2026-11-24: The matched text is the fix field of the no-gpu triage entry. It is
     advice shown to the user ("Ask the user to install the NVIDIA Container Toolkit and run: ...")
