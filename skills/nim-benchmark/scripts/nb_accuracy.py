@@ -282,7 +282,19 @@ def run_set(
         return None, [error("tool_failed", f"{name}: cannot create the output folder", fix)]
     try:
         done = nb_common.read_json(scores) if scores.exists() else None
-        if isinstance(done, dict) and done.get("plan_id") == plan.get("plan_id"):
+        if (
+            isinstance(done, dict)
+            and done.get("plan_id") == plan.get("plan_id")
+            and all(
+                type(done.get(key)) in (int, float) and abs(done[key]) < float("inf")
+                for key in ("items", "score", "low", "high", "truncated_share")
+            )
+            and isinstance(done.get("items_hash"), str) and done["items_hash"]
+            and isinstance(done.get("rewards"), list) and done["rewards"]
+            and all(type(v) in (int, float) and 0 <= v <= 1 for v in done["rewards"])
+            and done["items"] == len(done["rewards"])
+            and 0 <= done["truncated_share"] <= 1
+        ):
             summary = done
     except (OSError, ValueError):
         pass  # unreadable or malformed cached output must be cleared before a new attempt

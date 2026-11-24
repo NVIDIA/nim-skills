@@ -477,6 +477,63 @@ def test_final_cleanup_failure_keeps_prior_errors_and_never_publishes_scores(
     assert not (tmp_path / "accuracy/labbench2_vlm/scores.json").exists()
 
 
+INVALID_CACHED_SCORE_VALUES: list[Any] = ["missing", None, "", True, {}, [], float("nan"), float("inf")]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    (field, value)
+    for field in ("items", "score", "low", "high", "truncated_share", "items_hash", "rewards")
+    for value in INVALID_CACHED_SCORE_VALUES
+] + [
+    ("rewards", [value]) for value in (None, "1", True, -0.1, 1.1, float("nan"))
+] + [("items", 19), ("truncated_share", -0.1), ("truncated_share", 1.1)])
+def test_invalid_cached_score_is_cleared_and_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    fake = FakeGym(lambda _: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    plan = make_plan()
+    expected, problems = nb_accuracy.run_set(plan, tmp_path, "gsm8k")
+    assert expected is not None and not problems
+    folder = tmp_path / "accuracy/gsm8k"
+    cached = dict(expected)
+    if value == "missing":
+        del cached[field]
+    else:
+        cached[field] = value
+    nb_common.write_json(folder / "scores.json", cached)
+    for filename in (nb_accuracy.ROLLOUTS, nb_accuracy.AGGREGATE, "gym.log"):
+        (folder / filename).write_text("stale")
+
+    def rerun(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        assert all(not (folder / f).exists() for f in (
+            nb_accuracy.ROLLOUTS, nb_accuracy.AGGREGATE, "gym.log", "scores.json"
+        ))
+        return fake(argv, timeout, env)
+
+    monkeypatch.setattr(nb_common, "run_command", rerun)
+    summary, problems = nb_accuracy.run_set(plan, tmp_path, "gsm8k")
+    assert summary == expected and not problems
+    assert len(fake.calls) == 2
+    assert nb_common.read_json(folder / "scores.json") == expected
+
+
+def test_valid_cached_vision_score_still_removes_rollouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGym(lambda _: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    plan = vision_plan()
+    expected, problems = nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")
+    assert expected is not None and not problems
+    raw = tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS
+    raw.write_text("private leftover")
+    summary, problems = nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")
+    assert summary == expected and not problems
+    assert len(fake.calls) == 1
+    assert not raw.exists()
+
+
 def test_cached_vision_score_cannot_bypass_failed_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
