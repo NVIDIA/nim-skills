@@ -523,3 +523,56 @@ def test_unconfirmed_gym_stop_preserves_timeout_and_prevents_other_sets(
     assert any("timed out" in p["message"] for p in result["problems"])
     assert any("may still run" in p["message"] and "Stop" in p["fix"] for p in result["problems"])
     assert all(p["code"] == "tool_failed" for p in result["problems"])
+
+
+INVALID_GYM_COUNTS: list[Any] = [
+    None, "bad", "4", {}, [], True, False,
+    float("nan"), float("inf"), float("-inf"), 4.5, -1,
+]
+
+
+@pytest.mark.parametrize("field", ["task_count", "rollout_count"])
+@pytest.mark.parametrize("value", INVALID_GYM_COUNTS)
+def test_invalid_gym_counts_fail_only_the_affected_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    """Bad aggregate counts must not crash conversion, count the set, or stop the next set."""
+    def make(name: str) -> tuple[list[dict[str, Any]], Any]:
+        rows, agg = items(1 if isinstance(value, bool) and name == "gsm8k" else 4)
+        if name == "gsm8k":
+            agg[0]["agent_metrics"][field] = value
+        return rows, agg
+
+    fake = FakeGym(make)
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    result = nb_accuracy.run_plan(make_plan(), tmp_path)
+    assert set(result["sets"]) == {"mmlu_pro"}
+    assert len(result["problems"]) == 1
+    assert result["problems"][0]["code"] == "tool_failed"
+    assert field in result["problems"][0]["message"]
+    assert not (tmp_path / "accuracy/gsm8k/scores.json").exists()
+    assert not result["client_not_stopped"]
+    assert [a[a.index("--benchmark") + 1] for a in fake.calls if a[:2] == ["docker", "run"]] == ["gsm8k", "mmlu_pro"]
+
+
+@pytest.mark.parametrize("as_float", [False, True])
+@pytest.mark.parametrize("include_rollout_count", [False, True])
+def test_valid_gym_counts_and_optional_rollout_count_still_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    as_float: bool, include_rollout_count: bool
+) -> None:
+    """Integral numeric counts and the existing absent-rollout-count fallback remain valid."""
+    def make(_name: str) -> tuple[list[dict[str, Any]], Any]:
+        rows, agg = items(4)
+        metrics = agg[0]["agent_metrics"]
+        metrics["task_count"] = 4.0 if as_float else 4
+        if include_rollout_count:
+            metrics["rollout_count"] = 4.0 if as_float else 4
+        else:
+            del metrics["rollout_count"]
+        return rows, agg
+
+    monkeypatch.setattr(nb_common, "run_command", FakeGym(make))
+    result = nb_accuracy.run_plan(make_plan(), tmp_path)
+    assert set(result["sets"]) == {"gsm8k", "mmlu_pro"}
+    assert result["problems"] == []

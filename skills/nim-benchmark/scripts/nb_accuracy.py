@@ -197,13 +197,17 @@ def check_results(
     metrics = entry.get("agent_metrics") if isinstance(entry, dict) else None
     if not isinstance(metrics, dict) or "task_count" not in metrics:
         return "tool_failed", "the aggregate metrics file has no task_count"
-    if int(metrics["task_count"]) != len(rewards):
-        return "tool_failed", f"task_count {metrics['task_count']} but {len(rewards)} tasks ran"
+    task_count = metrics["task_count"]
+    if type(task_count) not in (int, float):
+        return "tool_failed", "task_count must be a numeric count"
+    if task_count != len(rewards):
+        return "tool_failed", f"task_count {task_count} but {len(rewards)} tasks ran"
     if limit is not None and len(rewards) > limit:
         return "tool_failed", f"{len(rewards)} tasks ran, more than the limit {limit}"
     if len(rows) != len(rewards) * repeats:
         return "tool_failed", f"{len(rows)} rollouts for {len(rewards)} tasks x {repeats} repeats"
-    if int(metrics.get("rollout_count", len(rows))) != len(rows):
+    rollout_count = metrics.get("rollout_count", len(rows))
+    if type(rollout_count) not in (int, float) or rollout_count != len(rows):
         return "tool_failed", "rollout_count does not match the rollout lines"
     cut = sum(is_truncated(r) for r in rows) / len(rows)
     if cut > TRUNCATION_LIMIT:
