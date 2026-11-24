@@ -44,4 +44,4 @@ The environment is still a trusted input:
 - `KUBECONFIG` and the Docker settings choose the cluster or daemon, and can run their plugins;
 - proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) can route or intercept the traffic.
 
-Run these tools only from an environment you trust. `.agents/skills/nim-select/references/security.md` has the details.
+Run these tools only from an environment you trust. `skills/nim-select/references/security.md` has the details.
