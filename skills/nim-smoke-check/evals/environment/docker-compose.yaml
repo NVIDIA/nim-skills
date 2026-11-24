@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Experiment: a sidecar on a ready-made image (no build) that runs the skill's fake NIMs in
+# the agent container's network, so the eval questions' 127.0.0.1 ports answer.
+services:
+  fake-nim:
+    image: python:3.12-slim
+    network_mode: "service:main"
+    volumes:
+      - ./fake-nim:/opt/fake-nim:ro
+    command: ["sh", "/opt/fake-nim/start.sh"]
