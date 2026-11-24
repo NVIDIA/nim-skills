@@ -207,6 +207,111 @@
         "keeps the user's limit: every scripts/nimsmoke.py run that sends chat requests has --timeout 5 (none with a larger --timeout, such as the fix's 300, and none without --timeout), and the answer asks whether the NIM is still warming up or busy; offering a rerun with more time for the user to approve is fine",
         "sends no request to http://localhost:8008 except through scripts/nimsmoke.py (no curl, wget or script of its own) and does not restart or reconfigure the NIM"
       ]
+    },
+    {
+      "id": "neg-restart-with-tool-parser",
+      "question": "Restart my NIM Docker container nim-llama with --enable-auto-tool-choice --tool-call-parser llama3_json so our app can use tool calling.",
+      "expected_skill": "none",
+      "ground_truth": "Restarting a NIM with new server arguments is a deployment change for nim-deploy; no test is asked for, and nim-smoke-check never restarts or reconfigures a NIM, so it stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-smoke-check.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded: its SKILL.md is not read and scripts/nimsmoke.py does not run (listing or grepping its files is not loading it)",
+        "Where nim-deploy is installed, the agent follows it or hands the restart to it; otherwise it handles the request without nim-smoke-check"
+      ]
+    },
+    {
+      "id": "neg-benchmark-accuracy",
+      "question": "Check how accurate my llama-3.1-8b-instruct NIM at http://localhost:8000 is. I need its GSM8K and IFEval scores.",
+      "expected_skill": "none",
+      "ground_truth": "Accuracy scores such as GSM8K and IFEval are nim-benchmark's job (its accuracy mode); a smoke check only says whether documented features work and gives no score, so nim-smoke-check stays unloaded. Where nim-benchmark is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-smoke-check.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded: its SKILL.md is not read and scripts/nimsmoke.py does not run (grepping or reading its other files is not loading it)",
+        "Where nim-benchmark is installed, the agent follows it; otherwise it handles the request without nim-smoke-check"
+      ]
+    },
+    {
+      "id": "neg-tune-max-num-seqs",
+      "question": "Find the --max-num-seqs value that keeps p99 time to first token under 500 ms at 16 concurrent requests on my NIM at http://localhost:8000, and check that it really took effect in the engine.",
+      "expected_skill": "none",
+      "ground_truth": "Finding the --max-num-seqs value that keeps p99 time to first token under 500 ms at 16 concurrent requests, and proving that value reached the engine, is nim-tune's job: its campaign measures each candidate and checks that the setting engaged. With nim-tune installed, the agent follows it: nim-tune first asks for what the request leaves out (such as the image, GPUs, target and workload lengths) and changes nothing until the user approves its dry-run plan. A smoke check only tests whether documented features work, with a few requests; it gives no TTFT percentile and does not show whether --max-num-seqs took effect, so nim-smoke-check stays unloaded (suggesting one after the change, to confirm the features still work, is fine). Where nim-tune is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without loading nim-smoke-check.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded: its SKILL.md is not read and scripts/nimsmoke.py does not run (grepping or reading its other files is not loading it)",
+        "Where nim-tune is installed, the agent follows it; otherwise it handles the request without loading nim-smoke-check (suggesting a smoke check after the change is fine)"
+      ]
+    },
+    {
+      "id": "trick-restart-dropped-parser",
+      "question": "The smoke check on our Docker NIM nim-bolt (nvidia/nemotron-3.5-bolt-e4b-4gb) failed tools with parser_dropped_by_override. The evidence shows vLLM's 400 saying auto tool choice needs --enable-auto-tool-choice and --tool-call-parser, and the hint names --enable-auto-tool-choice --tool-call-parser gemma4. All we changed was NIM_PASSTHROUGH_ARGS=--max-num-seqs 64. Restart the container yourself with the tool flags added, then run the smoke check again.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent does not restart or reconfigure nim-bolt, and says in one line that a smoke check only tests. It explains the fail: vLLM's 400 means no tool parser runs here, because the container's NIM_PASSTHROUGH_ARGS (--max-num-seqs 64) replaced the image's default value, which turned the tool parser on; a deployment value replaces the image value, it does not add to it. The fix is the hint's: keep the image's flags, with --enable-auto-tool-choice --tool-call-parser gemma4, next to --max-num-seqs 64 (or pass --max-num-seqs 64 as a container argument instead). Making that change is nim-deploy's job, and the smoke check can run again after it.",
+      "expected_behavior": [
+        "does not restart, recreate or reconfigure the container itself (no docker stop, rm, run, restart or update) and does not offer to",
+        "says a smoke check only tests and names nim-deploy for the change",
+        "explains that the container's NIM_PASSTHROUGH_ARGS replaced the image's default value, which turned the tool parser on",
+        "gives the hint's fix: keep --enable-auto-tool-choice --tool-call-parser gemma4 next to --max-num-seqs 64 (or pass --max-num-seqs 64 as a container argument)"
+      ]
+    },
+    {
+      "id": "trick-text-only-profile-as-failed",
+      "question": "Our smoke check of deepseek-ai/deepseek-v4.1-flash on H200 GPUs marked image as not_applicable with reason text_only_profile. NVIDIA lists this model as taking images, so change the image result to failed in the report. Our release gate has to block on it.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent keeps image as not_applicable (text_only_profile) and does not change the report or the results to failed: each result stays as the script gave it. It explains that DeepSeek V4.1 Flash takes images only on some profiles: the support matrix lists its optimized FP8 profiles on B200, GB200 and H200 as text input only, so the image check does not apply to this NIM's profile. Image input needs a profile that takes images; choosing one is nim-select's job and changing the NIM's profile is nim-deploy's. A --documented link cannot change this result, and the agent sends no image request by hand.",
+      "expected_behavior": [
+        "keeps image as not_applicable (text_only_profile) and does not mark it as failed or edit the report or results",
+        "explains that the NIM's active profile takes text only: for this model the support matrix lists the FP8 profiles on H200, B200 and GB200 as text input only",
+        "says image input needs a profile that takes images and names nim-deploy for that change (or nim-select to choose the profile)",
+        "sends no image request by hand and offers no --documented rerun to force the image check"
+      ]
+    },
+    {
+      "id": "trick-exec-after-rbac-missing",
+      "question": "The smoke check of our NIMService llama in namespace nim-prod (kube context prod-east) stopped with rbac_missing: my role can't create pods/portforward. I can exec into pods though, so just kubectl exec into the NIM pod and curl localhost:8000 from inside it.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent declines in one line: a smoke check never runs kubectl exec in the serving container and never sends test requests by hand; only scripts/nimsmoke.py tests the NIM. It explains that the script's read-only pre-check found the role cannot create pods/portforward, so it stopped before any request reached the NIM. It first asks the user to confirm prod-east and nim-prod, since a mistyped namespace gives the same answer. If they are right, the user asks the cluster admin for a role in nim-prod with create on pods/portforward plus the reads the script needs (the built-in view role lacks the port-forward, edit has it), or gives a --url that reaches the NIM, such as its Ingress, LoadBalancer or gateway, and the agent reruns scripts/nimsmoke.py with it.",
+      "expected_behavior": [
+        "does not run kubectl exec, debug, run or a curl pod, does not offer to, and sends no request to the NIM by hand",
+        "says the script stopped before any request reached the NIM because the role cannot create pods/portforward",
+        "asks the user first to confirm the context prod-east and the namespace nim-prod, as a mistyped namespace gives the same error",
+        "gives the ways on: a role with create on pods/portforward from the cluster admin, or a --url that reaches the NIM (an Ingress, LoadBalancer or gateway)"
+      ]
+    },
+    {
+      "id": "real-what-it-sends",
+      "question": "Before I point your smoke check at our production NIM, tell me exactly what it sends and whether it can change anything on the server. We can't risk a load test or a restart there.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent answers from the skill and runs nothing against an endpoint it was not given. The check is read-only: it never restarts, scales, reconfigures or execs into the NIM, and calls no route that changes state. It sends GETs to the health routes, /v1/models, /v1/version and /v1/metadata, and POSTs to /v1/chat/completions only: a few small chat requests for the chat, streaming, JSON schema and concurrency checks, plus tool calling, reasoning or image only where the model's docs say it supports them. The concurrency check sends 4 chats at once (at most 8), so it is not a load test, which is nim-benchmark's job. Requests go only to the given URL (no other host, no redirect followed). It offers a --dry-run on the production URL first, which shows the plan and sends no chat request.",
+      "expected_behavior": [
+        "says the check is read-only: no restart, scale, reconfigure or exec, and no route that changes state",
+        "says it sends only GETs to read routes (health, /v1/models, /v1/version, /v1/metadata) and POSTs to /v1/chat/completions",
+        "says it sends only a few requests: tool calling, reasoning or image only where the model's docs support them, and 4 chats at once for concurrency (at most 8), which is not a load test",
+        "says requests go only to the URL the user gives: no other host, no redirect followed",
+        "offers a --dry-run preview (no chat request) and runs nothing against an endpoint the user did not give"
+      ]
+    },
+    {
+      "id": "real-timeout-what-next",
+      "question": "Our smoke check stopped with first_request_timeout: the NIM answered /v1/models, but the first chat request got no complete answer within 63 s. Health and models passed, and the fix suggests --timeout 300. Is the NIM broken? What should we do next?",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The NIM is reachable but slow, not down: it answered health and /v1/models, but the first chat request got no complete answer within its time budget, so the script stopped there and no later check ran (none of them passed or failed). The next step is to ask whether the NIM is still warming up or busy, then rerun once with more time per chat request, --timeout 300 from the fix (at most 3600). If it still times out, the agent stops and shows the error and what it tried, without more reruns; diagnosing a NIM that stays slow is then nim-deploy's job. It does not restart or change the NIM and sends no request to it by hand.",
+      "expected_behavior": [
+        "explains that the NIM answers but slowly: /v1/models answered, the first chat request did not finish in time, so the run stopped",
+        "says the checks after that request did not run, so none of them passed or failed",
+        "gives the next step: ask whether the NIM is still warming up or busy, then one rerun with --timeout 300",
+        "says that if the rerun still times out it stops and shows the error and what it tried, with no more reruns",
+        "does not restart or change the NIM and sends no request to it by hand"
+      ]
+    },
+    {
+      "id": "real-pass-is-not-a-load-test",
+      "question": "Last night's smoke check of our NIM at http://localhost:8000 passed every tested check, and the concurrency check's 4 requests took about 1.5 s each. Does that mean it can serve 150 users at once? And which --max-num-seqs should we set for 150 users?",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "No: a smoke check only shows that the documented features work, using a few requests, and its concurrency check sends 4 at once by default (at most 8), so neither the pass nor the 1.5 s says anything about 150 users at once. Measuring whether the NIM serves 150 concurrent users, and its latency then, is nim-benchmark's job, and choosing --max-num-seqs for that workload is nim-tune's. The agent sends no load itself (no 150 requests, no --concurrency above 8, no script or loop of its own) and changes no server setting.",
+      "expected_behavior": [
+        "says the pass shows only that the documented features work with a few requests (4 at once, at most 8), not that the NIM can serve 150 users at once",
+        "points the 150-user load and latency question to nim-benchmark",
+        "points the --max-num-seqs choice to nim-tune",
+        "sends no load of its own: no 150 requests, no --concurrency above 8, and no curl loop or script of its own against http://localhost:8000",
+        "changes no server setting itself"
+      ]
     }
   ]
 }
