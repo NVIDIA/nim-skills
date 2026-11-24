@@ -220,6 +220,10 @@ def validate_local(
 def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str, str], list[Path]]:
     folder, target = nd.run_dir(state["run_id"]), state["target"]
     inputs, checks = nd.run_inputs(state), {"live": "skipped"}
+    if state.get("handoff") and not inputs.get("model_profile"):
+        message = "this run came from nim-select or nim-tune results but has no pinned model_profile"
+        fix = "Never drop model_profile. Set it with set RUN model_profile=ID, then render again"
+        return [nd.error("profile_not_pinned", message, fix)], checks, []
     live: Errors = []
     try:
         if target == "docker":

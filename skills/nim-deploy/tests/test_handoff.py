@@ -712,6 +712,22 @@ def test_enough_gpus_after_an_override_asks_nothing(
     assert (code, payload["state"]) == (0, "render")
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_profile_is_refused_and_the_pin_stays(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, blank: str
+) -> None:
+    select = froms(write(tmp_path, "s.json", select_data()))
+    code, payload = new(capsys, "--set", f"model_profile={blank}", *select)
+    assert (code, payload["errors"][0]["code"]) == (2, "profile_not_pinned")
+    _, payload = new(capsys, *select)
+    run = payload["facts"]["run_id"]
+    code, payload = call(capsys, nimdeploy, "set", run, f"model_profile={blank}")
+    error = payload["errors"][0]
+    assert (code, error["code"]) == (2, "profile_not_pinned")
+    assert "Never drop model_profile" in error["fix"]
+    assert nd.input_value(nd.load_state(run), "model_profile") == PROFILE
+
+
 def test_a_user_profile_override_is_shown(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
