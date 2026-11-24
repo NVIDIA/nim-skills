@@ -90,6 +90,7 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 - Local and Kubernetes clients must report AIPerf 0.13.0 before the plan is accepted. The export must report the same version.
 - A failed raw-artifact cleanup fails the attempt; fix access to the named run folder or pod before retrying.
 - A startup failure names the client executable and permissions to check. It never points to a missing or stale log. Output-file errors name the folder or client export access to repair.
+- A failed pod export read reports its exit status and names the pod and export access to restore. It is not evidence that AIPerf wrote no export; that message is reserved for a confirmed missing file.
 - A run counts only when the export file passes every check: a supported `schema_version` (1.x), a
   finished run, all requested requests answered, no failed request and the five metrics present.
 - A run with failed requests is repeated once, then not counted (`run_had_request_errors`).

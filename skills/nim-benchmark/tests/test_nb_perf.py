@@ -332,7 +332,7 @@ def test_an_old_export_never_counts_for_a_new_run(
     monkeypatch.setattr(nb_common, "run_command", kubectl)
     plan = k8s_plan()
     verdict, why, _doc = nb_perf.run_once(plan, tmp_path, 2, 1, None)
-    assert verdict == "tool_failed" and "no export" in why
+    assert verdict == "tool_failed" and "Pod export read failed (exit status 1)" in why
     adir = nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1")
     assert calls[0][-1].startswith(f"rm -f {adir}/{nb_perf.EXPORT_NAME} && aiperf profile")
 
@@ -805,3 +805,54 @@ def test_export_io_errors_return_output_recovery_instead_of_escaping(
     assert problem["code"] == "tool_failed"
     assert "output-folder permissions" in problem["fix"]
     assert result["loads"] == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "failure", "missing"),
+    [
+        (1, "permission", False),
+        (126, "exec", False),
+        (137, "empty", False),
+        (1, "gnu_missing", True),
+        (1, "busybox_missing", True),
+        (127, "reader_missing", False),
+    ],
+)
+def test_pod_export_read_failure_preserves_status_and_access_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    status: int, failure: str, missing: bool
+) -> None:
+    """A failed read is not proof that AIPerf failed to produce its export."""
+    calls: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        calls.append(argv)
+        if "cat" in argv:
+            path = argv[-1]
+            stderr = {
+                "permission": f"cat: {path}: Permission denied\nprivate diagnostic",
+                "exec": "error: exec access was denied\nprivate diagnostic",
+                "empty": "",
+                "gnu_missing": f"cat: {path}: No such file or directory",
+                "busybox_missing": f"cat: can't open '{path}': No such file or directory",
+                "reader_missing": "exec: cat: No such file or directory",
+            }[failure]
+            return subprocess.CompletedProcess(argv, status, "", stderr)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    plan = k8s_plan()
+    result = nb_perf.run_plan(plan, tmp_path)
+    problem = result["problems"][0]
+    assert result["loads"] == {} and problem["code"] == "tool_failed"
+    if missing:
+        assert "AIPerf wrote no export file" in problem["message"]
+    else:
+        assert f"exit status {status}" in problem["message"]
+        assert "AIPerf wrote no export file" not in problem["message"]
+        assert "ns/pod-1" in problem["fix"]
+        assert nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1") in problem["fix"]
+        assert "read" in problem["fix"] and "access" in problem["fix"]
+        assert "aiperf.log" not in problem["fix"]
+        assert "private diagnostic" not in json.dumps(problem)
+    assert any(call[6:8] == ["rm", "-f"] for call in calls)

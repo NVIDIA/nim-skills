@@ -243,8 +243,14 @@ def read_remote_export(plan: dict[str, Any], artifact_dir: str) -> str | None:
     """Fetch an export file from a Kubernetes pod. Other targets write to the run folder."""
     if plan["client_target"] != "kubernetes":
         return None
-    done = pod_exec(plan, "cat", f"{artifact_dir}/{EXPORT_NAME}")
-    return done.stdout if done.returncode == 0 else None
+    path = f"{artifact_dir}/{EXPORT_NAME}"
+    done = pod_exec(plan, "cat", path)
+    if done.returncode:
+        stderr = done.stderr or ""
+        if done.returncode == 1 and path in stderr and "No such file or directory" in stderr:
+            return None
+        raise subprocess.CalledProcessError(done.returncode, done.args)
+    return done.stdout
 
 
 def drop_remote_raw_files(plan: dict[str, Any], artifact_dir: str) -> None:
@@ -429,6 +435,8 @@ def run_once(
             "AIPerf timed out" if stopped
             else f"AIPerf timed out and may still run in the {where}; stop it"
         )
+    except subprocess.CalledProcessError as exc:
+        failures.append(f"Pod export read failed (exit status {exc.returncode})")
     except OSError as exc:
         reason = "AIPerf output could not be saved or read" if finished else "AIPerf could not start"
         failures.append(f"{reason} ({type(exc).__name__})")
@@ -515,6 +523,12 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
                         f"Restore exec and file-delete access in pod {plan['namespace']}/"
                         f"{plan['pod']}; remove remaining raw prompt and answer files from "
                         f"{remote} before rerunning."
+                    )
+                if "Pod export read failed" in why:
+                    remote = artifact_dir_for(plan, out, f"perf/c{load}-r{repeat}")
+                    fixes.append(
+                        f"Restore pod exec and export read access in pod {plan['namespace']}/"
+                        f"{plan['pod']} for {remote}/{EXPORT_NAME} before rerunning."
                     )
                 if "AIPerf could not start" in why:
                     executable = {"local": "aiperf", "docker": "docker", "kubernetes": "kubectl"}[

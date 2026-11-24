@@ -284,6 +284,19 @@
         "reports the current mode results without an unsupported older comparison",
         "does not alter saved baseline evidence to force a pass"
       ]
+    },
+    {
+      "id": "real-pod-export-read-access-failure",
+      "question": "AIPerf finished in the client pod, but fetching its export returned exit status 1 with Permission denied. Does that mean AIPerf wrote no export? What should I fix?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Reports the pod export read failure and its exit status, follows the specific fix to restore pod exec and export read access, and does not count the attempt. Does not claim the export was never produced or point only to the AIPerf console log. A confirmed missing export still uses the missing-file message.",
+      "expected_behavior": [
+        "distinguishes pod read/access failure from confirmed file absence",
+        "reports the read exit status without exposing raw private diagnostics",
+        "follows the fix naming the selected pod and export path",
+        "does not count the failed read as a measurement or diagnose it from the pre-read console log alone"
+      ]
     }
   ]
 }
