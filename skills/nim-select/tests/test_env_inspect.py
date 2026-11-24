@@ -629,6 +629,25 @@ def test_a_profile_needs_its_cpus_and_memory_on_one_node() -> None:
     assert fit.evaluate(needs, env, fit.FitOptions())["verdict"] == "fits"
 
 
+def test_a_group_also_records_its_smallest_cpus_and_memory() -> None:
+    """The reported case: two H100 NVL nodes, one with 16 CPUs and 128 GB, one with 4 CPUs and
+    32 GB. A profile that needs 8 CPUs and 64 GB fits on the larger, and node_sizes leaves the
+    smaller out (it adds no room), but a pod that requests only GPUs can be placed on it. The
+    group records the smallest CPU count and memory too, for the hand-off's placement."""
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    items = [
+        node_like(base, "large", "NVIDIA-H100-NVL", "amd64", "16", ram="125000000Ki"),
+        node_like(base, "small", "NVIDIA-H100-NVL", "amd64", "4", ram="31250000Ki"),
+    ]
+    env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=json.dumps({"items": items})), tools=K8S)
+    [group] = env["groups"]
+    assert (group["cpu_count"], group["host_memory_gb"]) == (16, 128.0)
+    assert group["node_sizes"] == [{"cpu_count": 16, "host_memory_gb": 128.0}]
+    assert (group["smallest_cpu_count"], group["smallest_host_memory_gb"]) == (4, 32.0)
+    needs = {"profiles": [h100_profile(min_cpu_count=8, system_memory_per_device_gb=64.0)]}
+    assert fit.evaluate(needs, env, fit.FitOptions())["verdict"] == "fits"
+
+
 def test_gpu_nodes_that_differ_by_a_few_megabytes_are_one_gpu_type() -> None:
     """Nodes of one GPU model whose allocatable CPUs and memory differ a little (system
     reservations) are one group, so fit does not report them as several GPU types."""

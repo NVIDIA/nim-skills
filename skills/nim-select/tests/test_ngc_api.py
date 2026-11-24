@@ -720,6 +720,20 @@ def test_a_catalog_row_without_a_resource_id_leaves_the_catalog_partial(
     assert catalog.unusable == unusable
 
 
+@pytest.mark.parametrize("rid", ["", "   "], ids=["empty", "spaces"])
+def test_a_catalog_row_with_a_blank_resource_id_is_unusable(
+    monkeypatch: pytest.MonkeyPatch, rid: str
+) -> None:
+    """The reported case: a one-row catalog whose resourceId was "" read as complete, with no
+    unusable row, and the list then skipped the row. A blank id cannot be checked either."""
+    row = {**CATALOG_ROW, "resourceId": rid}
+    body = {"results": [{"groupValue": "CONTAINER", "resources": [row]}], "resultTotal": 1}
+    with serve({"/v2/search/catalog/resources/CONTAINER": (200, body)}) as fake:
+        set_ngc_base(monkeypatch, fake.base)
+        catalog = ngc_api.list_catalog()
+    assert (catalog.resources, catalog.unusable, catalog.complete) == ([], 1, False)
+
+
 # --- script entry point --------------------------------------------------------------------------
 
 

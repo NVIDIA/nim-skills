@@ -98,16 +98,19 @@ idle GPUs, 2 of unknown use and `--max-gpus 6`, 6 are possible, so a profile tha
 | `release_details.architecture`, image architectures | CPU architecture | `cpu_arch_unsupported` | `arch_unknown` |
 
 On Kubernetes, inspect records each GPU type's driver and CPU architecture from its own nodes, and
-the largest CPU count and memory (`host_memory_gb`) among them: a NIM pod needs one node, and the
-scheduler places it on one with room. The two largest can be on different nodes, so inspect also
+the largest CPU count and memory (`host_memory_gb`) among them: a NIM pod needs one node, and one
+with room is enough. The two largest can be on different nodes, so inspect also
 keeps each node's CPU count and memory as a pair (`node_sizes`; a node that another matches or beats
 on both is left out). When the largest of each is enough for a profile but no one node has both,
 the profile is `node_too_small`: nodes with 64 CPUs and 128 GB, and 16 CPUs and 512 GB, do not fit
-a profile that needs 32 CPUs and 256 GB. Nodes of one type that differ only in CPUs or memory
-(often by a few MB) are one group. fit judges each type with those values: one cluster can mix
-Grace (arm64) and x86 GPU nodes. Only a type whose own nodes have more than one architecture, or no
-`kubernetes.io/arch` label, is `arch_unknown`. An environment file without these values uses the
-cluster-wide ones.
+a profile that needs 32 CPUs and 256 GB. inspect also records the smallest of each
+(`smallest_cpu_count`, `smallest_host_memory_gb`): a profile that only some nodes can hold still
+`fits`, but a pod that requests only GPUs can be placed on any node with enough free GPUs, of this
+group or another, so the hand-off says so (`placement`, The hand-off). Nodes of one type that
+differ only in CPUs or memory (often by a few MB) are one group. fit judges each type with those
+values: one cluster can mix Grace (arm64) and x86 GPU nodes. Only a type whose own nodes have more
+than one architecture, or no `kubernetes.io/arch` label, is `arch_unknown`. An environment file
+without these values uses the cluster-wide ones.
 
 `fit` and `select` also need the image's own architectures (both set `arch_required`). They come
 from NGC's image list, which has each tag's own (`GET /repos/{id}/images`). When the list cannot be
@@ -210,6 +213,19 @@ first idle GPUs of the group the profile was checked on: `gpu_ids`, and `gpus` i
 (`gpu_use_unknown`), both are null and a warning says to ask the user which GPUs to use. On
 Kubernetes the scheduler picks the GPUs, so `gpus` is the count and `gpu_ids` is null. SKILL.md
 (Hand-off) says which skill takes it.
+A Kubernetes hand-off also carries the CPU cores and host memory the profile records, in the units
+of a pod's resource requests: `cpu` (`min_cpu_count`, in cores) and `memory`
+(`system_memory_per_device_gb` x GPUs, in decimal GB: `64G`), each null when not recorded. A pod
+that requests only GPUs can be placed on any node with enough free GPUs, and nim-deploy sets only
+the GPU count. So when a GPU node the pod can be placed on is not known to have them, `placement`
+says the deployment must request them or be pinned to a node that has them, and the user confirms
+how it is placed; else it is null. Those are the nodes of every group with at least the GPUs the
+profile uses, whatever its GPU, not only of the group it was checked on: a node of the same GPU
+with another GPU count or driver is a group of its own. Each group gives its smallest values
+(`smallest_cpu_count`, `smallest_host_memory_gb`); an older environment file, the cluster's
+smallest. With nodes of 16 CPUs and 128 GB, and 4 CPUs and 32 GB, a profile that needs 8 CPUs and
+64 GB `fits`, with `placement` set, whether the two nodes are one group or two. A host hand-off
+has none of the three.
 `confirm_with` is `list-model-profiles`: the check to make after the pull, which neither nim-deploy
 nor nim-tune makes by itself yet.
 

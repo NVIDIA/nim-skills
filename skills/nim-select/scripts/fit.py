@@ -311,8 +311,8 @@ def _check_gpus(check: _Check, available: int, possible: int) -> None:
 def _host_value(group: dict[str, Any], env: dict[str, Any], key: str, env_key: str = "") -> Any:
     """A host value for one GPU group. On Kubernetes, inspect records each group's driver and CPU
     architecture from its own nodes, since one cluster can mix Grace (arm64) and x86 GPU nodes, and
-    the largest CPU count and memory (`host_memory_gb`) among them, since the scheduler places a pod
-    on one node with room; a host, or an older file without them, gives the environment's value."""
+    the largest CPU count and memory (`host_memory_gb`) among them, since a pod needs one node with
+    room; a host, or an older file without them, gives the environment's value."""
     if env.get("target") == "k8s" and key in group:
         return group[key]
     return env.get(env_key or key)
@@ -516,6 +516,9 @@ def _record(check: _Check) -> dict[str, Any]:
         "pp": _int(profile.get("pipeline_parallel_size")),
         "gpus_required": check.required,
         "min_vram_per_device_gb": _num(profile.get("min_vram_per_device_gb")),
+        # host needs: a Kubernetes hand-off carries them as the pod's requests
+        "min_cpu_count": _int(profile.get("min_cpu_count")),
+        "system_memory_per_device_gb": _num(profile.get("system_memory_per_device_gb")),
         "feat_lora": profile.get("feat_lora"),
         "gpu": gpu[0] if len(gpu) == 1 else (gpu or None),
         "reasons": check.failures + check.unknowns + check.notes,

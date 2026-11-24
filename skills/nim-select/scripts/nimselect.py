@@ -36,6 +36,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -1349,6 +1350,51 @@ def handoff_gpus(group: dict[str, Any], count: int, env: dict[str, Any]) -> dict
     return {"gpus": "device=" + ",".join(map(str, ids)), "gpu_ids": ids, "gpu_count": count}
 
 
+def handoff_resources(chosen: dict[str, Any], env: dict[str, Any]) -> dict[str, Any]:
+    """Kubernetes only; a host hand-off has none of these. The CPU cores and host memory the
+    profile records, in the units of a pod's resource requests (`cpu` in cores, `memory` in the
+    metadata's decimal GB, such as `64G`), each None when not recorded; and `placement`, None
+    unless a GPU node the pod can be placed on is not known to have them. A pod that requests only
+    GPUs can be placed on any node with enough free GPUs, of the group checked or another, so the
+    deployment must then request them or be pinned to a node that has them, and the user confirms
+    how it is placed."""
+    if env.get("target") != "k8s":
+        return {}
+    cpu = chosen.get("min_cpu_count")
+    per_device = chosen.get("system_memory_per_device_gb")
+    gpus = int(chosen["gpus_required"])
+    gb = None if per_device is None else Decimal(str(per_device)) * gpus
+    shown = None if gb is None else f"{gb.normalize():f}"
+    # Every group whose nodes have the GPUs the pod requests, with its nodes' smallest values; a
+    # file saved without them: those of the cluster's GPU nodes, which are no larger.
+    groups = env.get("groups") or []
+    can_take = [g for g in groups if isinstance(g, dict) and _at_least(g.get("count"), gpus)]
+    every_node = all(
+        (cpu is None or _at_least(g.get("smallest_cpu_count", env.get("cpu_count")), cpu))
+        and (
+            gb is None
+            or _at_least(g.get("smallest_host_memory_gb", env.get("memory_gb")), float(gb))
+        )
+        for g in can_take or [{}]
+    )
+    placement = None
+    if not every_node:
+        needs = [f"{cpu} CPU cores"] if cpu is not None else []
+        needs += [f"{shown} GB of host memory"] if shown is not None else []
+        placement = (
+            f"Not every GPU node the pod can be placed on is known to have {' and '.join(needs)}: "
+            "a pod that requests only GPUs can be placed on any node with enough free GPUs. The "
+            "deployment must request them or be pinned to a node that has them. Confirm with the "
+            "user how it is placed before the hand-off."
+        )
+    return {"cpu": cpu, "memory": None if shown is None else f"{shown}G", "placement": placement}
+
+
+def _at_least(have: object, need: float) -> bool:
+    """`have` is a number (not a bool) of at least `need`; None or anything else is not."""
+    return isinstance(have, int | float) and not isinstance(have, bool) and have >= need
+
+
 def add_fit_result(
     facts: dict[str, Any],
     result: dict[str, Any],
@@ -1357,8 +1403,9 @@ def add_fit_result(
     notes: list[str],
 ) -> None:
     """Add what fit found for facts["image"] to facts, and the hand-off for the profile that fits
-    (or, for an unknown verdict, the best unconfirmed one), naming the GPUs to use. `backend`
-    tells whether nim-tune can take it for tuning: it tunes vLLM NIMs only."""
+    (or, for an unknown verdict, the best unconfirmed one), naming the GPUs to use and, on
+    Kubernetes, the CPU cores and memory it needs (handoff_resources). `backend` tells whether
+    nim-tune can take it for tuning: it tunes vLLM NIMs only."""
     facts.update({"metadata": source, "environment_summary": environment_summary(env), **result})
     facts["notes"] = notes
     chosen = result.get("recommended") or result.get("best_unconfirmed")
@@ -1374,6 +1421,7 @@ def add_fit_result(
         "backend": chosen["backend"],
         **handoff_gpus(group, int(chosen["gpus_required"]), env),
         "gpu_name": group.get("name"),
+        **handoff_resources(chosen, env),
         # The metadata screens profiles before the pull; the image confirms one after it.
         "confirm_with": "list-model-profiles",
     }

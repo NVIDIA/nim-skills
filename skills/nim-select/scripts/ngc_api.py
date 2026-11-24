@@ -483,8 +483,8 @@ class Catalog:
     """The NIM containers of the catalog (CONTAINER groups only, one per resource id: resourceId,
     orgName, teamName, name, displayName), how many the catalog says it has, the pages it has that
     were not read (more than CATALOG_PAGES, or a later page that failed), how many NIMs it
-    counts but did not give (`missing`), and how many rows it gave without a resource id, which
-    cannot be checked (`unusable`)."""
+    counts but did not give (`missing`), and how many rows it gave without a resource id, or with
+    a blank one, which cannot be checked (`unusable`)."""
 
     resources: list[dict[str, Any]]
     total: int | None
@@ -521,11 +521,11 @@ def list_catalog(page_size: int = CATALOG_PAGE_SIZE, max_pages: int = CATALOG_PA
     end that), at most `max_pages` in all. Page 0 not answered with 200 is ngc_http_error (exit 4),
     in a shape the scripts do not read ngc_bad_response, and no answer is ngc_unreachable; a later
     page that fails ends the reading, and what was not read is counted (unread_pages, missing), as
-    are the rows without a resourceId (unusable)."""
+    are the rows without a resourceId or with a blank one (unusable)."""
     seen: set[str] = set()
     resources: list[dict[str, Any]] = []
     given = 0  # resources the pages gave, before duplicates are dropped
-    unusable = 0  # rows the pages gave without a resourceId: counted in given, never checked
+    unusable = 0  # rows without a resourceId, or a blank one: counted in given, never checked
     total: int | None = None
     page_total: int | None = None
     page = 0
@@ -554,7 +554,7 @@ def list_catalog(page_size: int = CATALOG_PAGE_SIZE, max_pages: int = CATALOG_PA
         given += len(found)
         for resource in found:
             rid = resource.get("resourceId")
-            if not isinstance(rid, str):
+            if not isinstance(rid, str) or not rid.strip():
                 unusable += 1
             elif rid not in seen:
                 seen.add(rid)

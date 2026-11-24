@@ -1565,6 +1565,22 @@ def test_a_catalog_not_read_in_full_makes_the_list_partial(tmp_path: Path) -> No
     assert f"6 NIMs read of the {len(group['resources'])} it counts" in note
 
 
+@pytest.mark.parametrize("rid", ["", "   "], ids=["empty", "spaces"])
+def test_a_catalog_row_with_a_blank_resource_id_makes_the_list_partial(
+    tmp_path: Path, rid: str
+) -> None:
+    """The reported case: a one-row catalog whose resourceId was "" was skipped, and the list said
+    the source has no NIM to list (no_candidates, exit 3). The row could not be checked, so the
+    list is partial, with a note."""
+    row = {"resourceId": rid, "orgName": "nim", "teamName": "meta", "name": "llama-3.1-8b-instruct"}
+    page0 = {"results": [{"groupValue": "CONTAINER", "resources": [row]}], "resultTotal": 1}
+    routes = {**ngc_routes(), catalog_key(0): (200, page0)}
+    code, payload, _ = run_list(tmp_path, routes, "--source", "ngc")
+    assert (code, payload["state"], payload["facts"]["partial"]) == (0, "partial", True)
+    [note] = [note for note in payload["facts"]["notes"] if "not read in full" in note]
+    assert "0 NIMs read of the 1 it counts" in note
+
+
 def test_an_empty_catalog_page_does_not_end_the_reading(monkeypatch: pytest.MonkeyPatch) -> None:
     from ns_testkit import set_ngc_base
 

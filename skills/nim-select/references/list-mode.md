@@ -16,8 +16,9 @@ runs and hands off nothing.
 1. One catalog search of the NIM containers (`GET /search/catalog/resources/CONTAINER?q=...`,
    filtered to NIMs, 1000 a page), and more pages while `resultPageTotal`, or `resultTotal`
    against the NIMs the pages gave, says more remain (an empty page does not end that). The
-   catalog is read within the list's 120 s. A catalog read only in part (a later page failed, or
-   more pages than 5) makes the list `partial`, with a note.
+   catalog is read within the list's 120 s. A catalog read only in part (a later page failed,
+   more pages than 5, or a row with no `resourceId` or a blank one, which cannot be checked)
+   makes the list `partial`, with a note.
 2. `--query TEXT` keeps only the models whose `TEAM/REPO` holds every word of it, ignoring case,
    before any request about a model. A word of letters is found anywhere (`llama` also matches
    `codellama` and `deepseek-r1-distill-llama-8b`); a word with a digit never inside a longer

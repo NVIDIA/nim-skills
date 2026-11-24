@@ -876,14 +876,19 @@ def inspect_k8s(
             )
         )
     for key, (own_cpus, own_memories, own_arches) in group_nodes.items():
-        # A NIM pod needs one node, and the scheduler places it on one with room: the group records
+        # A NIM pod needs one node, and one with room is enough: the group records
         # the largest CPU count and memory of its nodes, so a smaller node never hides a larger one,
         # and each node's two values as a pair, since the two largest can be on different nodes.
+        # The smallest of each say whether every node has room: a pod that requests only GPUs can
+        # be placed on any node with enough of them, of this group or another (the hand-off's
+        # `placement`).
         groups[key].update(
             arch=next(iter(own_arches)) if len(own_arches) == 1 else None,
             cpu_count=_largest(own_cpus),
             host_memory_gb=_largest(own_memories),
             node_sizes=_node_sizes(own_cpus, own_memories),
+            smallest_cpu_count=_minimum(own_cpus),
+            smallest_host_memory_gb=_minimum(own_memories),
         )
     group_list = list(groups.values())
     inferred = sorted({g["name"] for g in group_list if g["pci_source"] == "product-table"})
