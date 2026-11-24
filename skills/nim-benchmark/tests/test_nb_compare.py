@@ -338,7 +338,7 @@ def test_a_score_is_not_evidence_without_a_successful_set_summary(tmp_path: Path
     assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"
 
 
-INVALID_SCORE_HASHES: list[Any] = [None, 123, [], {}, False, ""]
+INVALID_SCORE_HASHES: list[Any] = [None, 123, [], {}, False, "", " \t\n"]
 INVALID_SCORE_REWARDS: list[Any] = [
     None, "1.0", 1, {}, [], [None], ["1.0"], [True], [[1.0]],
     [float("nan")], [float("inf")], [float("-inf")], [-0.1], [1.1],

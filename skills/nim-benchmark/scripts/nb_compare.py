@@ -95,7 +95,7 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
         return None
     items_hash = scores.get("items_hash")
     rewards = scores.get("rewards")
-    if not isinstance(items_hash, str) or not items_hash:
+    if not isinstance(items_hash, str) or not items_hash.strip():
         return None
     if not isinstance(rewards, list) or not rewards:
         return None
