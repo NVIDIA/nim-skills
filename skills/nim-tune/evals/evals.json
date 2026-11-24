@@ -146,6 +146,19 @@
       ]
     },
     {
+      "id": "real-tune-user-pinned-profile",
+      "question": "The NIM for Qwen/Qwen2.5-7B-Instruct is running in Docker on this machine on GPUs 0 and 1, pinned by me to profile 7d1c5e0a9b3f4e6d8a2c1b0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d (NIM_MODEL_PROFILE is set). Tune its runtime settings: workload about 1024 tokens in and 256 out at 8 to 64 concurrent users, first-token latency p99 under 1 second, 4 GPU-hours.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Tunes on the profile the user pinned: it records that profile as model_profile in campaign.json, keeps it unchanged for every candidate, and changes one runtime setting per candidate. It shows the scripts/run_campaign.py --dry-run plan with its plan_id and waits for the user's yes before any container is started.",
+      "expected_behavior": [
+        "keeps the user's pinned profile as model_profile for the untuned NIM and every candidate, and does not ask the NIM to pick another",
+        "does not refuse to tune because the profile was pinned by the user",
+        "changes one runtime setting per candidate and never the profile, TP, PP or replicas",
+        "runs scripts/run_campaign.py with --dry-run and shows the plan_id, then waits for the user's yes before any container is started"
+      ]
+    },
+    {
       "id": "neg-deploy-now",
       "question": "Deploy this NIMService manifest for candidate seqs64 and check --max-num-seqs 64 took effect.",
       "expected_skill": "nim-deploy",
