@@ -870,7 +870,8 @@ GB10_ONLY = {
     "min_vram_per_device_gb": 60.0,
 }
 # A profile of llama-3.1-8b-instruct:2.0.13 built for the H100 NVL: with no build of the 2.1 line
-# that fits (NO_LLAMA_LINE_BUILDS), the newest build of the next older line fits.
+# that fits (NO_LLAMA_LINE_BUILDS), the newest build of the next older line fits. Its
+# workspace_hash, which NGC records for every profile, lets another image's record of its id count.
 OLDER_FITS = {
     "profile_id": "h100-nvl-fp8",
     "gpu_device": H100,
@@ -878,6 +879,7 @@ OLDER_FITS = {
     "inference_backend": "vllm",
     "tensor_parallel_size": 1,
     "min_vram_per_device_gb": 20.0,
+    "workspace_hash": "aaa",
 }
 
 

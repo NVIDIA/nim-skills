@@ -885,6 +885,7 @@ def test_the_older_image_that_tested_the_nvfp4_profile_on_gb10_gives_the_faster_
 CARRIED_WHY = (
     f"Tested on this GPU ({GB10}) in 2.1.5 (same profile id); this image's metadata records no test"
 )
+FILES = "aaa"  # a workspace_hash: a record counts only for a profile with the same one
 
 
 def records_of(*names: tuple[str, str]) -> dict[str, list[fit.OtherRecord]]:
@@ -937,9 +938,9 @@ def test_a_test_another_image_records_for_the_same_profile_id_counts_here() -> N
 def test_only_a_record_of_the_same_profile_id_that_names_this_gpu_counts() -> None:
     """A record counts only for the exact profile id, only when it names one of this GPU's PCI
     ids, and only when the profile's own record names none of them: its own comes first."""
-    untested_fp8 = untested("fp8", precision="fp8")
-    tested_here = fit.OtherRecord("2.1.5", (), (H100_NVL,))
-    elsewhere = fit.OtherRecord("2.1.5", (), ("2901:10de",))
+    untested_fp8 = untested("fp8", precision="fp8", workspace_hash=FILES)
+    tested_here = fit.OtherRecord("2.1.5", (), (H100_NVL,), FILES)
+    elsewhere = fit.OtherRecord("2.1.5", (), ("2901:10de",), FILES)
 
     def record_of(profile_: dict[str, Any], records: dict[str, list[fit.OtherRecord]]) -> Any:
         return by_id(run({"profiles": [profile_]}, other_records=records))[profile_["profile_id"]]
@@ -964,21 +965,23 @@ def test_only_a_record_of_the_same_profile_id_that_names_this_gpu_counts() -> No
         assert (kept["verdict"], kept["reasons"]) == ("unknown", ["gpu_not_tested"]), records
     # a build for this GPU in another image is named as such; the first record that names this
     # GPU is the one named (the caller gives them newest version first)
-    built = record_of(untested_fp8, {"fp8": [elsewhere, fit.OtherRecord("2.1.4", (H100_NVL,), ())]})
+    built_here = fit.OtherRecord("2.1.4", (H100_NVL,), (), FILES)
+    built = record_of(untested_fp8, {"fp8": [elsewhere, built_here]})
     assert built["why"][0].startswith(f"Built for this GPU ({H100_NVL}) in 2.1.4 (same profile id)")
     assert built["tier"] == "tested"
     newest = record_of(
-        untested_fp8, {"fp8": [tested_here, fit.OtherRecord("2.1.4", (), (H100_NVL,))]}
+        untested_fp8, {"fp8": [tested_here, fit.OtherRecord("2.1.4", (), (H100_NVL,), FILES)]}
     )
     assert newest["why"][0].startswith(f"Tested on this GPU ({H100_NVL}) in 2.1.5")
     # the profile's own record comes first: no note, and its own why line
-    own = record_of(profile("fp8", precision="fp8"), {"fp8": [tested_here]})
+    own = record_of(profile("fp8", precision="fp8", workspace_hash=FILES), {"fp8": [tested_here]})
     assert (own["tier"], own["reasons"], own["why"][0]) == (
         "tested",
         [],
         f"Tested on this GPU ({H100_NVL})",
     )
-    direct = record_of(profile("fp8", gpu_device=H100_NVL), {"fp8": [tested_here]})
+    direct_fp8 = profile("fp8", gpu_device=H100_NVL, workspace_hash=FILES)
+    direct = record_of(direct_fp8, {"fp8": [tested_here]})
     assert (direct["tier"], direct["reasons"]) == ("direct", [])
     # this GPU's PCI id unknown (a Kubernetes product the table lacks): nothing to match on
     no_pci = environment(group(pci_device_id=None, pci_device_ids=[]))
@@ -993,14 +996,16 @@ def test_a_record_elsewhere_is_evidence_as_a_record_here_would_be() -> None:
     and every other check still applies."""
     a100 = environment(group(name="NVIDIA A100-SXM4-80GB", pci_device_id="20b2:10de",
                              pci_device_ids=["20b2:10de"], compute_capability="8.0"))  # fmt: skip
-    on_a100 = {"fp8": [fit.OtherRecord("2.0.13", (), ("20b2:10de",))]}
-    fp8 = untested("fp8", precision="fp8")
+    on_a100 = {"fp8": [fit.OtherRecord("2.0.13", (), ("20b2:10de",), FILES)]}
+    fp8 = untested("fp8", precision="fp8", workspace_hash=FILES)
     alone = by_id(run({"profiles": [fp8]}, a100))["fp8"]
     assert alone["reasons"] == ["precision_unsupported", "gpu_not_tested"]
     carried = by_id(run({"profiles": [fp8]}, a100, other_records=on_a100))["fp8"]
     assert (carried["verdict"], carried["reasons"]) == ("fits", [fit.TESTED_ELSEWHERE])
-    tested_here = {"fp8": [fit.OtherRecord("2.1.5", (), (H100_NVL,))]}
-    b200_build = profile("fp8", precision="fp8", gpu_device="2901:10de", tested_gpu_devices=[])
+    tested_here = {"fp8": [fit.OtherRecord("2.1.5", (), (H100_NVL,), FILES)]}
+    b200_build = profile(
+        "fp8", precision="fp8", gpu_device="2901:10de", tested_gpu_devices=[], workspace_hash=FILES
+    )
     assert run({"profiles": [b200_build]})["rejected"]["counts"] == {"gpu_mismatch": 1}
     assert run({"profiles": [b200_build]}, other_records=tested_here)["verdict"] == "fits"
     inferred = environment(group(pci_source="product-table"))
@@ -1010,7 +1015,7 @@ def test_a_record_elsewhere_is_evidence_as_a_record_here_would_be() -> None:
         f"Some profiles {fit.PCI_INFERRED_NOTE}.",
         fit.TESTED_ELSEWHERE_NOTE,
     ]
-    too_big = untested("fp8", precision="fp8", min_vram_per_device_gb=200)
+    too_big = untested("fp8", precision="fp8", min_vram_per_device_gb=200, workspace_hash=FILES)
     rejected = run({"profiles": [too_big]}, other_records=tested_here)["rejected"]
     assert rejected["counts"] == {"vram_too_small": 1}
     assert rejected["examples"][0]["tier"] == "tested"
@@ -1054,33 +1059,41 @@ def test_a_record_here_outranks_a_record_elsewhere_that_uses_more_gpus() -> None
     assert run(own, sxm, other_records=records)["recommended"]["profile_id"] == LIGHTNING_BF16_TP8
 
 
-def test_a_record_of_other_files_under_the_same_profile_id_never_counts() -> None:
+def test_a_record_counts_only_with_the_same_workspace_hash_in_both_images() -> None:
     """A profile id hashes the profile's configuration, not its files: on 2026-11-19 the 1.8.0-RTX
-    tags of three repositories list the same five ids with other workspace hashes. A record whose
-    workspace_hash differs from the profile's, both recorded, is of other files and never counts;
-    with the same hash, or when either records none, the id decides, and the first record that
-    counts is the one named."""
-    with_files = untested("fp8", precision="fp8", workspace_hash="aaa")
+    tags of three repositories list the same five ids with other workspace hashes. A record counts
+    only when the profile and the record carry the same workspace_hash: one of other files, or
+    with no hash (or an empty one) on either side, never does, and the first record that counts
+    is the one named."""
+    with_files = untested("fp8", precision="fp8", workspace_hash=FILES)
 
     def reasons(*records: fit.OtherRecord, profile_: dict[str, Any] = with_files) -> Any:
         result = run({"profiles": [profile_]}, other_records={"fp8": list(records)})
         return by_id(result)["fp8"]["reasons"]
 
-    assert reasons(fit.OtherRecord("2.0.13", (), (H100_NVL,), "bbb")) == ["gpu_not_tested"]
-    assert reasons(fit.OtherRecord("2.0.13", (H100_NVL,), (), "bbb")) == ["gpu_not_tested"]
-    for same in ("aaa", None):
-        assert reasons(fit.OtherRecord("2.0.13", (), (H100_NVL,), same)) == [fit.TESTED_ELSEWHERE]
-    no_files = untested("fp8", precision="fp8")
-    other_files = fit.OtherRecord("2.0.13", (), (H100_NVL,), "bbb")
-    assert reasons(other_files, profile_=no_files) == [fit.TESTED_ELSEWHERE]
+    # the same hash in both images: the record counts, built for or tested on this GPU
+    assert reasons(fit.OtherRecord("2.0.13", (), (H100_NVL,), FILES)) == [fit.TESTED_ELSEWHERE]
+    assert reasons(fit.OtherRecord("2.0.13", (H100_NVL,), (), FILES)) == [fit.TESTED_ELSEWHERE]
+    # other files, or no hash in the other image: never
+    for files in ("bbb", None, ""):
+        for built, tested in (((), (H100_NVL,)), ((H100_NVL,), ())):
+            record = fit.OtherRecord("2.0.13", built, tested, files)
+            assert reasons(record) == ["gpu_not_tested"], (files, built)
+    # no hash in this image: never, whatever the other image records
+    for own in (None, ""):
+        no_files = untested("fp8", precision="fp8", workspace_hash=own)
+        for files in (FILES, None, ""):
+            record = fit.OtherRecord("2.0.13", (), (H100_NVL,), files)
+            assert reasons(record, profile_=no_files) == ["gpu_not_tested"], (own, files)
     records = {
         "fp8": [
             fit.OtherRecord("2.1.5", (), (H100_NVL,), "bbb"),
-            fit.OtherRecord("2.1.4", (), (H100_NVL,), "aaa"),
+            fit.OtherRecord("2.1.4", (), (H100_NVL,), None),
+            fit.OtherRecord("2.0.13", (), (H100_NVL,), FILES),
         ]
     }
     named = by_id(run({"profiles": [with_files]}, other_records=records))["fp8"]
-    assert named["why"][0].startswith(f"Tested on this GPU ({H100_NVL}) in 2.1.4 (same profile")
+    assert named["why"][0].startswith(f"Tested on this GPU ({H100_NVL}) in 2.0.13 (same profile")
 
 
 def test_other_records_keep_each_record_that_names_a_gpu_by_profile_id() -> None:
@@ -1108,15 +1121,21 @@ def test_other_records_keep_each_record_that_names_a_gpu_by_profile_id() -> None
 
 
 def test_recorded_everywhere_gives_the_most_records_can_change() -> None:
-    """The list fits an image as if every profile id were recorded as tested on these GPUs: on a
-    DGX Spark 2.1.6's nvfp4 profile then ranks first, as the records of 2.1.5 make it; on one B200
-    nothing changes, as its bf16 profile built for the B200 ranks first whatever the records."""
+    """The list fits an image as if every profile id were recorded, with its workspace_hash, as
+    tested on these GPUs: on a DGX Spark 2.1.6's nvfp4 profile then ranks first, as the records of
+    2.1.5 make it; on one B200 nothing changes, as its bf16 profile built for the B200 ranks first
+    whatever the records. A profile with no workspace_hash gets no record: none can count."""
     spark = environment(gb10(), arch="arm64", cpu_count=20, memory_gb=128.5)
     everywhere = fit.recorded_everywhere(metadata(LIGHTNING), spark)
     assert set(everywhere) == {p["profile_id"] for p in metadata(LIGHTNING)["profiles"]}
-    assert everywhere[LIGHTNING_NVFP4] == [fit.OtherRecord("another image", (), (GB10,))]
+    files = {p["profile_id"]: p["workspace_hash"] for p in metadata(LIGHTNING)["profiles"]}
+    assert everywhere[LIGHTNING_NVFP4] == [
+        fit.OtherRecord("another image", (), (GB10,), files[LIGHTNING_NVFP4])
+    ]
     most = on_spark(other_records=everywhere)
     assert most["recommended"]["profile_id"] == LIGHTNING_NVFP4
+    loose = {"profiles": [untested("fp8", precision="fp8"), untested("bf16", workspace_hash="")]}
+    assert fit.recorded_everywhere(loose, environment()) == {}
     b200 = group(name="NVIDIA B200", pci_device_id="2901:10de", pci_device_ids=["2901:10de"],
                  memory_mib=183359, memory_gb=192.26, compute_capability="10.0", count=1, idle=1,
                  indices=[0])  # fmt: skip
@@ -1177,8 +1196,8 @@ def test_faster_fit_beats_every_profile_that_fits_in_the_chosen_image() -> None:
     assert faster_id([], fits_of(fp8)) is None
     # nor one that fits there only by what a third image records: the select of its note checks
     # that image alone
-    third = {"fp8": [fit.OtherRecord("2.0.13", (), (H100_NVL,))]}
-    carried = fits_of(untested("fp8", precision="fp8"), other_records=third)
+    third = {"fp8": [fit.OtherRecord("2.0.13", (), (H100_NVL,), FILES)]}
+    carried = fits_of(untested("fp8", precision="fp8", workspace_hash=FILES), other_records=third)
     assert carried[0]["reasons"] == [fit.TESTED_ELSEWHERE]
     assert faster_id(chosen, carried) is None
     assert faster_id(chosen, [*carried, *fits_of(nvfp4)]) == "nvfp4"

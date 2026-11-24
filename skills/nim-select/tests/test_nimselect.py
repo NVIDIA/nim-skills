@@ -2626,7 +2626,8 @@ def test_a_record_counts_only_within_the_repository_and_for_the_same_profile_id(
     variant, another repository, records the same id as tested on the H100 NVL, and 2.0.13 records
     another id: neither counts, so 2.1.4 stays unknown and select takes the variant, which fits by
     its own record. 2.0.13 recording `shared` itself, an image of the same repository on an older
-    line, makes it count in 2.1.4, which then fits."""
+    line, with the same workspace_hash, makes it count in 2.1.4, which then fits; with other files,
+    or with no hash in either image, it does not."""
     shared_b200 = blackwell("shared", "fp8")
     images = {
         f"{LLAMA_ID}:2.1.4": meta(shared_b200),
@@ -2648,6 +2649,16 @@ def test_a_record_counts_only_within_the_repository_and_for_the_same_profile_id(
         [],
     )
     assert fit.TESTED_ELSEWHERE_NOTE not in facts["notes"]
+    for newest, older in ((FILES, "bbb"), (FILES, None), (None, FILES)):
+        images[f"{LLAMA_ID}:2.1.4"] = meta(blackwell("shared", "fp8", workspace_hash=newest))
+        lent = blackwell("shared", "fp8", (H100_PCI,), workspace_hash=older)
+        images[f"{LLAMA_ID}:2.0.13"] = meta(lent)
+        code, payload, _ = run_select(tmp_path, select_routes(images))
+        assert code == 0, payload
+        unknown = ("2.1.4", "newest", "published", "unknown")
+        assert considered(payload)[0] == unknown, (newest, older)
+        assert payload["facts"]["image"] == f"nvcr.io/{SPARK_ID}:1.0.0-variant"
+    images[f"{LLAMA_ID}:2.1.4"] = meta(shared_b200)
     images[f"{LLAMA_ID}:2.0.13"] = meta(blackwell("shared", "fp8", (H100_PCI,)))
     code, payload, _ = run_select(tmp_path, select_routes(images))
     assert code == 0, payload
@@ -2830,6 +2841,7 @@ def test_max_images_counts_the_image_named_among_those_read_for_records(tmp_path
 
 B200_PCI = OTHER_PCI
 RTX_PRO_PCI = "2bb5:10de"  # RTX PRO 6000 Blackwell Server Edition
+FILES = "aaa"  # a workspace_hash: another image's record counts only for the same one
 
 
 def b200_env(count: int = 4) -> dict[str, Any]:
@@ -2853,7 +2865,8 @@ def b200_env(count: int = 4) -> dict[str, Any]:
 def blackwell(
     pid: str, precision: str, tested: tuple[str, ...] = (B200_PCI,), tp: int = 1, **fields: Any
 ) -> dict[str, Any]:
-    """A vllm profile, GPU-agnostic unless `fields` say, tested on the GPUs `tested`."""
+    """A vllm profile, GPU-agnostic unless `fields` say, tested on the GPUs `tested`, with the
+    workspace_hash FILES, as NGC records one for every profile."""
     return {
         "profile_id": pid,
         "precision": precision,
@@ -2863,6 +2876,7 @@ def blackwell(
         "min_vram_per_device_gb": 20.0,
         "feat_lora": False,
         "tested_gpu_devices": list(tested),
+        "workspace_hash": FILES,
         **fields,
     }
 

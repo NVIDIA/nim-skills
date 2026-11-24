@@ -27,7 +27,7 @@ The first row that holds gives the tier.
 |---|---|---|
 | `direct` | the profile's `gpu_device` contains one of our GPU's ids | built for this GPU |
 | `tested` | `tested_gpu_devices` contains one of our ids | validated on this GPU |
-| `tested`, record of another image | select, fit and the list: this image's record of the profile names our GPU in neither field, but another image of the same repository that select checks records the same `profile_id` (and `workspace_hash`) as built for or tested on it | built for or validated on this GPU in that image: note `tested_in_other_image`, and a why line that names the image |
+| `tested`, record of another image | select, fit and the list: this image's record of the profile names our GPU in neither field, but another image of the same repository that select checks records the same `profile_id`, with the same nonempty `workspace_hash` in both images, as built for or tested on it | built for or validated on this GPU in that image: note `tested_in_other_image`, and a why line that names the image |
 | `agnostic` | the profile has neither `gpu` nor `gpu_device`, and neither this image nor another image of the same repository that select checks records it as built for or tested on our GPU | `gpu_not_tested`: `unknown` at best |
 | rejected `gpu_mismatch` | `gpu_device` names another GPU, and no row above holds | |
 | rejected `gpu_name_only` | only the human `gpu` name is set, and no row above holds; it cannot be matched safely | |
@@ -41,8 +41,9 @@ in the image it judges, with the note `tested_in_other_image` in its `reasons`, 
 `facts.notes`, and a why line that names the image the record comes from, the newest when several
 do: "Tested on this GPU (2e12:10de) in 2.1.5 (same profile id); this image's metadata records no
 test" ("Built for" when that image records it as built for this GPU). The record counts only for the
-exact `profile_id` with the same `workspace_hash` (the id hashes the profile's configuration, not
-its files; when an image records no hash, the id alone), and only from an image of the same
+exact `profile_id` with the same `workspace_hash`, recorded and not empty in both images (the id
+hashes the profile's configuration, the hash its files: a record of other files under the same id,
+or with no hash on either side, never counts), and only from an image of the same
 repository that select checks: never across repositories (a hardware variant in another
 repository, such as `<repo>-dgx-spark`, lends none and takes none) or ids, however alike the
 profiles. The repository's own tag for a GPU (`1.8.0-RTX`) is an image of that repository: it

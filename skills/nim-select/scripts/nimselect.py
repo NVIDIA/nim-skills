@@ -2434,8 +2434,9 @@ def row_outline(result: dict[str, Any]) -> tuple[Any, ...]:
 def fit_with_every_record(
     candidate: choose.Candidate, metadata: dict[str, Any], run: ListRun
 ) -> dict[str, Any]:
-    """An image's fit as if another image of its repository recorded each of its profile ids as
-    tested on these GPUs (fit.recorded_everywhere): the most records can do."""
+    """An image's fit as if another image of its repository recorded each of its profile ids, with
+    the same workspace_hash, as tested on these GPUs (fit.recorded_everywhere): the most records
+    can do."""
     everywhere = fit.recorded_everywhere(metadata, run.judged)
     return fit_image(candidate, metadata, run.judged, run.options, records=everywhere)
 
@@ -3311,9 +3312,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="check which profiles of the NIM fit a saved environment",
         description="Match the NIM Metadata API profiles of MODEL against an environment file. "
         "As select does, it counts a profile as tested when another image of the repository that "
-        "select checks records that profile id as built for or tested on the GPU "
-        "(tested_in_other_image); with --metadata-file, and on a China NIM distributor, it reads "
-        "none.",
+        "select checks records that profile id, with the same workspace hash, as built for or "
+        "tested on the GPU (tested_in_other_image); with --metadata-file, and on a China NIM "
+        "distributor, it reads none.",
         epilog='Example: python3 -I "<SKILL_DIR>/scripts/nimselect.py" fit '
         "meta/llama-3.1-8b-instruct --tag 2.1.4 --env ~/.cache/nim-select/env.json --max-gpus 2",
     )
@@ -3347,9 +3348,9 @@ def build_parser() -> argparse.ArgumentParser:
         "places the limit leaves after the newest build of the two older major.minor lines, "
         "then those builds. A profile that an image's own metadata records neither as built for "
         "nor as tested on the GPU counts as tested when another image of the same repository it "
-        "checks records that profile id as built for or tested on it (tested_in_other_image; a "
-        "why line names that image). The first that fits wins, else the "
-        "first unknown, or a later unknown whose profile was built for or tested on the GPU "
+        "checks records that profile id, with the same workspace hash, as built for or tested on "
+        "it (tested_in_other_image; a why line names that image). The first that fits wins, else "
+        "the first unknown, or a later unknown whose profile was built for or tested on the GPU "
         "and leaves fewer checks open. A tag in MODEL or --tag checks only that image, and reads "
         "the others a select without it checks for the tests they record alone; --profile checks "
         "only that profile. On a China NIM distributor, it "

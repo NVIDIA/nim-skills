@@ -17,8 +17,8 @@ unknown, never a pass, and so is a profile that was neither built for nor tested
 metadata screens profiles before the pull, and only the image's `list-model-profiles`, after it,
 can confirm one. select and fit also give `evaluate` what the other images of the same
 repository that a select checks record for the same profile ids (`other_records`): a profile whose
-own record does not name this GPU, but whose exact id (with the same workspace_hash, when both
-record one) another of those images records as built for or tested on it, counts as tested here
+own record does not name this GPU, but whose exact id, with the same workspace_hash recorded in
+both images, another of those images records as built for or tested on it, counts as tested here
 (note `tested_in_other_image`, and a why line naming that image). Run directly, this module prints
 a notice: `nimselect.py fit` is the command.
 """
@@ -64,13 +64,14 @@ NVFP4_NOTE = (
 )
 PCI_INFERRED_NOTE = "matched on a PCI id inferred from the product name"
 # The note code of a profile that counts as tested on this GPU because another image of the same
-# repository records its exact id as built for or tested on it (FitOptions.other_records).
+# repository records its exact id and workspace_hash as built for or tested on it
+# (FitOptions.other_records).
 TESTED_ELSEWHERE = "tested_in_other_image"
 TESTED_ELSEWHERE_NOTE = (
     "Some profiles count as tested on this GPU (tested_in_other_image): this image's metadata "
     "records no test of them here, but another image of the same repository that select checks "
-    "records the same profile id as built for or tested on this GPU; their why lines name that "
-    "image."
+    "records the same profile id and workspace hash as built for or tested on this GPU; their why "
+    "lines name that image."
 )
 UNTESTED_NOTE = (
     "A GPU-agnostic profile that was not tested on this GPU is unknown, not a fit: the metadata "
@@ -93,7 +94,7 @@ class OtherRecord:
     """What another image of the same repository records for one profile id: that image (its tag,
     as a why line names it), the PCI ids its metadata records the profile as built for
     (`gpu_device`) and tested on (`tested_gpu_devices`), and the profile's `workspace_hash` there
-    (None when not recorded)."""
+    (None when not recorded: the record then never counts)."""
 
     image: str
     built_for: tuple[str, ...]
@@ -122,8 +123,9 @@ class FitOptions:
     # select and fit: by profile id, what the other images of this image's repository that a
     # select checks record (other_records), in the order a why line names them. A profile whose
     # own record names neither this GPU's id as built for nor as tested on counts as tested when
-    # one of them does (TESTED_ELSEWHERE). Never records of another repository, of another profile
-    # id, or of another workspace_hash.
+    # one of them does (TESTED_ELSEWHERE). Only a record with the profile's own workspace_hash
+    # counts, and only when both images record one: never records of another repository, of
+    # another profile id, or of other files.
     other_records: Mapping[str, Sequence[OtherRecord]] | None = None
 
 
@@ -228,15 +230,17 @@ def _recorded_elsewhere(
     records: Mapping[str, Sequence[OtherRecord]] | None,
 ) -> tuple[OtherRecord, str, bool] | None:
     """The first record of another image (FitOptions.other_records) that names one of our PCI ids
-    for this profile's exact id: (that record, the id, whether it was built for it rather than
-    only tested on it). A record whose workspace_hash differs from this profile's, both recorded,
-    is of other artifacts under the same id: it never counts. None when none does."""
+    for this profile's exact id and workspace_hash: (that record, the id, whether it was built
+    for it rather than only tested on it). The id identifies the profile's configuration and the
+    workspace_hash its files: a record counts only when both images record the same hash, so one
+    of other files under the same id, or with no hash on either side, never does. None when none
+    does."""
     pid = profile.get("profile_id")
-    if not records or not isinstance(pid, str) or not pid:
-        return None
     workspace = _workspace(profile)
+    if not records or not isinstance(pid, str) or not pid or workspace is None:
+        return None
     for record in records.get(pid, ()):
-        if workspace and record.workspace_hash and record.workspace_hash != workspace:
+        if record.workspace_hash != workspace:
             continue
         for gpu_id in ours:
             if gpu_id in record.built_for or gpu_id in record.tested_on:
@@ -282,8 +286,8 @@ def _check_target(
         check.tier = "tested"
         check.why.append(f"Tested on this GPU ({matched[0]})")
     elif (elsewhere := _recorded_elsewhere(profile, ours, records)) is not None:
-        # Only when its own record names none of our ids. The same profile id (and workspace) is
-        # the same configuration and artifacts: another image's record of it is evidence here
+        # Only when its own record names none of our ids. The same profile id and workspace_hash
+        # are the same configuration and files: another image's record of them is evidence here
         # too, as its own would be (the precision limits are skipped, as for `tested`).
         record, gpu_id, built = elsewhere
         check.tier = "tested"
@@ -630,10 +634,11 @@ def other_records(
 def recorded_everywhere(
     metadata: dict[str, Any], env: dict[str, Any]
 ) -> dict[str, list[OtherRecord]]:
-    """FitOptions.other_records as if another image recorded every profile id of `metadata` as
-    tested on every GPU of `env`: the most that the records of other images can change in what
-    `evaluate` gives (a record only makes a profile `tested`). The list compares the two to know
-    whether it must read the other images select reads."""
+    """FitOptions.other_records as if another image recorded every profile of `metadata`, by its
+    id and workspace_hash, as tested on every GPU of `env`: the most that the records of other
+    images can change in what `evaluate` gives (a record only makes a profile `tested`, and never
+    one with no workspace_hash). The list compares the two to know whether it must read the other
+    images select reads."""
     ours = tuple(
         dict.fromkeys(
             gpu_id
@@ -642,12 +647,12 @@ def recorded_everywhere(
             for gpu_id in _group_ids(group)
         )
     )
-    record = [OtherRecord("another image", (), ours)]
-    return {
-        pid: record
-        for profile in usable_profiles(metadata)
-        if isinstance(pid := profile.get("profile_id"), str) and pid
-    }
+    found: dict[str, list[OtherRecord]] = {}
+    for profile in usable_profiles(metadata):
+        pid, workspace = profile.get("profile_id"), _workspace(profile)
+        if isinstance(pid, str) and pid and workspace:
+            found.setdefault(pid, []).append(OtherRecord("another image", (), ours, workspace))
+    return found
 
 
 def _evaluate_group(
