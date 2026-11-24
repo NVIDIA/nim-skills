@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import stat
+import struct
 import sys
 import textwrap
 import urllib.error
@@ -590,6 +591,60 @@ def test_a_group_writable_folder_of_the_user_is_refused_with_the_chmod_that_fixe
     assert not (cache / "nim-select" / "env.json").exists()
 
 
+def posix_acl(*named: tuple[int, int, int]) -> bytes:
+    """The system.posix_acl_access value Linux keeps for an ACL with the `named` entries (tag,
+    permissions, id): rwx for the owner and the folder's group, a mask of rwx, none for others."""
+    none = 0xFFFFFFFF  # the id of an entry that names no user or group
+    base = [(0x01, 0o7, none), (0x04, 0o7, none), (0x10, 0o7, none), (0x20, 0, none)]
+    entries = sorted([*base, *named], key=lambda entry: (entry[0], entry[2]))  # as Linux wants
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+@pytest.mark.skipif(not hasattr(os, "getxattr"), reason="POSIX ACLs as Linux keeps them")
+def test_out_refuses_a_folder_an_acl_lets_another_user_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The user's private group may write in a folder, but with a POSIX ACL the group bits show
+    the ACL's mask: after setfacl -m u:bob:rwx shared, bob can write in it, and so rename the
+    folder below it after the check, while it looks writable by the user's group alone. It is
+    refused, with the chmod g-w that takes w out of the mask. An ACL that lets another user only
+    read, or lets only the user and the private group write, is not."""
+    shared = tmp_path.resolve() / "shared"
+    shared.mkdir(mode=0o700)
+    (shared / "out").mkdir(mode=0o700)
+    if shared.stat().st_gid != os.getgid():
+        pytest.skip("a new folder here does not get the user's group")
+    monkeypatch.setattr(ns, "private_group", lambda uid, gid: True)  # the group may write
+    uid, gid = os.getuid(), os.getgid()
+    path = shared / "out" / "env.json"
+    for named, refused in (
+        ([(ns.ACL_USER, 0o7, uid + 4242)], True),  # setfacl -m u:bob:rwx
+        ([(ns.ACL_GROUP, 0o7, gid + 4242)], True),  # setfacl -m g:team:rwx
+        ([(ns.ACL_USER, 0o5, uid + 4242)], False),  # bob may only read
+        ([(ns.ACL_USER, 0o7, uid), (ns.ACL_GROUP, 0o7, gid)], False),
+    ):
+        try:
+            os.setxattr(shared, ns.ACL_XATTR, posix_acl(*named), follow_symlinks=False)
+        except OSError as exc:
+            pytest.skip(f"no POSIX ACL here: {exc.strerror}")
+        assert shared.stat().st_mode & 0o070 == 0o070  # the group bits: the mask
+        if not refused:
+            ns.write_json_file(path, {"a": 1})
+            continue
+        with pytest.raises(ns.ScriptError) as info:
+            ns.write_json_file(path, {"a": 1})
+        assert info.value.code == "out_not_private"
+        assert f"{shared} can be written by other users" in info.value.message
+        if uid != 0:  # root: test_root_is_never_told_to_chmod_a_folder_a_group_shares
+            assert f"chmod g-w {shlex.quote(str(shared))}," in info.value.fix
+        assert not path.exists()
+    path.unlink()
+    os.setxattr(shared, ns.ACL_XATTR, posix_acl((ns.ACL_USER, 0o7, uid + 4242)))
+    shared.chmod(0o750)  # the fix: the mask loses w, so bob can no longer write
+    ns.write_json_file(path, {"a": 1})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
 def test_root_is_never_told_to_chmod_a_folder_a_group_shares(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -647,6 +702,49 @@ def test_out_is_written_in_the_folder_that_was_checked(
     ns.write_json_file(link / "env.json", {"a": 1})
     assert json.loads((checked / "env.json").read_text(encoding="utf-8")) == {"a": 1}
     assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_is_refused_when_a_folder_on_the_way_is_swapped_during_the_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A folder on the way that another user can rename (theirs, in /tmp) is refused. Swapped
+    right after the path is resolved for a symlink to a private folder of the user, it is still
+    refused: read through that symlink, it would pass, and swapped again after the check for a
+    symlink to their own folder, it would take the file there. No folder is read through a
+    symlink."""
+    tmp_path = tmp_path.resolve()
+    stage = tmp_path / "stage"  # theirs: other users can write in it, so the check refuses it
+    stage.mkdir()
+    stage.chmod(0o777)
+    (stage / "out").mkdir(mode=0o700)
+    private, theirs = tmp_path / "private", tmp_path / "theirs"
+    for folder in (private, private / "out", theirs, theirs / "out"):
+        folder.mkdir(mode=0o700)
+    real_resolve = Path.resolve
+
+    def resolve_then_swap(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict)
+        if resolved == stage / "out" and not stage.is_symlink():
+            stage.rename(tmp_path / "moved")
+            stage.symlink_to(private)
+        return resolved
+
+    check = ns.check_private
+
+    def check_then_point_at_theirs(folder: Path) -> Path:
+        result = check(folder)
+        stage.unlink()
+        stage.symlink_to(theirs)
+        return result
+
+    monkeypatch.setattr(Path, "resolve", resolve_then_swap)
+    monkeypatch.setattr(ns, "check_private", check_then_point_at_theirs)
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(stage / "out" / "env.json", {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{stage} is no longer a folder (it changed during the check)" in info.value.message
+    assert list((theirs / "out").iterdir()) == list((private / "out").iterdir()) == []
 
 
 def test_a_private_file_the_json_parser_refuses_is_a_problem_never_a_traceback(

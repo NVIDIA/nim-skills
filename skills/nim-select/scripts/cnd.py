@@ -481,7 +481,9 @@ class Reader:
     each has its own small reader; only the reader of the CND the user picked is used.
 
     search(words): the catalog names that contain every word, best first, with their images, and
-    how many names matched (only the first MAX_MATCHES have their image looked up).
+    how many names matched (only the first MAX_MATCHES have their image looked up). A catalog
+    that lists more than a search reads (TGC, Lichan) is cnd_unreachable, with no image looked up
+    (not_searched_in_full).
     list_all(wanted): every image of the catalog (the list command), as search gives a match;
     `wanted` (name, model_type) leaves an item out before any request about it.
     image(ref, found, host_arch): what the CND says about the tagged image `ref`.
@@ -525,6 +527,30 @@ class Reader:
             f"the {self.catalog} catalog ({where}) needs a login, which nim-select never does: "
             f"{problem}",
             LOGIN_FIX.format(catalog=f"the {self.catalog} catalog"),
+            ns.EXIT_EXTERNAL,
+        )
+
+    def not_searched_in_full(
+        self, words: Sequence[str], problem: str, named: Sequence[str], pages: str, host: str
+    ) -> ns.ScriptError:
+        """cnd_unreachable (exit 4) for a search of a catalog that lists more than a search reads
+        (`problem`): a name past the part read may be the one asked for, or the same as a name
+        read (`named`: those the words name exactly), so neither model_not_found nor a match
+        would be sure. A search reads the same `pages` again: the fix asks for the full image on
+        `host`."""
+        name, seen = "-".join(words), ", ".join(dict.fromkeys(named))
+        read = (
+            f"one past them may be named {name!r} too (read: {seen})"
+            if named
+            else f"none of those read is named {name!r}"
+        )
+        return ns.ScriptError(
+            "cnd_unreachable",
+            f"the {self.catalog} catalog ({self.catalog_host}) was not searched in full: "
+            f"{problem}, and {read}",
+            f"Do not retry: a search reads the same {pages}. Ask the user for the full image on "
+            f"{host} (HOST/PROJECT/REPO:TAG) and run again with it; never switch to NGC or "
+            "another China NIM distributor on your own (the user can choose --source)",
             ns.EXIT_EXTERNAL,
         )
 
@@ -714,12 +740,27 @@ class TgcReader(HarborReader):
         ns.log(f"the TGC catalog lists more than its first {len(items)} items: the rest are unread")
         return items, True
 
-    def search(self, words: list[str]) -> tuple[list[Found], int]:
+    def search(self, words: list[str], in_part: bool = False) -> tuple[list[Found], int]:
+        """Reader.search. When more items have the first word than TGC_PAGES pages hold, an item
+        past them may be the one asked for, or have the name of one read: cnd_unreachable, with no
+        detail asked for. `in_part` takes the items read instead: catalog_tags finds an image by
+        its repository, not its name, and reads the catalog's first TGC_PAGES pages when those
+        lack it (an image past them stays unknown)."""
         base = TGC_BASE
-        items = self.items(base, words[0])[0]
+        items, more = self.items(base, words[0])
         # Names only: a catalog `model_name` can name another model (seen on TGC).
         hits = [item for item in items if matches(words, (_text(item.get("name")),))]
         hits = exact_first(words, hits, lambda item: _text(item.get("name")))
+        if more and not in_part:
+            names = [_text(item.get("name")) for item in hits]
+            raise self.not_searched_in_full(
+                words,
+                f"it lists more items with {words[0]!r} in their name than the {len(items)} a "
+                "search reads",
+                [name for name in names if exact(words, (name,))],
+                f"first {len(items)} items",
+                "tgcr-gz.turing-agi.com or tgcr.turing-agi.com",
+            )
         lookups = [lambda item=item: self.detail(base, item) for item in hits[:MAX_MATCHES]]
         return self.details(lookups), len(hits)
 
@@ -818,7 +859,7 @@ class TgcReader(HarborReader):
                 ns.log(f"the TGC items read for {found.name!r} lack tag {tag}: reading the others")
             else:
                 leaf = ref.repository.rsplit("/", 1)[-1]
-                named = self.search(query_words(leaf))[0]
+                named = self.search(query_words(leaf), in_part=True)[0]
                 if lists(tags := of_repository(named)):
                     return tags, "the TGC catalog"
                 ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
@@ -969,22 +1010,18 @@ class LichanReader(HarborReader):
         prefix = f"{LICHAN_PROJECT}/"
         paths = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
         hits = exact_first(words, [path for path in paths if matches(words, (path,))], str)
-        if problem and not any(exact(words, (path,)) for path in hits):
-            # Only the first REPO_PAGES pages were read, and the project may list more: a name no
-            # repository read has exactly may be past them, so neither model_not_found nor a
-            # match in part would be sure (list_all notes the rest as unread).
-            raise ns.ScriptError(
-                "cnd_unreachable",
-                f"the {self.catalog} catalog ({LICHAN_HOST}) was not searched in full: {problem}, "
-                f"and none of those read is named {'-'.join(words)!r}",
-                f"Do not retry: a search reads the same first {rl.REPO_PAGES * 100} "
-                f"repositories. Ask the user for the full image on {LICHAN_HOST} "
-                "(HOST/PROJECT/REPO:TAG) and run again with it; never switch to NGC or another "
-                "China NIM distributor on your own (the user can choose --source)",
-                ns.EXIT_EXTERNAL,
+        if problem:
+            # Only the first REPO_PAGES pages were read, and the project may list more: a
+            # repository past them may be the one asked for, or have the name of one read
+            # (team-b/model past them, team-a/model read), so neither model_not_found nor a match
+            # would be sure (list_all notes the rest as unread).
+            raise self.not_searched_in_full(
+                words,
+                problem,
+                [path for path in hits if exact(words, (path,))],
+                f"first {rl.REPO_PAGES * 100} repositories",
+                LICHAN_HOST,
             )
-        if problem:  # the project may list more repositories than were read
-            ns.log(f"{problem}: the others are not searched")
 
         def read(path: str) -> Found:
             ref = rl.ImageRef(LICHAN_HOST, self.source, LICHAN_HOST, LICHAN_PROJECT, path, None)

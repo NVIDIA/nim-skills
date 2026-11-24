@@ -1141,6 +1141,44 @@ def test_tgc_pages_are_read_while_the_total_says_more(catalogs: dict[str, Any]) 
     assert cnd.search("tgcr", "qwen 3.6 27b").found[0].name == "Qwen3.6-27B"
 
 
+def test_a_tgc_search_past_its_pages_asks_for_the_full_image(catalogs: dict[str, Any]) -> None:
+    # 300 items have the first word, and the total says more: an item past them may be the one
+    # asked for, or have the name of one read, so the search is neither model_not_found nor the
+    # one exact name read, and no detail is asked for. The full image is found by its repository,
+    # in the items read.
+    catalogs.update(tgc_routes())
+    match = fx("tgc-search-qwen3.6-27b.json")["data"]["items"][:1]  # Qwen3.6-27B
+    for word in ("qwen", "qwen3.6-27b"):
+        for number in range(1, cnd.TGC_PAGES + 1):
+            filler = [
+                {"id": number * 1000 + i, "name": f"Qwen-other-{number}-{i}"} for i in range(100)
+            ]
+            items = (match + filler)[:100] if number == 1 else filler
+            body = {"code": 200, "data": {"items": items, "total": 301}}
+            catalogs[f"{TGC_SEARCH}?page={number}&size=100&search={word}"] = (200, body)
+    for query, read in (
+        ("qwen xyz", "none of those read is named 'qwen-xyz'"),
+        ("qwen3.6-27b", "one past them may be named 'qwen3.6-27b' too (read: Qwen3.6-27B)"),
+    ):
+        with pytest.raises(ns.ScriptError) as caught:
+            cnd.search("tgcr", query)
+        error = caught.value
+        assert (error.code, error.exit_code) == ("cnd_unreachable", ns.EXIT_EXTERNAL)
+        assert error.message.startswith(
+            "the TGC catalog (tgc.turing-agi.com) was not searched in full: it lists more items "
+            f"with {query.split()[0]!r} in their name than the 300 a search reads"
+        )
+        assert error.message.endswith(read)
+        assert error.fix.startswith("Do not retry: a search reads the same first 300 items")
+        assert "full image" in error.fix
+    assert not any(f"{TGC_SEARCH}/" in path for path in requests_of(catalogs))
+    catalogs.update({TGCR_HARBOR: LOGIN, f"{TGCR_HARBOR}/latest": LOGIN})
+    ref = rl.parse_image(TGCR_LATEST)
+    assert ref is not None
+    image = cnd.reader("tgcr").image(ref, None, "amd64")
+    assert image.catalog_ngc_url == "nvcr.io/nim/qwen/qwen3.6-27b:1.7.0-variant"
+
+
 def test_a_tgc_catalog_longer_than_its_pages_is_listed_in_part(
     catalogs: dict[str, Any],
 ) -> None:
@@ -1181,26 +1219,31 @@ def test_a_lichan_project_past_its_500_repositories_is_listed_in_part(
     assert catalog.failed == [] and len(catalog.left_out) == 500
 
 
-def test_a_lichan_search_past_its_500_repositories_finds_only_an_exact_name(
-    catalogs: dict[str, Any], capsys: pytest.CaptureFixture[str]
+def test_a_lichan_search_past_its_500_repositories_asks_for_the_full_image(
+    catalogs: dict[str, Any],
 ) -> None:
-    # a name no repository read has exactly may be past them: never model_not_found (which
-    # offers the other CNDs), nor a match in part (o-5-99 is part of team/repo-5-99)
+    # a repository past them may be the one asked for, or have the name of one read: never
+    # model_not_found (which offers the other CNDs), nor a match in part (o-5-99 is part of
+    # team/repo-5-99), nor the one exact name read (team-b/repo-5-99, past the pages read, makes
+    # repo-5-99 ambiguous)
     full_lichan_pages(catalogs)
-    for query in ("no-such-model", "o-5-99"):
+    catalogs[f"{LICHAN_REPOS}?page_size=100&page=6"] = (200, [{"name": "cnd/team-b/repo-5-99"}])
+    for query, read in (
+        ("no-such-model", "none of those read is named 'no-such-model'"),
+        ("o-5-99", "none of those read is named 'o-5-99'"),
+        ("repo-5-99", "one past them may be named 'repo-5-99' too (read: team/repo-5-99)"),
+    ):
         with pytest.raises(ns.ScriptError) as caught:
             cnd.pick("lichan", query, cnd.search("lichan", query))
         error = caught.value
         assert (error.code, error.exit_code) == ("cnd_unreachable", ns.EXIT_EXTERNAL)
         assert "only the first 500 repositories of project 'cnd'" in error.message
+        assert error.message.endswith(read)
         # "Do not retry" is the mark SKILL.md reads as no retry for cnd_unreachable
         assert error.fix.startswith("Do not retry: a search reads the same first 500")
         assert "full image" in error.fix
-    assert not any("/artifacts" in path for path in requests_of(catalogs))  # no match was read
-    capsys.readouterr()
-    found = cnd.pick("lichan", "repo-5-99", cnd.search("lichan", "repo-5-99"))
-    assert found.name == "team/repo-5-99"
-    assert "the others are not searched" in capsys.readouterr().err
+    sent = requests_of(catalogs)
+    assert not any("/artifacts" in path or "page=6" in path for path in sent)  # nothing more
 
 
 @pytest.mark.parametrize("value", [5, True, "x", {"docker_url": "a"}, None])
