@@ -14,7 +14,9 @@ checks below in order and gets one verdict. Every reason is kept in the profile'
 
 The overall verdict is `fits` when any profile fits, else `unknown` when any profile is unknown, else
 `does_not_fit`. `recommended` is the best `fits` profile; `best_unconfirmed` is the best `unknown`
-profile when nothing fits. A missing field is never a pass: `unknown` stays `unknown` until the user decides.
+profile when nothing fits. A missing record that a check needs (VRAM, CPU architecture, LoRA, backend)
+is never a pass: `unknown` stays `unknown` until the user decides. An absent driver, CPU, memory or disk
+requirement (section 5) is not checked; `not_recorded` lists those that no candidate records.
 
 ## 1. GPU match (tier)
 The scripts match on PCI ids (`pciDeviceId:pciVendorId`, e.g. `2321:10de`), never on GPU names.
@@ -60,20 +62,29 @@ MiB x 1048576 / 1e9, cut (not rounded) to 2 decimals, so it is never overstated:
 | GPU memory >= floor | pass |
 | GPU memory < floor | `vram_too_small` |
 | field absent | `vram_not_recorded` (unknown) |
-| GPU memory unknown (for example a Kubernetes node without GPU Feature Discovery labels) | `vram_unknown` (unknown) |
+| GPU memory unknown (a Kubernetes node without GPU Feature Discovery labels, or a discrete GPU whose `nvidia-smi` shows no memory size) | `vram_unknown` (unknown) |
 
-Unified memory (DGX Spark, GB10, Jetson): `nvidia-smi` reports no GPU memory, so inspect uses the host's
-total memory and adds the condition `unified_memory`.
+Unified memory: a GPU built into the system shares the host's memory, and `nvidia-smi` reports no
+memory size for it. inspect takes a GPU with no memory size for one only on evidence: its PCI id
+(`2e12:10de`, the GB10 of DGX Spark) or a compute capability only such GPUs have (8.7 Jetson Orin,
+11.0 Jetson Thor, 12.1 GB10). It then uses the host's total memory, counts the GPU as idle and adds
+the condition `unified_memory`. Any other GPU with no memory size has unknown memory (`vram_unknown`).
 
 ## 4. GPU count
 Needed GPUs = `tensor_parallel_size` x `pipeline_parallel_size` (each 1 when absent). Available GPUs =
 the smallest of: idle GPUs on one node (host: memory used <= 5%, NIM's own rule; Kubernetes: the
 allocatable GPUs of one node, because usage is unknown), `--max-gpus`, and the namespace GPU quota left
-(the most constraining quota). Profiles span one node only.
+(the most constraining quota). Profiles span one node only. A host GPU whose memory use `nvidia-smi`
+does not give is neither idle nor known to be busy: it is not available, but it can make a profile
+`unknown`. Possible GPUs = the smallest of: the idle GPUs plus the GPUs of unknown use (at most the
+node's GPUs), `--max-gpus`, and the quota left; on Kubernetes they are the available GPUs. With 6
+idle GPUs, 2 of unknown use and `--max-gpus 6`, 6 are possible, so a profile that needs 8 is
+`not_enough_gpus`.
 
 | case | result |
 |---|---|
-| needed > available | `not_enough_gpus` |
+| needed > possible | `not_enough_gpus` |
+| needed > available, but not more than possible | `gpu_use_unknown` (unknown) |
 | `max_gpu_count` < needed | `max_gpu_count` |
 
 ## 5. Host requirements (only when the field is present)
@@ -82,14 +93,24 @@ allocatable GPUs of one node, because usage is unknown), `--max-gpus`, and the n
 | `min_driver_version` | driver version, dotted integers | `driver_too_old` | `driver_unknown` |
 | `min_cpu_count` | CPU cores | `cpu_count_too_low` | `cpu_unknown` |
 | `system_memory_per_device_gb` x GPUs | host RAM or node allocatable | `memory_too_small` | `memory_unknown` |
+| both of the two above, on Kubernetes | the CPU cores and memory of one node | `node_too_small` | as above |
 | `disk_space_per_device_gb` x GPUs | free disk at the NIM cache folder | `disk_too_small` | `disk_unknown` |
 | `release_details.architecture`, image architectures | CPU architecture | `cpu_arch_unsupported` | `arch_unknown` |
 
-On Kubernetes, inspect records each GPU type's driver, CPU architecture, smallest CPU count and
-memory (`host_memory_gb`) from its own nodes, and fit judges each type with those: one cluster can
-mix Grace (arm64) and x86 GPU nodes. Only a type whose own nodes have more than one architecture,
-or no `kubernetes.io/arch` label, is `arch_unknown`. An environment file without these values uses
-the cluster-wide ones.
+On Kubernetes, inspect records each GPU type's driver and CPU architecture from its own nodes, and
+the largest CPU count and memory (`host_memory_gb`) among them: a NIM pod needs one node, and one
+with room is enough. The two largest can be on different nodes, so inspect also
+keeps each node's CPU count and memory as a pair (`node_sizes`; a node that another matches or beats
+on both is left out). When the largest of each is enough for a profile but no one node has both,
+the profile is `node_too_small`: nodes with 64 CPUs and 128 GB, and 16 CPUs and 512 GB, do not fit
+a profile that needs 32 CPUs and 256 GB. inspect also records the smallest of each
+(`smallest_cpu_count`, `smallest_host_memory_gb`): a profile that only some nodes can hold still
+`fits`, but a pod that requests only GPUs can be placed on any node with enough free GPUs, of this
+group or another, so the hand-off says so (`placement`, The hand-off). Nodes of one type that
+differ only in CPUs or memory (often by a few MB) are one group. fit judges each type with those
+values: one cluster can mix Grace (arm64) and x86 GPU nodes. Only a type whose own nodes have more
+than one architecture, or no `kubernetes.io/arch` label, is `arch_unknown`. An environment file
+without these values uses the cluster-wide ones.
 
 `fit` and `select` also need the image's own architectures (both set `arch_required`). They come
 from NGC's image list, which has each tag's own (`GET /repos/{id}/images`). When the list cannot be
@@ -126,9 +147,10 @@ Among `fits` (and separately among `unknown`), the smallest key wins:
 | condition | meaning | what to do |
 |---|---|---|
 | `mig_enabled`, `gpus_partitioned` | MIG or GPU sharing hides whole GPUs (`gpus_known` false) | host: ask which whole GPUs to use (`--gpus`), or to disable MIG. Kubernetes: ask for a context with whole GPUs, or to disable MIG or sharing |
-| `gpus_busy` | some GPUs use more than 5% of memory | they do not count as available |
+| `mig_mixed` | a Kubernetes GPU node advertises MIG slices next to whole GPUs (the mixed MIG strategy) | only its whole GPUs are counted; say so |
+| `gpus_busy` | some GPUs use more than 5% of their memory, or `nvidia-smi` gives no memory use for them | neither counts as available; a profile that needs a GPU whose use is unknown is `unknown` (`gpu_use_unknown`): ask the user whether it is free |
 | `mixed_gpus` | several GPU types | a NIM uses one type; fit reports the best group and lists all groups |
-| `unified_memory` | the GPU shares the host's memory (DGX Spark, GB10, Jetson) | the VRAM check uses the host's total memory; say so |
+| `unified_memory` | the GPU shares the host's memory (the GB10 of DGX Spark, Jetson Orin, Jetson Thor; section 3) | the VRAM check uses the host's total memory; say so |
 | `pci_inferred`, `pci_unknown` | Kubernetes PCI ids from the product table, or none | say the match is inferred, or that it could not be made |
 | `nodes_unschedulable`, `nodes_not_ready` | cordoned or not-ready nodes | they are skipped or unknown; when they hide every GPU, ask whether the nodes can be fixed |
 | `gpus_not_advertised` | a GPU node advertises no allocatable `nvidia.com/gpu` | its GPUs are not counted; ask the user to check the NVIDIA device plugin |
@@ -187,8 +209,23 @@ image, never `facts.ngc_image`; null when the CND lists it only as `latest`), `m
 profile's `backend` (nim-tune tunes `vllm` profiles only) and the GPUs. On a host these are the
 first idle GPUs of the group the profile was checked on: `gpu_ids`, and `gpus` in Docker's
 `device=0,1` form, because a bare `1` reads as a count (nim-deploy takes `gpus`; nim-tune's
-`docker.gpus` takes `gpu_ids` joined with commas). On Kubernetes the scheduler picks the GPUs, so
-`gpus` is the count and `gpu_ids` is null. SKILL.md (Hand-off) says which skill takes it.
+`docker.gpus` takes `gpu_ids` joined with commas). When fewer are idle than the profile needs
+(`gpu_use_unknown`), both are null and a warning says to ask the user which GPUs to use. On
+Kubernetes the scheduler picks the GPUs, so `gpus` is the count and `gpu_ids` is null. SKILL.md
+(Hand-off) says which skill takes it.
+A Kubernetes hand-off also carries the CPU cores and host memory the profile records, in the units
+of a pod's resource requests: `cpu` (`min_cpu_count`, in cores) and `memory`
+(`system_memory_per_device_gb` x GPUs, in decimal GB: `64G`), each null when not recorded. A pod
+that requests only GPUs can be placed on any node with enough free GPUs, and nim-deploy sets only
+the GPU count. So when a GPU node the pod can be placed on is not known to have them, `placement`
+says the deployment must request them or be pinned to a node that has them, and the user confirms
+how it is placed; else it is null. Those are the nodes of every group with at least the GPUs the
+profile uses, whatever its GPU, not only of the group it was checked on: a node of the same GPU
+with another GPU count or driver is a group of its own. Each group gives its smallest values
+(`smallest_cpu_count`, `smallest_host_memory_gb`); an older environment file, the cluster's
+smallest. With nodes of 16 CPUs and 128 GB, and 4 CPUs and 32 GB, a profile that needs 8 CPUs and
+64 GB `fits`, with `placement` set, whether the two nodes are one group or two. A host hand-off
+has none of the three.
 `confirm_with` is `list-model-profiles`: the check to make after the pull, which neither nim-deploy
 nor nim-tune makes by itself yet.
 

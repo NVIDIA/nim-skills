@@ -77,13 +77,25 @@ Python reads the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) for ev
 OpenSSL the CA settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
 
 ## Files
-`--out` writes only where no other user can change the file. A missing folder is created private
-(`0700`). A folder, or one above it, that belongs to another user (root aside), or that other users
-can write without the sticky bit of `/tmp`, is refused (`out_not_private`); the user's own group
-may write. The JSON goes to a new temporary file that then replaces the named file, so a symlink
-planted at that name is replaced, never followed. SKILL.md keeps the files in
-`~/.cache/nim-select/`. `--env` and `--metadata-file` read the file the user names, such as an
-environment file from another host.
+`--out` writes only where no other user can change the file. Each missing folder on the way is
+created private (`0700`), one level at a time, so a umask of `002` never makes a new `~/.cache`
+group-writable. A folder, or one above it, that belongs to another user (root aside), or that other
+users can write without the sticky bit of `/tmp`, is refused (`out_not_private`). Each folder is
+checked as it is, never through a symlink, so another user cannot swap one of theirs for a symlink
+to a folder of the user's while it is checked. For a folder of
+the user's, the fix names it and the `chmod g-w FOLDER` (`go-w` when others can write) to ask the
+user to run; a file in another folder only the user can write works too. Root gets no chmod in its
+fix: it owns the system folders, and a group shares some of them on purpose (`/var/local` is
+`root:staff 2775` on Debian), so the fix sends root to a folder of its own. A folder a group can
+write is refused even when the group is the user's own private group: whether another account is
+in a group cannot be verified on every host (directory services such as SSSD or LDAP, the
+`initgroups` sources), so no group is trusted, and the user removes the access with the chmod in
+the fix. With a POSIX ACL, the group bits show the ACL's mask, which bounds every user and group
+the ACL names, so the same check covers them, and `chmod g-w` takes the write access out of the
+mask. An ACL of another kind, as on macOS, is not read. The
+JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
+name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
+`--metadata-file` read the file the user names, such as an environment file from another host.
 
 `list` keeps the NGC answers it reads in `~/.cache/nim-select/ngc-cache.json` (metadata 24 h;
 repository records, image lists, the catalog and 401, 403 or 404 answers 1 h; never a 5xx or a
@@ -106,5 +118,5 @@ Only test code points the scripts at local servers, fake programs, a test memory
 cache folder or a shorter list deadline: `tests/ns_testkit.py` patches the scripts' modules, and its
 runner applies the same patches before it runs a script. `tests/test_security.py` sets each variable listed above as having no effect and
 checks that no request and no program changes, checks that a redirect is not followed and that
-`--out` refuses a shared folder, and parses every script to check that the environment variables
-it reads are the ones in the table above.
+`--out` creates its folders private and refuses a shared folder, and parses every script to check
+that the environment variables it reads are the ones in the table above.

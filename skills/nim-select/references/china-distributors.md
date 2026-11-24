@@ -19,8 +19,11 @@ only its Harbor) and list different NIMs, so the scripts have one small reader p
 anonymous GET; nothing logs in, and no key or token is sent. At most 4 requests are open at a time,
 counted across threads (a read a deadline gave up on keeps its place until it ends), and an answer
 over 4 MB is not read. Budgets: 5 s for one Harbor request, 8 s for one image's labels, 12 s for a
-repository's tags, 10 s for one catalog request and 30 s for a whole catalog search (for a tgcr
-image named by its path, the search and the read of every TGC item, about 90, together). The CNDs
+repository's tags, 10 s for one catalog request and 30 s for a whole catalog search. The tags of a
+tgcr image come from the TGC catalog, where only an item's detail lists its image tags: when the
+items found by name list no tag of the repository (or not the tag asked for), every other TGC
+item, about 90, is read too. For a tgcr image named by its path, the search and that read share
+the 30 s; after a name search, that read has 30 s of its own: up to about 60 s for the two. The CNDs
 can be slow or blocked from outside China: a CND that does not answer in time is `cnd_unreachable`
 (exit 4), never a reason to use NGC or another CND instead. A catalog that answers 401 or 403 needs
 a login, which nim-select never does: `cnd_unreachable` with a fix that starts "Do not retry".
@@ -58,7 +61,13 @@ The words of the name (`TEAM/REPO` counts as `REPO`) must all be in a catalog na
 TuringCM) or a repository path (Lichan). At most 10 matches have their image looked up. A search
 reads the whole catalog of that CND: TuringCM's one list, and TGC's results and Lichan's
 repositories 100 a page, up to 300 and 500 (Lichan's project `cnd` had 49 repositories on
-2026-11-11). So `model_not_found` means the CND lists no such name.
+2026-11-11). So `model_not_found` means the CND lists no such name. TGC results past the first 300
+and Lichan repositories past the first 500 are not searched: when there are more, the search is
+`cnd_unreachable`, even when a name read is the query exactly (one past them could have the same
+name), with a fix that starts "Do not retry" (a search reads the same pages): ask for the full
+image. A full tgcr image is looked up by its repository, in the items named like it and then the
+first 300 of the catalog only (an item's name need not hold the path: GLM-5.1 is `z-ai/glm5_1`).
+An image listed past them is `ngc_build_unknown` unless `--nim-version` maps it (Mapping, item 4).
 - One match, or one whose name is the query exactly (`qwen3.6-27b` and `Qwen3.6-27B`): that image.
   Catalog items that name the same image count as one match.
 - One TuringCM item whose deploy text names several images (a DGX Spark build too): the one whose
@@ -161,6 +170,6 @@ texts named several repositories, 4 with the DGX Spark build first.
 | `model_ambiguous` | 3 | several catalog names, or images of one item, match | show `facts.candidates`, ask, rerun with the chosen `repository` |
 | `model_not_found` | 3 | the catalog lists no such name, or the CND has no such repository | say so, offer the other two CNDs (`facts.other_sources`) with the name `facts.query`; search one only when the user says so |
 | `tag_not_found` | 3 | the CND has no such tag | ask, or leave the tag out |
-| `cnd_unreachable` | 4 | the CND or its catalog did not answer in time, or needs a login | check the network or proxy, retry once (a login: never retry, follow the fix); never switch on your own |
+| `cnd_unreachable` | 4 | the CND or its catalog did not answer in time, needs a login, or (TGC, Lichan) lists more than a search reads | check the network or proxy, retry once (a fix that starts "Do not retry": never retry, follow the fix); never switch on your own |
 | `source_conflict` | 2 | the image's host and `--source` disagree | drop `--source`, or ask |
 | `bad_input` | 2 | `--nim-version` without a CND image named with its own tag, or not a version | pass the image with its tag (`facts.image`) |

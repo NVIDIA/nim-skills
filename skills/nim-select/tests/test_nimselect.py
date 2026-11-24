@@ -119,8 +119,9 @@ def host_tools(tmp_path: Path, smi_csv: str = "nvidia-smi-h100nvl-8.csv") -> dic
 KUBE_CONTEXTS = "  *get-contexts*) printf 'default\\nc\\n' ;;\n"
 
 
-def kube_tools(tmp_path: Path) -> dict[str, str]:
-    nodes = fixture("env", "kubectl-nodes-h100nvl.json")
+def kube_tools(tmp_path: Path, nodes: Path | None = None) -> dict[str, str]:
+    """A fake kubectl on PATH whose `get nodes` prints `nodes` (default: the k3s fixture)."""
+    nodes = nodes or fixture("env", "kubectl-nodes-h100nvl.json")
     quota = '{"apiVersion": "v1", "kind": "List", "items": []}'
     fake_tool(
         tmp_path,
@@ -1090,10 +1091,23 @@ def test_fit_rejects_non_positive_limits(tmp_path: Path) -> None:
 
 
 def test_scripts_run_under_system_python(tmp_path: Path) -> None:
-    """The skill promises Python 3.10+: --help must work under /usr/bin/python3 too."""
+    """The scripts need Python 3.10 or newer (SKILL.md): --help must work under /usr/bin/python3
+    too, when it is that new."""
     python = Path("/usr/bin/python3")
     if not python.exists():
         pytest.skip("no /usr/bin/python3")
+    probe = subprocess.run(
+        [str(python), "-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    version = ns.parse_version(probe.stdout)
+    if version is None or version < (3, 10):
+        found = probe.stdout.strip() or "of an unknown version"
+        pytest.skip(f"/usr/bin/python3 is Python {found}; the scripts need 3.10 or newer")
     proc = subprocess.run(
         [str(python), str(SCRIPTS / "nimselect.py"), "fit", "--help"],
         capture_output=True,
@@ -1779,7 +1793,8 @@ def test_handoff_names_the_gpus_of_the_chosen_type_on_a_mixed_host(tmp_path: Pat
     )
 
 
-def test_handoff_on_kubernetes_is_a_gpu_count(tmp_path: Path) -> None:
+def inspect_k8s_file(tmp_path: Path, nodes: Path | None = None) -> Path:
+    """inspect --target k8s of the fake kubectl's nodes (kube_tools); the env.json it saved."""
     env_file = tmp_path / "k8s.json"
     code, payload = run_cli(
         "nimselect.py",
@@ -1792,11 +1807,119 @@ def test_handoff_on_kubernetes_is_a_gpu_count(tmp_path: Path) -> None:
         "nim",
         "--out",
         str(env_file),
-        env=kube_tools(tmp_path),
+        env=kube_tools(tmp_path, nodes),
     )
     assert code == 0, payload
+    return env_file
+
+
+def test_handoff_on_kubernetes_is_a_gpu_count(tmp_path: Path) -> None:
+    env_file = inspect_k8s_file(tmp_path)
     handoff = fit_profiles(tmp_path, env_file, profile("tp2", tp=2))["facts"]["handoff"]
     assert (handoff["gpus"], handoff["gpu_ids"], handoff["gpu_count"]) == (2, None, 2)
+    # the profile records no CPU or memory need: nothing to request, nothing to place
+    assert (handoff["cpu"], handoff["memory"], handoff["placement"]) == (None, None, None)
+
+
+def two_node_fit(
+    tmp_path: Path,
+    needs: dict[str, Any],
+    small: dict[str, str],
+    labels: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The reported cluster, through the real inspect and fit: two copies of the k3s fixture node,
+    `large` with 16 CPUs and 128 GB, and `small` with the allocatable values `small` (cpu,
+    memory, nvidia.com/gpu) and the labels `labels`. The profile `needs` fits; fit's facts."""
+    node = fixture_json("env", "kubectl-nodes-h100nvl.json")["items"][0]
+    items = []
+    for name, allocatable, own_labels in (
+        ("large", {"cpu": "16", "memory": "125000000Ki"}, {}),
+        ("small", small, labels or {}),
+    ):
+        item = json.loads(json.dumps(node))
+        item["metadata"]["name"] = name
+        item["metadata"]["labels"].update(own_labels)
+        item["status"]["allocatable"].update(allocatable)
+        items.append(item)
+    nodes = tmp_path / "nodes.json"
+    nodes.write_text(json.dumps({"items": items}), encoding="utf-8")
+    facts = fit_profiles(tmp_path, inspect_k8s_file(tmp_path, nodes), needs)["facts"]
+    assert facts["verdict"] == "fits"
+    return dict(facts)
+
+
+PLACEMENT_8_CPUS_64_GB = (
+    "Not every GPU node the pod can be placed on is known to have 8 CPU cores and 64 GB of host "
+    "memory: a pod that requests only GPUs can be placed on any node with enough free GPUs. The "
+    "deployment must request them or be pinned to a node that has them. Confirm with the user how "
+    "it is placed before the hand-off."
+)
+
+
+def test_a_kubernetes_handoff_carries_the_cpus_and_memory_the_profile_needs(
+    tmp_path: Path,
+) -> None:
+    """The reported case: two H100 NVL nodes, one with 16 CPUs and 128 GB, one with 4 CPUs and
+    32 GB. A profile that needs 8 CPUs and 64 GB fits on the larger, but the hand-off gave only
+    the GPU count, and a pod that requests only GPUs can be placed on the smaller. The hand-off
+    carries the CPUs and memory as the pod's requests now, and says that placement needs the
+    user's confirmation; when every node has them, it says nothing. A host hand-off is as
+    before."""
+    needs = {**profile("p8"), "min_cpu_count": 8, "system_memory_per_device_gb": 64.0}
+    small = {"cpu": "4", "memory": "31250000Ki"}  # 32 GB
+    handoff = two_node_fit(tmp_path, needs, small)["handoff"]
+    assert (handoff["gpus"], handoff["cpu"], handoff["memory"]) == (1, 8, "64G")
+    assert handoff["placement"] == PLACEMENT_8_CPUS_64_GB
+    roomy = {"cpu": "12", "memory": "93750000Ki"}  # 96 GB: every node has room
+    handoff = two_node_fit(tmp_path, needs, roomy)["handoff"]
+    assert (handoff["cpu"], handoff["memory"], handoff["placement"]) == (8, "64G", None)
+    host = fit_profiles(tmp_path, write_env(tmp_path, h100_env()), needs)["facts"]["handoff"]
+    assert not {"cpu", "memory", "placement"} & set(host)
+
+
+@pytest.mark.parametrize(
+    ("gpus", "driver", "tp", "placement"),
+    [
+        ("4", "580.126.09", 1, PLACEMENT_8_CPUS_64_GB),
+        ("8", "580.95.05", 1, PLACEMENT_8_CPUS_64_GB),
+        ("1", "580.126.09", 2, None),
+    ],
+    ids=["fewer-gpus", "another-driver", "fewer-gpus-than-the-pod-requests"],
+)
+def test_placement_is_judged_on_every_gpu_node_the_pod_can_be_placed_on(
+    tmp_path: Path, gpus: str, driver: str, tp: int, placement: str | None
+) -> None:
+    """The reported case with the small node (4 CPUs, 32 GB) in a GPU group of its own: the same
+    GPU, but fewer GPUs or another driver. The profile fits on the large node's group, but a pod
+    that requests only GPUs and names no node can be placed on the small node too, so placement
+    needs confirmation as when the two nodes are one group. A node with fewer GPUs than the pod
+    requests cannot take it: a TP2 profile says nothing of a one-GPU node."""
+    needs = {**profile("p", tp=tp), "min_cpu_count": 8, "system_memory_per_device_gb": 64.0 / tp}
+    small = {"cpu": "4", "memory": "31250000Ki", "nvidia.com/gpu": gpus}
+    labels = {"nvidia.com/cuda.driver-version.full": driver}
+    facts = two_node_fit(tmp_path, needs, small, labels)
+    assert len(facts["groups"]) == 2
+    handoff = facts["handoff"]
+    assert (handoff["gpus"], handoff["cpu"], handoff["memory"]) == (tp, 8, "64G")
+    assert handoff["placement"] == placement
+
+
+def test_a_kubernetes_handoff_from_an_older_environment_file_uses_the_cluster_values() -> None:
+    """A group saved before it had its smallest CPU count and memory: the smallest of the
+    cluster's GPU nodes, which are no larger, say whether every node has room. Memory is per GPU
+    times the GPUs, in decimal GB."""
+    record = {"min_cpu_count": None, "system_memory_per_device_gb": 32.5, "gpus_required": 2}
+    groups = [{"name": "NVIDIA-H100-NVL", "count": 8}]
+    roomy = {"target": "k8s", "groups": groups, "cpu_count": 4, "memory_gb": 65.0}
+    assert nimselect.handoff_resources(record, roomy) == {
+        "cpu": None,
+        "memory": "65G",
+        "placement": None,
+    }
+    small = nimselect.handoff_resources(record, {**roomy, "memory_gb": 64.99})["placement"]
+    assert small.startswith(
+        "Not every GPU node the pod can be placed on is known to have 65 GB of host memory:"
+    )
 
 
 def test_handoff_without_idle_indices(tmp_path: Path) -> None:
@@ -1819,6 +1942,23 @@ def test_handoff_without_idle_indices(tmp_path: Path) -> None:
     facts = fit_profiles(tmp_path, write_env(tmp_path, env), profile("tp1"))["facts"]
     assert facts["handoff"]["gpus"] is None
     assert any("Which GPUs are idle is not recorded" in w for w in facts["warnings"])
+
+
+def test_handoff_asks_which_gpus_when_too_few_are_known_to_be_idle(tmp_path: Path) -> None:
+    """6 of 8 GPUs are idle and the memory use of 2 is unknown: a TP8 profile is unknown
+    (gpu_use_unknown) and the hand-off names no GPUs. The idle GPUs are recorded, so the warning
+    says too few are known to be idle, not that the idle ones are not recorded."""
+    env = h100_env()
+    env["groups"][0].update(idle=6, idle_indices=list(range(6)), unknown_use=2)
+    facts = fit_profiles(tmp_path, write_env(tmp_path, env), profile("tp8", tp=8))["facts"]
+    assert "gpu_use_unknown" in facts["best_unconfirmed"]["reasons"]
+    handoff = facts["handoff"]
+    assert (handoff["gpus"], handoff["gpu_ids"], handoff["gpu_count"]) == (None, None, 8)
+    assert (
+        "Fewer GPUs are known to be idle than the profile needs; ask the user which GPUs of "
+        "NVIDIA H100 NVL to use before the hand-off."
+    ) in facts["warnings"]
+    assert not any("not recorded" in warning for warning in facts["warnings"])
 
 
 def test_fit_checks_the_cpu_architecture_of_an_older_tag(tmp_path: Path) -> None:

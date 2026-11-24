@@ -195,7 +195,10 @@ def test_google_not_answering_in_time_is_not_reachable() -> None:
         url = f"http://127.0.0.1:{silent.getsockname()[1]}/generate_204"
         assert locality.google_reachable(url, budget=0.5) is False
         assert time.monotonic() - start < 2.0
-    assert locality.google_reachable("http://127.0.0.1:9/generate_204") is False
+    with socket.socket() as closed:  # bound, not listening: a connection to it is refused
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}/generate_204"
+        assert locality.google_reachable(url) is False
 
 
 # --- the country lookup -------------------------------------------------------------------------
@@ -210,9 +213,11 @@ TRACE = "fl=1f1\nh=www.cloudflare.com\nip=203.0.113.9\nts=1.0\nloc=DE\ncolo=FRA\
         (TRACE, "DE"),
         ("loc=in\n", "IN"),
         (" loc = US \n", "US"),
+        ("loc=XK\n", "XK"),  # Kosovo: a user-assigned code in common use, not in ISO 3166-1
         # Cloudflare's values that name no country: not known, a Tor exit
         ("loc=XX\n", None),
         ("loc=T1\n", None),
+        ("loc=ZZ\n", None),  # two letters, but no country has the code
         ("loc=DEU\n", None),
         ("loc=\n", None),
         ("ip=203.0.113.9\n", None),
@@ -241,6 +246,7 @@ def test_the_country_lookup_keeps_only_the_code() -> None:
     [
         ((403, "forbidden"), "answered HTTP 403"),
         ((200, "loc=XX\n"), "named no country"),
+        ((200, "loc=ZZ\n"), "named no country"),
         ((200, "<html>sign in</html>"), "named no country"),
         ((200, "loc=DE\n" + "x" * 5000), "more than 4096 bytes"),
     ],
@@ -275,7 +281,10 @@ def test_the_country_lookup_stops_at_its_budget() -> None:
         code, why = locality.lookup_country(url, budget=0.5)
         assert time.monotonic() - start < 2.0
     assert code is None and "within 0.5 s" in str(why)
-    code, why = locality.lookup_country("http://127.0.0.1:9/cdn-cgi/trace")
+    with socket.socket() as closed:  # bound, not listening: a connection to it is refused
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}/cdn-cgi/trace"
+        code, why = locality.lookup_country(url)
     assert code is None and "did not answer" in str(why)
 
 

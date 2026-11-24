@@ -9,10 +9,12 @@ Environment object (what `nimselect.py inspect --out` saves) and returns the ver
 recommended profile, a shortlist and why every other profile was rejected or left unconfirmed.
 
 The checks follow the Metadata API "Choose a Profile for Your Hardware" procedure, plus the
-precision limits the NIM runtime applies to GPU-agnostic profiles. An absent requirement is
-unknown, never a pass, and so is a profile that was neither built for nor tested on the GPU: the
-metadata screens profiles before the pull, and only the image's `list-model-profiles`, after it,
-can confirm one. Run directly, this module prints a notice: `nimselect.py fit` is the command.
+precision limits the NIM runtime applies to GPU-agnostic profiles. An absent VRAM need is unknown,
+never a pass, and so is a profile that was neither built for nor tested on the GPU: the metadata
+screens profiles before the pull, and only the image's `list-model-profiles`, after it, can confirm
+one. An absent host requirement (driver, CPUs, memory, disk) is not checked; `not_recorded` lists
+those that no candidate records. Run directly, this module prints a notice: `nimselect.py fit` is
+the command.
 """
 
 from __future__ import annotations
@@ -278,17 +280,26 @@ def _check_vram(check: _Check, group: dict[str, Any]) -> None:
         )
 
 
-def _check_gpus(check: _Check, available: int) -> None:
+def _check_gpus(check: _Check, available: int, possible: int) -> None:
+    """`available`: the GPUs known to be free; `possible`: those plus the host GPUs whose memory
+    use is unknown, which may be free or busy."""
     profile = check.profile
     tp = _int(profile.get("tensor_parallel_size")) or 1
     pp = _int(profile.get("pipeline_parallel_size")) or 1
     check.required = tp * pp
     need = _plural(check.required, "GPU")
-    if check.required > available:
-        free = f"only {available} {'is' if available == 1 else 'are'} available"
-        check.fail("not_enough_gpus", f"Needs {need} on one node; {free}")
+    verb = "is" if available == 1 else "are"
+    if check.required > possible:
+        check.fail(
+            "not_enough_gpus", f"Needs {need} on one node; only {available} {verb} available"
+        )
+    elif check.required > available:
+        check.unknown(
+            "gpu_use_unknown",
+            f"Needs {need} on one node; {available} {verb} available, and the memory use of "
+            f"{possible - available} more is unknown",
+        )
     else:
-        verb = "is" if available == 1 else "are"
         check.why.append(f"Needs {need}; {available} {verb} available")
     limit = _int(profile.get("max_gpu_count"))
     if limit is not None and limit < check.required:
@@ -298,10 +309,10 @@ def _check_gpus(check: _Check, available: int) -> None:
 
 
 def _host_value(group: dict[str, Any], env: dict[str, Any], key: str, env_key: str = "") -> Any:
-    """A host value for one GPU group. On Kubernetes, inspect records each group's driver, CPU
-    count, memory (`host_memory_gb`) and CPU architecture from its own nodes, since one cluster can
-    mix Grace (arm64) and x86 GPU nodes; a host, or an older file without them, gives the
-    environment's value."""
+    """A host value for one GPU group. On Kubernetes, inspect records each group's driver and CPU
+    architecture from its own nodes, since one cluster can mix Grace (arm64) and x86 GPU nodes, and
+    the largest CPU count and memory (`host_memory_gb`) among them, since a pod needs one node with
+    room; a host, or an older file without them, gives the environment's value."""
     if env.get("target") == "k8s" and key in group:
         return group[key]
     return env.get(env_key or key)
@@ -339,20 +350,26 @@ def _check_host(
             )
 
     need_cpu = _int(profile.get("min_cpu_count"))
+    have_cpu = _int(_host_value(group, env, "cpu_count"))
     if need_cpu is not None:
-        have_cpu = _int(_host_value(group, env, "cpu_count"))
         if have_cpu is None:
             check.unknown("cpu_unknown", f"Needs {need_cpu} CPU cores; the core count is unknown")
         elif have_cpu < need_cpu:
             check.fail("cpu_count_too_low", f"Needs {need_cpu} CPU cores; there are {have_cpu}")
 
+    per_device = _num(profile.get("system_memory_per_device_gb"))
+    have_memory = _num(_host_value(group, env, "host_memory_gb", "memory_gb"))
     _check_amount(
         check,
-        _num(profile.get("system_memory_per_device_gb")),
+        per_device,
         required,
-        _num(_host_value(group, env, "host_memory_gb", "memory_gb")),
+        have_memory,
         ("memory_unknown", "memory_too_small", "host memory"),
     )
+    if need_cpu is not None and per_device is not None and have_cpu is not None:
+        need_memory = per_device * required
+        if have_memory is not None and have_cpu >= need_cpu and have_memory >= need_memory:
+            _check_one_node(check, group, env, need_cpu, need_memory)
     _check_amount(
         check,
         _num(profile.get("disk_space_per_device_gb")),
@@ -406,6 +423,30 @@ def _check_amount(
         check.unknown(unknown_code, f"Needs {_gb(need)} GB of {label}; the amount is unknown")
     elif have < need:
         check.fail(fail_code, f"Needs {_gb(need)} GB of {label}; there is {_gb(have)} GB")
+
+
+def _check_one_node(
+    check: _Check, group: dict[str, Any], env: dict[str, Any], need_cpu: int, need_memory: float
+) -> None:
+    """On Kubernetes a group's `cpu_count` and `host_memory_gb` are the largest of its nodes, which
+    can be two nodes, and a NIM pod needs its CPU cores and memory on one. Called when both are
+    enough: one node of `node_sizes` must have both. A host is one machine, and a file without
+    `node_sizes` is judged on the largest values alone."""
+    sizes = group.get("node_sizes") if env.get("target") == "k8s" else None
+    pairs = [
+        (_int(size.get("cpu_count")), _num(size.get("host_memory_gb")))
+        for size in (sizes if isinstance(sizes, list) else [])
+        if isinstance(size, dict)
+    ]
+    nodes = [(cpu, memory) for cpu, memory in pairs if cpu is not None and memory is not None]
+    if not nodes or any(cpu >= need_cpu and memory >= need_memory for cpu, memory in nodes):
+        return
+    shown = ", ".join(f"{cpu} cores with {_gb(memory)} GB" for cpu, memory in nodes)
+    check.fail(
+        "node_too_small",
+        f"Needs {need_cpu} CPU cores and {_gb(need_memory)} GB of host memory on one node; no "
+        f"{group.get('name') or 'GPU'} node has both ({shown})",
+    )
 
 
 def _architectures(profile: dict[str, Any], metadata: dict[str, Any]) -> list[str]:
@@ -475,6 +516,9 @@ def _record(check: _Check) -> dict[str, Any]:
         "pp": _int(profile.get("pipeline_parallel_size")),
         "gpus_required": check.required,
         "min_vram_per_device_gb": _num(profile.get("min_vram_per_device_gb")),
+        # host needs: a Kubernetes hand-off carries them as the pod's requests
+        "min_cpu_count": _int(profile.get("min_cpu_count")),
+        "system_memory_per_device_gb": _num(profile.get("system_memory_per_device_gb")),
         "feat_lora": profile.get("feat_lora"),
         "gpu": gpu[0] if len(gpu) == 1 else (gpu or None),
         "reasons": check.failures + check.unknowns + check.notes,
@@ -482,14 +526,18 @@ def _record(check: _Check) -> dict[str, Any]:
     }
 
 
-def _available(group: dict[str, Any], env: dict[str, Any], options: FitOptions) -> int:
+def _available(group: dict[str, Any], env: dict[str, Any], options: FitOptions) -> tuple[int, int]:
+    """The GPUs a profile can use on one node: those known to be free, and those that may be free
+    (on a host, the idle ones and those whose memory use is unknown, at most the group's count)."""
     count = _int(group.get("count")) or 0
     if env.get("target") == "k8s":
-        free = count
+        free = maybe = count
     else:
         idle = _int(group.get("idle"))
         free = idle if idle is not None else count
-    limits = [free]
+        unknown_use = _int(group.get("unknown_use")) or 0
+        maybe = max(free, min(free + unknown_use, count))
+    limits: list[int] = []
     if options.max_gpus is not None:
         limits.append(options.max_gpus)
     quota = env.get("gpu_quota")
@@ -497,7 +545,7 @@ def _available(group: dict[str, Any], env: dict[str, Any], options: FitOptions) 
         hard, used = _int(quota.get("hard")), _int(quota.get("used"))
         if hard is not None:
             limits.append(max(hard - (used or 0), 0))
-    return max(min(limits), 0)
+    return max(min([free, *limits]), 0), max(min([maybe, *limits]), 0)
 
 
 @dataclass
@@ -521,14 +569,14 @@ def _evaluate_group(
 ) -> _GroupResult:
     profiles = usable_profiles(metadata)
     ours = _group_ids(group)
-    available = _available(group, env, options)
+    available, possible = _available(group, env, options)
     checks: list[_Check] = []
     for profile in profiles:
         check = _Check(profile=profile)
         _check_target(check, group, ours)
         _check_precision(check, group)
         _check_vram(check, group)
-        _check_gpus(check, available)
+        _check_gpus(check, available, possible)
         _check_host(check, metadata, env, group, options)
         _check_features(check, options)
         checks.append(check)

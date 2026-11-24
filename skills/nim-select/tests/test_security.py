@@ -13,9 +13,14 @@ before it connects and records its URL, and the other tests use local servers.""
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import re
+import shlex
+import stat
+import struct
+import sys
 import textwrap
 import urllib.error
 import urllib.request
@@ -267,7 +272,12 @@ def test_a_tool_variable_cannot_pick_the_program(
     # the same through the command line, started as SKILL.md starts it
     bin_dir = tmp_path / "bin"
     fake_host_tools(bin_dir)
-    env = {variable: str(rogue), "PATH": str(bin_dir) + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    env = {
+        variable: str(rogue),
+        "PATH": str(bin_dir) + os.pathsep + os.defpath,
+        "DOCKER_HOST": "",
+        "HOME": str(tmp_path),  # inspect reads the free disk of ~/.cache/nim
+    }
     target = ["--target", "k8s", "--context", "c", "--namespace", "n"] if tool == "kubectl" else []
     code, payload = run_cli("nimselect.py", "inspect", *target, env=env, direct=True)
     assert code == 0, payload
@@ -300,7 +310,7 @@ def test_an_empty_or_relative_path_entry_is_skipped(
         assert env_inspect.resolve_tool(tool, {"PATH": no_bin}) is None
 
     # the fake tools need `cat` from the default PATH
-    env = {"PATH": path + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    env = {"PATH": path + os.pathsep + os.defpath, "DOCKER_HOST": "", "HOME": str(tmp_path)}
     code, payload = run_cli("nimselect.py", "inspect", env=env, direct=True)
     assert code == 0, payload
     assert payload["facts"]["groups"][0]["name"] == "NVIDIA H100 NVL"
@@ -315,6 +325,7 @@ def test_the_host_memory_file_ignores_the_environment(
     rogue = tmp_path / "meminfo"
     rogue.write_text("MemTotal:       999999999999 kB\n", encoding="utf-8")
     monkeypatch.setenv("NIM_SELECT_MEMINFO", str(rogue))
+    monkeypatch.setenv("HOME", str(tmp_path))  # inspect_host reads the free disk of ~/.cache/nim
     read: list[Path] = []
     real = env_inspect.meminfo_total_kb
 
@@ -353,13 +364,43 @@ def test_out_creates_a_private_folder(tmp_path: Path) -> None:
     assert (tmp_path / "new" / "nim-select").stat().st_mode & 0o777 == 0o700
 
 
+def fresh_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A fresh home folder (HOME)."""
+    home = tmp_path / "home"
+    home.mkdir(mode=0o750)
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_creates_each_missing_folder_private_under_a_umask_of_002(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A umask of 002 is the default for an account with a group of its own. Path.mkdir with
+    parents=True would then make a new ~/.cache 0775, which a host whose accounts come from SSSD
+    refuses: there the group is not known to be private. Each folder --out creates is 0700, one
+    level at a time; the home folder, which exists, is left as it is."""
+    home = fresh_home(monkeypatch, tmp_path)
+    home_mode = home.stat().st_mode
+    umask = os.umask(0o002)
+    try:
+        ns.write_json_file(Path("~/.cache/nim-select/env.json"), {"a": 1})
+    finally:
+        os.umask(umask)
+    out = home / ".cache" / "nim-select" / "env.json"
+    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 1}
+    for folder in (home / ".cache", out.parent):
+        assert folder.stat().st_mode & 0o777 == 0o700, folder
+    assert home.stat().st_mode == home_mode
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
 def test_out_refuses_a_folder_other_users_can_change(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Another user could replace the file between inspect and select, or plant a symlink: a
     folder, or one above it, that others can write (without the sticky bit of /tmp) or that
-    belongs to another user is refused. The user's own group may write: on a system with a
+    belongs to another user is refused. The user's private group may write: on a system with a
     group per user (umask 002), a project folder is group-writable."""
     shared = tmp_path / "shared"
     shared.mkdir()
@@ -369,6 +410,10 @@ def test_out_refuses_a_folder_other_users_can_change(
             ns.write_json_file(path, {"a": 1})
         assert (info.value.code, info.value.exit_code) == ("out_not_private", ns.EXIT_INPUT)
         assert f"{shared.resolve()} can be written by other users" in info.value.message
+        # the user's own folder: the fix names it and the chmod that takes that access away
+        # (not as root: test_root_is_never_told_to_chmod_a_folder_a_group_shares)
+        if os.getuid() != 0:
+            assert f"chmod go-w {shlex.quote(str(shared.resolve()))}," in info.value.fix
         assert not path.exists()
     sticky = tmp_path / "sticky"
     sticky.mkdir()
@@ -376,9 +421,10 @@ def test_out_refuses_a_folder_other_users_can_change(
     ns.write_json_file(sticky / "env.json", {"a": 1})
     group = tmp_path / "group"
     group.mkdir()
-    group.chmod(0o770)
-    if group.stat().st_gid == os.getgid():
+    group.chmod(0o770)  # even when its group is the user's own private group
+    with pytest.raises(ns.ScriptError) as grouped:
         ns.write_json_file(group / "env.json", {"a": 1})
+    assert grouped.value.code == "out_not_private"
     owner = os.stat(tmp_path).st_uid
     if owner == 0:
         return  # a folder of root is trusted (root can change any file), so test as a user
@@ -386,6 +432,7 @@ def test_out_refuses_a_folder_other_users_can_change(
     with pytest.raises(ns.ScriptError) as other:
         ns.write_json_file(tmp_path / "mine" / "env.json", {"a": 1})
     assert other.value.code == "out_not_private" and "belongs to another user" in str(other.value)
+    assert other.value.fix.startswith("Pass --out a file in a folder of your own")
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
@@ -398,11 +445,206 @@ def test_inspect_out_in_a_shared_folder_is_refused(tmp_path: Path) -> None:
     victim = tmp_path / "victim.txt"
     victim.write_text("precious\n", encoding="utf-8")
     (shared / "env.json").symlink_to(victim)
-    env = {"PATH": str(bin_dir) + os.pathsep + os.defpath, "DOCKER_HOST": ""}
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.defpath,
+        "DOCKER_HOST": "",
+        "HOME": str(tmp_path),
+    }
     out = str(shared / "env.json")
     code, payload = run_cli("nimselect.py", "inspect", "--out", out, env=env, direct=True)
     assert (code, payload["errors"][0]["code"]) == (2, "out_not_private"), payload
     assert victim.read_text(encoding="utf-8") == "precious\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_refuses_a_folder_the_users_own_group_can_write(tmp_path: Path) -> None:
+    """A folder the user's group can write is refused even when that group is the user's private
+    group: whether another account is in a group cannot be verified on every host (directory
+    services, initgroups), so no group is trusted. Without the group's write it is accepted."""
+    folder = tmp_path / "group"
+    folder.mkdir()
+    folder.chmod(0o770)
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(folder / "env.json", {"a": 1})
+    assert f"{folder.resolve()} can be written by other users" in info.value.message
+    assert not (folder / "env.json").exists()
+    folder.chmod(0o750)
+    ns.write_json_file(folder / "env.json", {"a": 1})
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "getuid") or os.getuid() == 0, reason="POSIX owners, as a user other than root"
+)
+def test_a_group_writable_folder_of_the_user_is_refused_with_the_chmod_that_fixes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ~/.cache that another program made 0775 is refused, even when its group is the user's
+    own private group. The fix names that folder and the chmod g-w that leaves it writable by the user
+    alone, never ~/.cache/nim-select/, which is in it."""
+    cache = fresh_home(monkeypatch, tmp_path) / ".cache"
+    cache.mkdir()
+    cache.chmod(0o775)
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(Path("~/.cache/nim-select/env.json"), {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{cache.resolve()} can be written by other users" in info.value.message
+    assert f"chmod g-w {shlex.quote(str(cache.resolve()))}," in info.value.fix
+    assert "or pass --out a file in a folder only the user can write" in info.value.fix
+    assert "~/.cache/nim-select" not in info.value.fix
+    assert not (cache / "nim-select" / "env.json").exists()
+
+
+def posix_acl(*named: tuple[int, int, int]) -> bytes:
+    """The system.posix_acl_access value Linux keeps for an ACL with the `named` entries (tag,
+    permissions, id): rwx for the owner and the folder's group, a mask of rwx, none for others."""
+    none = 0xFFFFFFFF  # the id of an entry that names no user or group
+    base = [(0x01, 0o7, none), (0x04, 0o7, none), (0x10, 0o7, none), (0x20, 0, none)]
+    entries = sorted([*base, *named], key=lambda entry: (entry[0], entry[2]))  # as Linux wants
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="POSIX ACLs as Linux keeps them")
+def test_out_refuses_a_folder_an_acl_lets_another_user_write(tmp_path: Path) -> None:
+    """With a POSIX ACL the group bits show the ACL's mask, which bounds every user and group the
+    ACL names: after setfacl -m u:bob:rwx shared, the mask has w and the folder is refused. After
+    the chmod g-w of the fix the mask loses w, so bob can no longer write, and it is accepted."""
+    shared = tmp_path.resolve() / "shared"
+    shared.mkdir(mode=0o700)
+    path = shared / "out" / "env.json"
+    bob = (0x02, 0o7, os.getuid() + 4242)  # a named user (ACL_USER) with rwx
+    try:
+        os.setxattr(shared, "system.posix_acl_access", posix_acl(bob), follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.EPERM):
+            raise
+        pytest.skip(f"this file system or user namespace takes no such ACL: {exc.strerror}")
+    assert shared.stat().st_mode & 0o070 == 0o070  # the group bits: the mask
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(path, {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{shared} can be written by other users" in info.value.message
+    assert not path.exists()
+    shared.chmod(0o750)  # the fix: the mask loses w
+    ns.write_json_file(path, {"a": 1})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_root_is_never_told_to_chmod_a_folder_a_group_shares(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Root owns the system folders, and a group shares some of them on purpose: /var/local is
+    root:staff 2775 on Debian and Ubuntu. Run as root, --out /var/local/nim-select/env.json is
+    refused, and the fix sends root to a folder of its own, never to chmod g-w /var/local."""
+    local = tmp_path.resolve() / "local"
+    local.mkdir()
+    real_stat = Path.stat
+
+    def stat_as_root(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        info = real_stat(self, follow_symlinks=follow_symlinks)
+        if self != local and local not in self.parents:
+            return info
+        fields = list(info)  # root's, as /var/local and the folders root makes in it
+        fields[stat.ST_UID] = 0
+        if self == local:  # root:staff 2775
+            fields[stat.ST_MODE], fields[stat.ST_GID] = stat.S_IFDIR | 0o2775, 50
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", stat_as_root)
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    monkeypatch.setattr(os, "getgid", lambda: 0)
+    path = local / "nim-select" / "env.json"
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(path, {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{local} can be written by other users" in info.value.message
+    assert info.value.fix.startswith("Pass --out a file in a folder of your own")
+    assert "chmod" not in info.value.fix
+    assert not path.exists()
+
+
+def test_out_is_written_in_the_folder_that_was_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A symlink on the way to --out that changes right after the check (one another user can
+    change, in a folder they can write) cannot move the file: it goes to the folder checked."""
+    checked = tmp_path / "checked"
+    checked.mkdir(mode=0o700)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(checked)
+    check = ns.check_private
+
+    def check_then_change_the_link(folder: Path) -> Path:
+        result = check(folder)
+        link.unlink()
+        link.symlink_to(elsewhere)
+        return result
+
+    monkeypatch.setattr(ns, "check_private", check_then_change_the_link)
+    ns.write_json_file(link / "env.json", {"a": 1})
+    assert json.loads((checked / "env.json").read_text(encoding="utf-8")) == {"a": 1}
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_is_refused_when_a_folder_on_the_way_is_swapped_during_the_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A folder on the way that another user can rename (theirs, in /tmp) is refused. Swapped
+    right after the path is resolved for a symlink to a private folder of the user, it is still
+    refused: read through that symlink, it would pass, and swapped again after the check for a
+    symlink to their own folder, it would take the file there. No folder is read through a
+    symlink."""
+    tmp_path = tmp_path.resolve()
+    stage = tmp_path / "stage"  # theirs: other users can write in it, so the check refuses it
+    stage.mkdir()
+    stage.chmod(0o777)
+    (stage / "out").mkdir(mode=0o700)
+    private, theirs = tmp_path / "private", tmp_path / "theirs"
+    for folder in (private, private / "out", theirs, theirs / "out"):
+        folder.mkdir(mode=0o700)
+    real_resolve = Path.resolve
+
+    def resolve_then_swap(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict)
+        if resolved == stage / "out" and not stage.is_symlink():
+            stage.rename(tmp_path / "moved")
+            stage.symlink_to(private)
+        return resolved
+
+    check = ns.check_private
+
+    def check_then_point_at_theirs(folder: Path) -> Path:
+        result = check(folder)
+        stage.unlink()
+        stage.symlink_to(theirs)
+        return result
+
+    monkeypatch.setattr(Path, "resolve", resolve_then_swap)
+    monkeypatch.setattr(ns, "check_private", check_then_point_at_theirs)
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(stage / "out" / "env.json", {"a": 1})
+    assert info.value.code == "out_not_private"
+    assert f"{stage} is no longer a folder (it changed during the check)" in info.value.message
+    assert list((theirs / "out").iterdir()) == list((private / "out").iterdir()) == []
+
+
+def test_a_private_file_the_json_parser_refuses_is_a_problem_never_a_traceback(
+    tmp_path: Path,
+) -> None:
+    """read_private_json answers (None, why) for JSON the parser refuses: nesting too deep, or an
+    integer too long (Python's limit on the digits of an int, where it has one)."""
+    refused = {"deep.json": "[" * 100_000}
+    limit = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else 0
+    if limit:
+        refused["long.json"] = "1" * (limit + 1)
+    for name, text in refused.items():
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+        assert ns.read_private_json(path) == (None, f"{path} is not valid JSON")
 
 
 # --- what is left -----------------------------------------------------------------------------
