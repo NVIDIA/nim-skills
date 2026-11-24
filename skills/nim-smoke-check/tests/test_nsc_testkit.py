@@ -1188,7 +1188,7 @@ def test_a_run_whose_basetemp_is_not_private_stops_with_one_message(tmp_path: Pa
          "test_nsc_security.py::test_out_files_are_private_and_a_planted_symlink_is_not_followed"],
         cwd=Path(__file__).resolve().parent, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, timeout=120, check=False,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": ""},
+        env=kit.child_env({"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": ""}),
     )
     output = proc.stdout + proc.stderr
     assert proc.returncode == 1, output

@@ -856,7 +856,7 @@ def test_normalize_base_gives_the_base_the_scripts_append_v1_to(url: str, base: 
         "",
         "   ",
         "ftp://host/v1",
-        "file:///etc/passwd",
+        "file:///etc/hostname",
         "javascript:alert(1)",
         "host:8000",
         "127.0.0.1:8000",
@@ -1340,7 +1340,7 @@ def test_a_redirect_is_never_followed(code: int) -> None:
 
 
 def test_a_redirect_to_another_scheme_is_refused_too() -> None:
-    with serve(redirect(302, "file:///etc/passwd")) as first:
+    with serve(redirect(302, "file:///etc/hostname")) as first:
         result = nsc.request_json("GET", f"{first.url}/v1/models", timeout=5)
     assert (result.status, result.error) == (302, "redirect_refused")
     assert result.body == b""
@@ -1798,7 +1798,7 @@ def test_written_files_are_masked(tmp_path: Path, scrubber: nsc.Scrubber) -> Non
         ("meta/llama-3.1-8b-instruct", "meta-llama-3.1-8b-instruct"),
         ("openai/gpt-oss-20b", "openai-gpt-oss-20b"),
         ("Acme/Custom LLM 7B", "acme-custom-llm-7b"),
-        ("../../etc/passwd", "etc-passwd"),
+        ("../../etc/hostname", "etc-hostname"),
         ("...", "nim"),
         ("", "nim"),
         (None, "nim"),

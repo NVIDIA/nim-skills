@@ -83,7 +83,7 @@ READ_LIMIT = 65_536  # bytes read of a port-forward's output file
 DNS_NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")  # an object name
 DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")  # a namespace
 RELEASE = re.compile(r"[a-z0-9]([-a-z0-9]{0,51}[a-z0-9])?")  # a Helm release name
-CONTEXT = re.compile(r"[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,252}")  # a kubeconfig context
+CONTEXT = re.compile(r"[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,252}")  # a kube context
 CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")  # a container or context name, an ID
 IMAGE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}")  # an image reference or ID
 # an image named by content: an ID (sha256:HEX) or a repository digest (REPO@sha256:HEX)
@@ -1295,7 +1295,7 @@ def _check_scope(context: str, namespace: str) -> None:
     if not isinstance(context, str) or not CONTEXT.fullmatch(context):
         raise nsc.ScriptError(
             "bad_input",
-            "--context takes the name of a context in the kubeconfig (no spaces, not starting "
+            "--context takes the name of a context in kubectl's config (no spaces, not starting "
             "with -)",
             "Ask the user which kube context to use; never pick the current one",
             nsc.EXIT_INPUT,
@@ -1387,7 +1387,7 @@ class _Kube:
         return data
 
     def contexts(self) -> list[str]:
-        """The context names of the kubeconfig (`config get-contexts -o name`), for a message."""
+        """The context names of kubectl's config (`config get-contexts -o name`), for a message."""
         proc = run_tool([self.kubectl, "config", "get-contexts", "-o", "name"], timeout=10)
         if proc.returncode != 0:
             return []
@@ -1420,10 +1420,10 @@ class _Kube:
             )
         if re.search(r"context \S+ (does not exist|not found)|no context exists", low):
             names = self.contexts()
-            listed = f" Contexts in the kubeconfig: {', '.join(names)}." if names else ""
+            listed = f" Contexts in kubectl's config: {', '.join(names)}." if names else ""
             return nsc.ScriptError(
                 "context_not_found",
-                f"the kube context {self.context} is not in the kubeconfig: {said}",
+                f"the kube context {self.context} is not in kubectl's config: {said}",
                 "Ask the user which context to use; never pick one yourself." + listed,
                 nsc.EXIT_PRECONDITION,
             )

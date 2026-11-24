@@ -615,7 +615,7 @@ def test_the_hosted_api_over_http_is_refused_before_any_key_is_read(
 def test_a_key_over_plain_http_to_another_host_is_warned_about() -> None:
     """A key sent over http to a host that is not this machine is named in facts.warnings;
     loopback (Docker, a port-forward) and https are not. A health URL on another host or port
-    gets no key (test_a_health_url_elsewhere_never_gets_the_key), so no warning either."""
+    gets neither the key (test_a_health_url_elsewhere_never_gets_the_key) nor a warning."""
     args = nimsmoke.build_parser().parse_args(["run", "--url", "http://gateway.example.com"])
     cases = [
         (nsa.from_url("http://gateway.example.com:8000", "http://10.0.0.7:8001"),

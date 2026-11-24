@@ -1215,7 +1215,7 @@ def build_parser() -> argparse.ArgumentParser:
     where.add_argument("--docker", metavar="NAME", help="a NIM container on this machine")
     where.add_argument("--k8s", metavar="KIND/NAME",
                        help="nimservice/NAME, helm/RELEASE, svc/NAME or pod/NAME")
-    run.add_argument("--context", metavar="CTX", help="the kubeconfig context (with --k8s)")
+    run.add_argument("--context", metavar="CTX", help="the kube context (with --k8s)")
     run.add_argument("--namespace", metavar="NS", help="the namespace (with --k8s)")
     run.add_argument("--model", metavar="ID", help="the served model id to test")
     run.add_argument("--image", metavar="IMAGE",

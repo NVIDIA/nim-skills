@@ -106,7 +106,7 @@ only `NIM_SERVER_PORT` (default 8000), `NIM_HEALTH_PORT`, `NIM_SSL_MODE` and
 | all addresses: `0.0.0.0` and `::` (`-p 8000:8000`; newer daemons list both) | `http://127.0.0.1:PORT` (`[::1]` when only `::` is listed) | none |
 | `127.0.0.1` or `::1` (`-p 127.0.0.1:8000:8000`) | that address | answers on the Docker host only |
 | one address (`-p 192.168.1.100:8000:8000`) | that address | `localhost` does not answer |
-| host networking (`--network host`) | `http://127.0.0.1:NIM_SERVER_PORT` | `-p` does not apply |
+| host networking (network mode `host`) | `http://127.0.0.1:NIM_SERVER_PORT` | `-p` does not apply |
 | not published | none: `port_not_published` | pass `--url`, or republish with `nim-deploy` |
 
 - **Health port.** With `NIM_HEALTH_PORT` set, `/v1/health/*` moves to that port, which needs
