@@ -45,7 +45,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-35 evaluation tasks (35 positive), 1 attempt per task, each attempt in its own isolated sandbox pod (environment `k8s-sandbox`); evaluator version `1.6.10`, evaluated 2026-11-24. <br>
+35 evaluation tasks (35 positive), 1 attempt per task, each attempt in its own isolated sandbox pod (environment `k8s-sandbox`); evaluator version `1.6.10`, evaluated 2026-11-24. Baseline is the same task attempted without the target skill. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -75,12 +75,12 @@ One or more required evaluation tiers did not complete, so this benchmark is not
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 88.4% — baseline ran, but no comparable score was available; uplift unavailable | 85.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 95.7% → 100.0% (+4.3 points) | 81.4% → 95.7% (+14.3 points) |
-| Correctness | 31.4% → 90.9% (+59.5 points) | 30.3% → 88.0% (+57.7 points) |
-| Discoverability | 91.6% — baseline ran, but no comparable score was available; uplift unavailable | 89.6% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 19.2% → 64.0% (+44.8 points) | 18.4% → 66.9% (+48.5 points) |
-| Efficiency | 95.5% — baseline ran, but no comparable score was available; uplift unavailable | 89.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 88.7% — baseline ran, but no comparable score was available; uplift unavailable | 85.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 91.4% → 98.6% (+7.2 points) | 77.1% → 94.3% (+17.2 points) |
+| Correctness | 32.0% → 91.4% (+59.4 points) | 31.4% → 88.6% (+57.2 points) |
+| Discoverability | 92.5% — baseline ran, but no comparable score was available; uplift unavailable | 90.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 19.9% → 65.5% (+45.6 points) | 17.6% → 62.5% (+44.9 points) |
+| Efficiency | 95.4% — baseline ran, but no comparable score was available; uplift unavailable | 90.2% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -95,9 +95,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 98.0% → 91.9% (-6.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 98.0% → 91.6% (-6.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 83.2% → 89.3% (+6.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 83.3% → 89.2% (+5.9 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 
@@ -106,6 +106,10 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 68 finding(s) |
 | Tier 2 | Semantic deduplication | **INCOMPLETE** | Tier 2 scan incomplete: a content cluster has more than 64 members. |
 | Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 35 task(s) |
+
+### Incomplete Coverage
+
+- **Context Deduplication:** Tier 2 scan incomplete: a content cluster has more than 64 members.
 
 ## Skill Version(s): <br>
 0.1.0 (source: frontmatter) <br>
