@@ -22,8 +22,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client.
-2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. Never recommend a case that misses the target, however fast.
-3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`.
+2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. A case that misses the latency target is rejected even when it is the fastest: never recommend it, and say it was rejected for the miss.
+3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Show the plan's `plan_id` and stop; run with `--approved` only after the user's reply to that plan. Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
 6. Speculative decoding runs only after the engine settings, from their winner, on a real text dataset. A precision or speculative-decoding winner needs an accuracy check before promotion.
@@ -35,7 +35,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## When not to use
 - Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
 - Deploying one NIM by hand, or troubleshooting a deployment: `nim-deploy`.
-- Predicting a layout or latency on paper without running a NIM: out of scope; say so.
+- Predicting a layout or latency on paper without running a NIM, e.g. "how many GPUs would I need for X" or "estimate the throughput" (simulation-only sizing): out of scope; say so and do not start a campaign.
+- A NIM served with Dynamo (disaggregated or multi-node serving): not supported yet; say so.
 - Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
 - A NIM on the SGLang or TensorRT-LLM backend: not supported yet; say so.
 
@@ -98,6 +99,7 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 - `compare_aiperf.py` exits 0 for the final campaign, with 3 repeats per case and load.
 - `final/before_after.md`, `final/recommended_config.md` and `final/recommended_config.json` exist (`write_recommended.py` exit 0), and every promoted change cites its verdict and engagement.
 - `campaign_state.json` records a stop condition, and nothing the campaign created is left running unless the user asked to keep the winner.
+- Your final message to the user states: the workload is a proxy (not their production traffic); which defaults you checked in the startup log (prefix caching, chunked prefill) before planning them; the `compare_aiperf.py` verdict per candidate with the repeat spread; and whether the latency target held.
 
 ## Common mistakes
 | mistake | do instead |
