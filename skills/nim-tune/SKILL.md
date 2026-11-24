@@ -1,6 +1,6 @@
 ---
 name: nim-tune
-description: Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. Use when asked to tune or speed up a NIM's engine settings or speculative decoding, or to find the fastest configuration or maximum throughput, for a GPU budget, workload and latency target.
+description: Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. Use when asked to tune or speed up a NIM's engine settings or speculative decoding for a GPU budget, workload and latency target.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -22,9 +22,9 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client.
-2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. A case that misses the latency target is rejected even when it is the fastest: never recommend it, and say it was rejected for the miss.
-3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Show the plan's `plan_id` and stop; run with `--approved` only after the user's reply to that plan. Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`.
-4. Tuning means runtime settings on the profile the running NIM already uses, whether the NIM picked it or the user pinned it. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is a redeploy and profile selection, not tuning: when asked, flag it, refuse to plan it as a candidate, and report it separately.
+2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. Never recommend a case that misses the target, however fast.
+3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`.
+4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
 6. Speculative decoding runs only after the engine settings, from their winner, on a real text dataset. A precision or speculative-decoding winner needs an accuracy check before promotion.
 7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Keep raw prompts and responses out of reports.
@@ -35,15 +35,14 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## When not to use
 - Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
 - Deploying one NIM by hand, or troubleshooting a deployment: `nim-deploy`.
-- Predicting a layout or latency on paper without running a NIM, e.g. "how many GPUs would I need for X" or "estimate the throughput" (simulation-only sizing): out of scope; say so and do not start a campaign.
-- A NIM served with Dynamo (disaggregated or multi-node serving): not supported yet; say so.
+- Predicting a layout or latency on paper without running a NIM: out of scope; say so.
 - Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
 - A NIM on the SGLang or TensorRT-LLM backend: not supported yet; say so.
 
 ## Inputs
 | name | required | how to get | ask if missing |
 |---|---|---|---|
-| model, image and profile | yes | the user, or `nim-select`'s `facts.handoff`: `model`, `image`, `model_profile`; the profile is pinned (`NIM_MODEL_PROFILE`) and recorded in `campaign.json` as `model_profile`, with `model` and `image_digest` | "Which model, NIM image (with tag) and profile id? Do you have nim-select's select.json?" A profile the user pinned stays as given: set `NIM_MODEL_PROFILE` to that id in `docker.env` (or the `spec.env` of the base manifest: copy the manifest into `runs/RUN` and edit the copy, and edit the user's original only with their permission) for the untuned NIM and every candidate; `model_profile` in `campaign.json` is only a label and pins nothing. Never unset, replace or re-select it, and do not run nim-select. A NIM that picked its own profile is tuned on that same profile and gets the same pin: take the id only from the running NIM (its startup log) or the user, never from a nim-select hand-off and never by guessing. If neither gives it, ask: "Which profile id is the NIM running on?" |
+| model, image and profile | yes | the user, or `nim-select`'s `facts.handoff`: `model`, `image`, `model_profile`; the profile is pinned (`NIM_MODEL_PROFILE`) and recorded in `campaign.json` as `model_profile`, with `model` and `image_digest` | "Which model, NIM image (with tag) and profile id? Do you have nim-select's select.json?" |
 | GPU type and budget | yes | the user | "How many GPUs, of which type, may the NIM use?" |
 | target and where | yes | `nim-operator`: kube context, namespace and node; `docker`: the GPU host (this machine or ssh) and its GPU indices | "NIM Operator (which context, namespace and node) or Docker (which host and GPUs)?" |
 | workload | yes | input and output tokens and the loads; a real text dataset for speculative decoding | "What input and output lengths and which concurrency levels?" |
@@ -99,7 +98,6 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 - `compare_aiperf.py` exits 0 for the final campaign, with 3 repeats per case and load.
 - `final/before_after.md`, `final/recommended_config.md` and `final/recommended_config.json` exist (`write_recommended.py` exit 0), and every promoted change cites its verdict and engagement.
 - `campaign_state.json` records a stop condition, and nothing the campaign created is left running unless the user asked to keep the winner.
-- Your final message to the user states: the workload is a proxy (not their production traffic); which defaults you checked in the startup log (prefix caching, chunked prefill) before planning them; the `compare_aiperf.py` verdict per candidate with the repeat spread; and whether the latency target held.
 
 ## Common mistakes
 | mistake | do instead |

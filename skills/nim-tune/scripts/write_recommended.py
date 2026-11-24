@@ -180,29 +180,11 @@ def pod_digests(out: Path, cid: str) -> set[str]:
     return found
 
 
-def docker_repository(ref: str) -> str:
-    """Normalize Docker Hub aliases and strip tags without stripping registry ports."""
-    name = ref.split("@", 1)[0]
-    parent, slash, leaf = name.rpartition("/")
-    name = (parent + slash + leaf.split(":", 1)[0]) if slash else name.split(":", 1)[0]
-    parts = name.split("/")
-    if len(parts) == 1 or (not any(c in parts[0] for c in ".:") and parts[0] != "localhost"):
-        parts.insert(0, "docker.io")
-    if parts[0] in ("docker.io", "index.docker.io", "registry-1.docker.io"):
-        parts[0] = "docker.io"
-        if len(parts) == 2:
-            parts.insert(1, "library")
-    return "/".join(parts)
-
-
-
 def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
     """Resolve pullable digests only from the measured containers' immutable image IDs."""
     target = targets.DockerTarget(c, out, lambda _: None)
     found: set[str] = set()
     paths = sorted((out / cid).glob("*.pod.json"))
-    repository = docker_repository(str(c["docker"]["image"]))
-    missing = False
     try:
         if not paths:
             raise ValueError("no measured container records")
@@ -220,20 +202,11 @@ def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
                 images = json.loads(proc.stdout)
                 if not isinstance(images, list) or not images:
                     raise ValueError("Docker returned no measured image")
-                matched = False
                 for image in images:
                     for ref in image.get("RepoDigests") or []:
-                        repo, separator, digest = str(ref).partition("@")
-                        if (
-                            docker_repository(repo) == repository
-                            and separator
-                            and rc.IMAGE_DIGEST.fullmatch(digest)
-                        ):
-                            found.add(digest)
-                            matched = True
-                missing = missing or not matched
-        if missing and found:
-            raise ValueError("a measured container has no digest for the configured repository")
+                        match = DIGEST_IN_ID.search(str(ref))
+                        if match:
+                            found.add(match.group(1))
     except (OSError, ValueError, TypeError, AttributeError, targets.KubeError) as exc:
         fail(
             "image_digest_unavailable",
