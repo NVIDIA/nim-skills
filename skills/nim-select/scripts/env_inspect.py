@@ -5,9 +5,10 @@
 """env_inspect: read-only inspection of a GPU host or a Kubernetes cluster for nim-select.
 
 Builds the Environment object that `fit` reads: GPU groups (PCI id, memory, compute capability,
-count, idle GPUs and, on a host, their indices), driver, CPU, memory, disk, Docker GPU access and
-the namespace GPU quota. A GPU that shares its host's memory (GB10) gets that memory as its own:
-the host's total memory, or on Kubernetes the node's allocatable memory.
+count, idle GPUs and, on a host, their indices and the GPUs whose memory use is unknown), driver,
+CPU, memory, disk, Docker GPU access and the namespace GPU quota. A GPU that shares its host's
+memory (the GB10 of DGX Spark, Jetson) gets that memory as its own: the host's total memory, or on
+Kubernetes (GB10) the node's allocatable memory.
 It only runs `nvidia-smi --query-gpu`, `docker context inspect`, `docker info`,
 `kubectl config get-contexts -o name` (it reads the local kubeconfig only), `kubectl get nodes` and
 `kubectl get resourcequota`, each with a timeout. It never pulls, runs or applies anything. The
@@ -49,6 +50,16 @@ SMI_TIMEOUT = 10.0
 DOCKER_TIMEOUT = 10.0
 KUBECTL_TIMEOUT = 20.0
 IDLE_USED_FRACTION = 0.05  # NIM treats a GPU with at most 5% of its memory in use as free
+# A GPU built into the system shares the host's memory, so nvidia-smi reports no memory size for
+# it. A GPU with no memory size shares it only on evidence: its PCI id (the GB10 of DGX Spark), or
+# a compute capability that only such GPUs have (8.7 Jetson Orin, 11.0 Jetson Thor, 12.1 GB10).
+# Any other GPU with no memory size, such as an H100 whose nvidia-smi shows [N/A], has unknown
+# memory, not the host's. On Kubernetes the PCI id alone says it (inspect_k8s): the GB10's
+# nvidia.com/gpu.memory label is missing (GPU Feature Discovery leaves it out when NVML reports no
+# memory), 0, or at most the host's total memory. The Grace superchips (GH200, GB200, GB300) have
+# memory of their own and report it.
+UNIFIED_MEMORY_GPUS = frozenset({"2e12:10de"})
+UNIFIED_MEMORY_CAPABILITIES = frozenset({"8.7", "11.0", "12.1"})
 SMI_FIELDS = (
     "index,pci.device_id,name,memory.total,memory.used,compute_cap,driver_version,mig.mode.current"
 )
@@ -61,12 +72,6 @@ _MIG_PREFIX = "nvidia.com/mig-"
 _PRODUCT = "nvidia.com/gpu.product"
 _GPU_MEMORY = "nvidia.com/gpu.memory"
 _QUOTA_GPU = "requests.nvidia.com/gpu"
-# GPUs with no memory of their own, which share their host's memory (unified memory): GB10, the GPU
-# of DGX Spark. nvidia-smi reports their memory.total as [N/A], and their nvidia.com/gpu.memory
-# label is missing (GPU Feature Discovery leaves it out when NVML reports no memory), 0, or at
-# most the host's total memory. The Grace superchips (GH200, GB200, GB300) have memory of their
-# own and report it.
-UNIFIED_MEMORY_PCI_IDS = frozenset({"2e12:10de"})
 
 
 def default_runner(argv: list[str], timeout: float) -> tuple[int, str, str]:
@@ -352,6 +357,8 @@ def _host_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "compute_capability": row["compute_capability"],
                 "count": 0,
                 "idle": 0,
+                # GPUs whose memory use nvidia-smi does not give: neither idle nor known busy
+                "unknown_use": 0,
                 "indices": [],
                 "idle_indices": [],
                 "node_count": 1,
@@ -363,6 +370,8 @@ def _host_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if row["idle"]:
             group["idle"] += 1
             group["idle_indices"].append(row["index"])
+        elif row["idle"] is None:
+            group["unknown_use"] += 1
     return list(groups.values())
 
 
@@ -431,13 +440,21 @@ def inspect_host(
     unified: list[int] = []
     for row in rows:
         total = row["memory_total_mib"]
-        row["unified_memory"] = total is None
-        if total is None:
+        row["unified_memory"] = total is None and (
+            row["pci_device_id"] in UNIFIED_MEMORY_GPUS
+            or row["compute_capability"] in UNIFIED_MEMORY_CAPABILITIES
+        )
+        if row["unified_memory"]:
             unified.append(row["index"])
             total = None if mem_kb is None else mem_kb // 1024
         row["memory_mib"] = total
         used = row["memory_used_mib"]
-        row["idle"] = used is None or not total or used / total <= IDLE_USED_FRACTION
+        if used is not None and total:
+            row["idle"] = used / total <= IDLE_USED_FRACTION
+        else:
+            # No memory use to judge. A unified-memory GPU never reports one and counts as idle;
+            # on any other GPU the use is unknown (None), so it does not count as free.
+            row["idle"] = True if row["unified_memory"] else None
     if unified:
         conditions.append(
             condition(
@@ -456,15 +473,13 @@ def inspect_host(
                 "MIG with --gpus, or disable MIG",
             )
         )
-    busy = [row["index"] for row in rows if not row["idle"]]
-    if busy:
-        conditions.append(
-            condition(
-                "gpus_busy",
-                f"GPU {busy} already use more than 5% of their memory; only idle GPUs count as "
-                "free",
-            )
-        )
+    busy = [row["index"] for row in rows if row["idle"] is False]
+    unmeasured = [row["index"] for row in rows if row["idle"] is None]
+    if busy or unmeasured:
+        why = [f"GPU {busy} already use more than 5% of their memory"] if busy else []
+        if unmeasured:
+            why.append(f"the memory use of GPU {unmeasured} is unknown")
+        conditions.append(condition("gpus_busy", "; ".join(why) + "; only idle GPUs count as free"))
     groups = _host_groups(rows)
     if len(groups) > 1:
         conditions.append(
@@ -560,12 +575,14 @@ def _gpu_signal(labels: Mapping[str, str], allocatable: Mapping[str, Any]) -> bo
 
 def is_partitioned(labels: Mapping[str, str], allocatable: Mapping[str, Any]) -> bool:
     """MIG or GPU sharing hides whole-GPU capacity. `nvidia.com/mig.strategy=single` alone does
-    not: the GPU Operator sets it on nodes whose MIG configuration is all-disabled."""
+    not: the GPU Operator sets it on nodes whose MIG configuration is all-disabled. Nor do the
+    MIG slices of the mixed strategy (`nvidia.com/mig-<profile>`) on a node that also advertises
+    whole GPUs as `nvidia.com/gpu`: those whole GPUs count, the slices do not."""
     product = labels.get(_PRODUCT, "")
     replicas = labels.get("nvidia.com/gpu.replicas", "").strip()
     sharing = labels.get("nvidia.com/gpu.sharing-strategy")
     return (
-        _mig_resource(allocatable)
+        (_mig_resource(allocatable) and not _positive(allocatable.get(_GPU)))
         or "-MIG-" in product.upper()
         or _positive(allocatable.get(_SHARED))
         or (replicas.isdigit() and int(replicas) > 1)
@@ -714,7 +731,7 @@ def inspect_k8s(
     call and before a missing namespace is reported, so the user is asked for both at once.
 
     GPU memory comes from the nvidia.com/gpu.memory label, except on a unified-memory GPU
-    (UNIFIED_MEMORY_PCI_IDS), which has no memory of its own. As a host gives such a GPU the
+    (UNIFIED_MEMORY_GPUS), which has no memory of its own. As a host gives such a GPU the
     host's total memory (nvidia-smi reports none), a node gives it its allocatable memory, the
     memory a pod can have, whatever the label says: missing, 0 or the node's total memory
     (condition unified_memory)."""
@@ -751,7 +768,13 @@ def inspect_k8s(
     )
     table = load_pci_table() if pci_table is None else pci_table
 
-    counts = {"unschedulable": 0, "not_ready": 0, "partitioned": 0, "not_advertised": 0}
+    counts = {
+        "unschedulable": 0,
+        "not_ready": 0,
+        "partitioned": 0,
+        "not_advertised": 0,
+        "mig_mixed": 0,
+    }
     no_labels = 0
     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     cpus: list[int | None] = []
@@ -783,9 +806,11 @@ def inspect_k8s(
         if count is None or count < 1:
             counts["not_advertised"] += 1
             continue
+        if _mig_resource(allocatable):
+            counts["mig_mixed"] += 1  # whole GPUs next to MIG slices: the slices are not counted
         product = labels.get(_PRODUCT, "").strip() or None
         ids = sorted(table.get(normalise_product(product), [])) if product else []
-        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_PCI_IDS
+        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_GPUS
         # A unified-memory GPU gets its node's memory below; its label neither counts nor splits
         # its nodes into groups.
         memory = _int_label(labels, _GPU_MEMORY) if product and not unified else None
@@ -803,6 +828,8 @@ def inspect_k8s(
         drivers.append(driver)
         if product is None:
             no_labels += 1
+        # Nodes that differ only in allocatable CPUs or memory (often by a few MB) are one group;
+        # it records the largest of each (below).
         key = (product, memory, cc, count, driver)
         group = groups.get(key)
         if group is None:
@@ -851,6 +878,10 @@ def inspect_k8s(
             "gpus_not_advertised",
             "{n} GPU node(s) advertise no allocatable nvidia.com/gpu; check the device plugin",
         ),
+        "mig_mixed": (
+            "mig_mixed",
+            "{n} GPU node(s) also have MIG slices; only their whole GPUs are counted",
+        ),
     }
     for kind, number in counts.items():
         if number:
@@ -865,11 +896,20 @@ def inspect_k8s(
             )
         )
     for key, (own_cpus, own_memories, own_mib, own_arches) in group_nodes.items():
+        # A NIM pod needs one node, and one with room is enough: the group records
+        # the largest CPU count and memory of its nodes, so a smaller node never hides a larger one,
+        # and each node's two values as a pair, since the two largest can be on different nodes.
+        # The smallest of each say whether every node has room: a pod that requests only GPUs can
+        # be placed on any node with enough of them, of this group or another (the hand-off's
+        # `placement`).
         group = groups[key]
         group.update(
             arch=next(iter(own_arches)) if len(own_arches) == 1 else None,
-            cpu_count=_minimum(own_cpus),
-            host_memory_gb=_minimum(own_memories),
+            cpu_count=_largest(own_cpus),
+            host_memory_gb=_largest(own_memories),
+            node_sizes=_node_sizes(own_cpus, own_memories),
+            smallest_cpu_count=_minimum(own_cpus),
+            smallest_host_memory_gb=_minimum(own_memories),
         )
         if group["unified_memory"]:
             # the smallest of its nodes, as the scheduler can place the pod on any of them
@@ -954,6 +994,24 @@ def _minimum(values: list[Any]) -> Any:
     if not values or any(value is None for value in values):
         return None
     return min(values)
+
+
+def _largest(values: list[Any]) -> Any:
+    """The largest value when every node reports one, else None."""
+    if not values or any(value is None for value in values):
+        return None
+    return max(values)
+
+
+def _node_sizes(cpus: list[Any], memories: list[Any]) -> list[dict[str, Any]] | None:
+    """Each node's CPU count and memory as a pair, when every node reports both, else None. A node
+    that another node matches or beats on both is left out: it adds no room."""
+    if not cpus or any(value is None for value in [*cpus, *memories]):
+        return None
+    pairs = set(zip(cpus, memories))
+    kept = [p for p in pairs if not any(q != p and q[0] >= p[0] and q[1] >= p[1] for q in pairs)]
+    kept.sort(reverse=True)
+    return [{"cpu_count": cpu, "host_memory_gb": memory} for cpu, memory in kept]
 
 
 # --- CLI ---------------------------------------------------------------------------------------

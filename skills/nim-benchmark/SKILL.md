@@ -62,9 +62,11 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | plan perf | `scripts/nimbench.py perf --endpoint URL --model NAME --tokenizer TOK --out runs/RUN --dry-run`; for a VLM add `--images-per-request N` | approve | fix each `errors[].fix` |
 | plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
 | approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs and how many runs; wait for yes | run | stop |
-| run | The same command with `--approved PLAN_ID`; add `--baseline URL_OR_FOLDER` if given (it was in the plan) | report | On failure below |
+| run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | report | On failure below |
 | compare | `scripts/nimbench.py compare runs/RUN --baseline runs/OLD` for two finished folders | report | `baseline_mismatch`: rule 6 |
 | report | Read `runs/RUN/report.md`; show the numbers, the ranges and each verdict | done | On failure below |
+
+If a baseline was given, include `--baseline URL_OR_FOLDER` during both planning and execution. For a URL baseline, keep `--baseline-model NAME` and `--baseline-api-key-env VARIABLE` unchanged: changing them changes the plan id and needs a new approval. These two options have no effect on a folder baseline; omit them when comparing saved runs.
 
 Run `perf` and `accuracy` into the same `--out` for "both": one manifest, one report. Each needs its own approval, because each has its own plan id.
 

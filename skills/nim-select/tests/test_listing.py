@@ -17,6 +17,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import listing
@@ -351,6 +352,7 @@ def test_the_geography_is_read_from_the_card() -> None:
         ("Global, except EU", "India", False),
         ("Global, except EU", "UK", False),
         ("Global, except EU", "switzerland", False),
+        ("Global, except EU", "XK", False),  # Kosovo, as the country command gives it
         ("Global, except EU", "europe", None),  # not only the EU: not judged
         ("Global, except EU", "atlantis", None),
         ("Global, except EU", None, None),
@@ -633,6 +635,50 @@ def test_the_deadline_stops_the_checks_and_keeps_what_was_read() -> None:
     assert outcome.results[0] == 1 and outcome.results[2] == 3
     assert set(outcome.cut) == {1, 3}
     assert 1 not in outcome.results and 3 not in outcome.results
+
+
+def test_a_task_that_ends_as_the_deadline_passes_is_not_also_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline passes while the worker records a task's result: the outcome has the result
+    and does not also list the task as cut. The worker's next turn at the lock waits until
+    run_tasks has returned, so the outcome is taken right after the result is recorded."""
+    now = [0.0]
+    ended = threading.Event()
+    returned = threading.Event()
+
+    class Gate(threading.Condition):
+        """run_tasks' lock. Once the task has ended, the worker's first turn records it while the
+        clock passes the deadline, and its next turn waits until run_tasks has returned."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.caller = threading.current_thread()
+            self.turns = 0
+
+        def __enter__(self) -> bool:
+            worker = threading.current_thread() is not self.caller
+            if worker and ended.is_set():
+                self.turns += 1
+                if self.turns > 1:
+                    returned.wait(5)
+            entered = super().__enter__()
+            if worker and self.turns == 1:
+                now[0] = 1.0
+            return entered
+
+    def task() -> str:
+        ended.set()
+        return "row"
+
+    threads = SimpleNamespace(Condition=Gate, Thread=threading.Thread)
+    monkeypatch.setattr(listing, "threading", threads)
+    try:
+        outcome = listing.run_tasks([task], 1, 0.05, clock=lambda: now[0])
+    finally:
+        returned.set()
+    assert outcome.results == {0: "row"}
+    assert outcome.cut == []
 
 
 def test_a_stop_code_ends_the_checks_after_the_ones_running() -> None:
@@ -1469,7 +1515,9 @@ def test_a_query_filters_the_catalog_before_any_repository_request(tmp_path: Pat
     assert code == 0 and {row["model"].split("/")[0] for row in every_row(payload)} == {"meta"}
     code, payload, _ = run_list(tmp_path, ngc_routes(), "--source", "ngc", "--query", "nothing x")
     assert (code, payload["state"], payload["next"]) == (3, "no_candidates", "ask_user")
-    assert payload["errors"][0]["code"] == "no_candidates"
+    [error] = payload["errors"]
+    assert error["code"] == "no_candidates" and error["message"] == "no LLM or VLM NIM to list"
+    assert error["fix"].startswith("Tell the user the source lists no LLM or VLM NIM that matches")
     assert payload["facts"]["schema"] == LIST_SCHEMA and payload["facts"]["rows"] == []
 
 
@@ -1830,6 +1878,22 @@ def test_a_catalog_not_read_in_full_makes_the_list_partial(tmp_path: Path) -> No
     assert catalog_key(1) in requested
     [note] = [note for note in payload["facts"]["notes"] if "not read in full" in note]
     assert f"6 NIMs read of the {len(group['resources'])} it counts" in note
+
+
+@pytest.mark.parametrize("rid", ["", "   "], ids=["empty", "spaces"])
+def test_a_catalog_row_with_a_blank_resource_id_makes_the_list_partial(
+    tmp_path: Path, rid: str
+) -> None:
+    """The reported case: a one-row catalog whose resourceId was "" was skipped, and the list said
+    the source has no NIM to list (no_candidates, exit 3). The row could not be checked, so the
+    list is partial, with a note."""
+    row = {"resourceId": rid, "orgName": "nim", "teamName": "meta", "name": "llama-3.1-8b-instruct"}
+    page0 = {"results": [{"groupValue": "CONTAINER", "resources": [row]}], "resultTotal": 1}
+    routes = {**ngc_routes(), catalog_key(0): (200, page0)}
+    code, payload, _ = run_list(tmp_path, routes, "--source", "ngc")
+    assert (code, payload["state"], payload["facts"]["partial"]) == (0, "partial", True)
+    [note] = [note for note in payload["facts"]["notes"] if "not read in full" in note]
+    assert "0 NIMs read of the 1 it counts" in note
 
 
 def test_an_empty_catalog_page_does_not_end_the_reading(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2210,6 +2274,58 @@ def test_a_catalog_detail_that_fails_is_not_checked_never_no_image(tmp_path: Pat
     [item] = facts["not_checked"]
     assert (item["model"], item["why"]) == ("Qwen3.6-35B-A3B", "cnd_unreachable")
     assert "TGC catalog detail" in item["message"]
+
+
+def longer_lichan_project(name: str, first: str | None = None) -> dict[str, Any]:
+    """lichan_routes, with 5 full pages of 100 repositories named `name` (formatted with the page
+    and the place), the first being `first` when given: the project may list more than a list
+    reads."""
+    routes = lichan_routes()
+    for page in range(1, 6):
+        names = [{"name": "cnd/" + name.format(page, i)} for i in range(100)]
+        if first and page == 1:
+            names[0] = {"name": f"cnd/{first}"}
+        routes[f"{LICHAN_REPOS}?page_size=100&page={page}"] = (200, names)
+    return routes
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [("team/repo-{}-{}", "nomatchxyz"), ("acme/embed-{}-{}", None)],
+    ids=["no_match", "no_llm"],
+)
+def test_a_cnd_catalog_longer_than_a_list_reads_with_no_match_is_no_candidates(
+    tmp_path: Path, name: str, query: str | None
+) -> None:
+    # the repositories past the pages read are no model that could not be read: exit 3, as for
+    # a shorter catalog, never exit 4 with "check the network"
+    routes = longer_lichan_project(name)
+    query_args = ("--query", query) if query else ()
+    code, payload, _ = run_list(tmp_path, routes, "--source", "lichan", *query_args)
+    assert (code, payload["state"], payload["next"]) == (3, "no_candidates", "ask_user")
+    [error] = payload["errors"]
+    assert error["code"] == "no_candidates" and "part of the catalog" in error["message"]
+    # never "the source lists no such NIM", nor another list, which reads the same pages: a
+    # model past them is checked by select on its image
+    assert error["fix"].startswith("Tell the user no LLM or VLM NIM matches in the part")
+    assert "never that the source lists none" in error["fix"]
+    assert "reads the same pages" in error["fix"] and "run select on it" in error["fix"]
+    facts = payload["facts"]
+    assert facts["not_checked"] == [] and facts["partial"] is True
+    [note] = [note for note in facts["notes"] if "not read in full" in note]
+    assert "500 repositories" in note and "listing again reads the same pages" in note
+
+
+def test_a_cnd_catalog_longer_than_a_list_reads_makes_its_rows_partial(tmp_path: Path) -> None:
+    routes = longer_lichan_project("team/repo-{}-{}", first="qwen/qwen3.5-35b-a3b")
+    code, payload, _ = run_list(
+        tmp_path, routes, "--source", "lichan", "--query", "qwen3.5-35b-a3b"
+    )
+    assert (code, payload["state"]) == (0, "partial")
+    assert list(by_model(payload)) == ["io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b"]
+    facts = payload["facts"]
+    assert facts["not_checked"] == [] and facts["partial"] is True
+    assert any("The Lichan catalog was not read in full" in note for note in facts["notes"])
 
 
 def test_a_cnd_catalog_that_needs_a_login_says_the_list_cannot_be_made(tmp_path: Path) -> None:

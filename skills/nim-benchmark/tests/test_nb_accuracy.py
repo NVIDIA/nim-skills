@@ -371,3 +371,265 @@ def test_vision_rollouts_hold_images_so_they_are_deleted_after_scoring(
     assert (vision_dir / "scores.json").exists() and (vision_dir / "gym.log").exists()
     assert not (vision_dir / nb_accuracy.ROLLOUTS).exists()
     assert (text_dir / nb_accuracy.ROLLOUTS).exists()
+
+
+def test_failed_accuracy_rerun_cannot_reuse_old_rollouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing a plan must invalidate both scores and the underlying tool output."""
+    monkeypatch.setattr(nb_common, "run_command", FakeGym(lambda _n: items(10)))
+    assert nb_accuracy.run_set(make_plan(), tmp_path, "gsm8k")[0] is not None
+    monkeypatch.setattr(
+        nb_common,
+        "run_command",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "failed"),
+    )
+    changed = make_plan()
+    changed["plan_id"] = "changed"
+    score, problems = nb_accuracy.run_set(changed, tmp_path, "gsm8k")
+    assert score is None and problems[0]["code"] == "tool_failed"
+    assert not (tmp_path / "accuracy/gsm8k/scores.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "missing_metrics", "malformed", "invalid"])
+def test_vision_rollouts_are_deleted_when_scoring_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed vision attempt must not retain private prompts and images."""
+
+    def gym(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            folder = Path(argv[argv.index("-v") + 1].split(":")[0])
+            rows, agg = items(10, cut=10 if failure == "invalid" else 0)
+            write_set(folder, rows, None if failure == "missing_metrics" else agg)
+            if failure == "malformed":
+                (folder / nb_accuracy.ROLLOUTS).write_text("not JSON")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", gym)
+    score, problems = nb_accuracy.run_set(vision_plan(), tmp_path, "labbench2_vlm")
+    assert score is None and problems
+    assert not (tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS).exists()
+
+
+@pytest.mark.parametrize("blocked", ["rollouts.jsonl", "rollouts_aggregate_metrics.json", "scores.json", "gym.log"])
+def test_initial_cleanup_failure_skips_the_set_but_runs_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    """An unreadable stale artifact must not launch Gym or abort unrelated test sets."""
+    fake = FakeGym(lambda _: items(20))
+    unlink = Path.unlink
+    attempted: list[str] = []
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if path.parent.name == "labbench2_vlm":
+            attempted.append(path.name)
+            if path.name == blocked:
+                raise PermissionError("cleanup denied")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_accuracy.run_plan(vision_plan(), tmp_path)
+    assert set(result["sets"]) == {"gsm8k"}
+    assert result["problems"][0]["code"] == "tool_failed"
+    assert "cleanup" in result["problems"][0]["message"].lower()
+    assert "Restore" in result["problems"][0]["fix"]
+    assert str(tmp_path / "accuracy/labbench2_vlm") in result["problems"][0]["fix"]
+    assert {"rollouts.jsonl", "rollouts_aggregate_metrics.json", "scores.json", "gym.log"} <= set(attempted)
+    assert [a[a.index("--benchmark") + 1] for a in fake.calls if a[:2] == ["docker", "run"]] == ["gsm8k"]
+
+
+@pytest.mark.parametrize("failure", ["none", "timeout", "truncated"])
+def test_final_cleanup_failure_keeps_prior_errors_and_never_publishes_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed final privacy cleanup invalidates the set while keeping its original problem."""
+    fake = FakeGym(lambda name: items(20, cut=20 if failure == "truncated" and name == "labbench2_vlm" else 0))
+    unlink = Path.unlink
+    ran_vision = False
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        nonlocal ran_vision
+        done = fake(argv, timeout, env)
+        if argv[:2] == ["docker", "run"] and argv[argv.index("--benchmark") + 1] == "labbench2_vlm":
+            ran_vision = True
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+        return done
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if ran_vision and path.parent.name == "labbench2_vlm" and path.name == nb_accuracy.ROLLOUTS:
+            raise PermissionError("vision data is protected")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_accuracy.run_plan(vision_plan(), tmp_path)
+    assert set(result["sets"]) == {"gsm8k"}
+    assert any("cleanup" in p["message"].lower() and "Restore" in p["fix"] for p in result["problems"])
+    if failure == "timeout":
+        assert any("timed out" in p["message"] for p in result["problems"])
+    elif failure == "truncated":
+        assert any(p["code"] == "answers_truncated" for p in result["problems"])
+    assert not (tmp_path / "accuracy/labbench2_vlm/scores.json").exists()
+
+
+INVALID_CACHED_SCORE_VALUES: list[Any] = ["missing", None, "", True, {}, [], float("nan"), float("inf")]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    (field, value)
+    for field in ("items", "score", "low", "high", "truncated_share", "items_hash", "rewards")
+    for value in INVALID_CACHED_SCORE_VALUES
+] + [
+    ("rewards", [value]) for value in (None, "1", True, -0.1, 1.1, float("nan"))
+] + [("items", 19), ("truncated_share", -0.1), ("truncated_share", 1.1)])
+def test_invalid_cached_score_is_cleared_and_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    fake = FakeGym(lambda _: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    plan = make_plan()
+    expected, problems = nb_accuracy.run_set(plan, tmp_path, "gsm8k")
+    assert expected is not None and not problems
+    folder = tmp_path / "accuracy/gsm8k"
+    cached = dict(expected)
+    if value == "missing":
+        del cached[field]
+    else:
+        cached[field] = value
+    nb_common.write_json(folder / "scores.json", cached)
+    for filename in (nb_accuracy.ROLLOUTS, nb_accuracy.AGGREGATE, "gym.log"):
+        (folder / filename).write_text("stale")
+
+    def rerun(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        assert all(not (folder / f).exists() for f in (
+            nb_accuracy.ROLLOUTS, nb_accuracy.AGGREGATE, "gym.log", "scores.json"
+        ))
+        return fake(argv, timeout, env)
+
+    monkeypatch.setattr(nb_common, "run_command", rerun)
+    summary, problems = nb_accuracy.run_set(plan, tmp_path, "gsm8k")
+    assert summary == expected and not problems
+    assert len(fake.calls) == 2
+    assert nb_common.read_json(folder / "scores.json") == expected
+
+
+def test_valid_cached_vision_score_still_removes_rollouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGym(lambda _: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    plan = vision_plan()
+    expected, problems = nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")
+    assert expected is not None and not problems
+    raw = tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS
+    raw.write_text("private leftover")
+    summary, problems = nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")
+    assert summary == expected and not problems
+    assert len(fake.calls) == 1
+    assert not raw.exists()
+
+
+def test_cached_vision_score_cannot_bypass_failed_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resuming a cached score must still check for leftover private vision rollouts."""
+    fake = FakeGym(lambda _: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    plan = vision_plan()
+    assert nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")[0] is not None
+    raw = tmp_path / "accuracy/labbench2_vlm" / nb_accuracy.ROLLOUTS
+    raw.write_text("private leftover")
+    unlink = Path.unlink
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if path == raw:
+            raise PermissionError("cleanup denied")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    score, problems = nb_accuracy.run_set(plan, tmp_path, "labbench2_vlm")
+    assert score is None and problems[0]["code"] == "tool_failed"
+    assert "cleanup" in problems[0]["message"].lower()
+
+
+@pytest.mark.parametrize("stop_failure", ["exit", "oserror", "timeout"])
+def test_unconfirmed_gym_stop_preserves_timeout_and_prevents_other_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_failure: str
+) -> None:
+    """A timed-out Gym container must stop before another test set sends more load."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if stop_failure == "oserror":
+            raise OSError("Docker is unavailable")
+        if stop_failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 1, "", "container is still running")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    result = nb_accuracy.run_plan(make_plan(), tmp_path)
+    assert len(starts) == 1 and result["sets"] == {}
+    assert any("timed out" in p["message"] for p in result["problems"])
+    assert any("may still run" in p["message"] and "Stop" in p["fix"] for p in result["problems"])
+    assert all(p["code"] == "tool_failed" for p in result["problems"])
+
+
+INVALID_GYM_COUNTS: list[Any] = [
+    None, "bad", "4", {}, [], True, False,
+    float("nan"), float("inf"), float("-inf"), 4.5, -1,
+]
+
+
+@pytest.mark.parametrize("field", ["task_count", "rollout_count"])
+@pytest.mark.parametrize("value", INVALID_GYM_COUNTS)
+def test_invalid_gym_counts_fail_only_the_affected_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    """Bad aggregate counts must not crash conversion, count the set, or stop the next set."""
+    def make(name: str) -> tuple[list[dict[str, Any]], Any]:
+        rows, agg = items(1 if isinstance(value, bool) and name == "gsm8k" else 4)
+        if name == "gsm8k":
+            agg[0]["agent_metrics"][field] = value
+        return rows, agg
+
+    fake = FakeGym(make)
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    result = nb_accuracy.run_plan(make_plan(), tmp_path)
+    assert set(result["sets"]) == {"mmlu_pro"}
+    assert len(result["problems"]) == 1
+    assert result["problems"][0]["code"] == "tool_failed"
+    assert field in result["problems"][0]["message"]
+    assert not (tmp_path / "accuracy/gsm8k/scores.json").exists()
+    assert not result["client_not_stopped"]
+    assert [a[a.index("--benchmark") + 1] for a in fake.calls if a[:2] == ["docker", "run"]] == ["gsm8k", "mmlu_pro"]
+
+
+@pytest.mark.parametrize("as_float", [False, True])
+@pytest.mark.parametrize("include_rollout_count", [False, True])
+def test_valid_gym_counts_and_optional_rollout_count_still_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    as_float: bool, include_rollout_count: bool
+) -> None:
+    """Integral numeric counts and the existing absent-rollout-count fallback remain valid."""
+    def make(_name: str) -> tuple[list[dict[str, Any]], Any]:
+        rows, agg = items(4)
+        metrics = agg[0]["agent_metrics"]
+        metrics["task_count"] = 4.0 if as_float else 4
+        if include_rollout_count:
+            metrics["rollout_count"] = 4.0 if as_float else 4
+        else:
+            del metrics["rollout_count"]
+        return rows, agg
+
+    monkeypatch.setattr(nb_common, "run_command", FakeGym(make))
+    result = nb_accuracy.run_plan(make_plan(), tmp_path)
+    assert set(result["sets"]) == {"gsm8k", "mmlu_pro"}
+    assert result["problems"] == []

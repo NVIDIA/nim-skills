@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -119,43 +120,87 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
         ) from exc
 
 
-def check_private(folder: Path) -> None:
+def check_private(folder: Path) -> Path:
     """Raise ScriptError out_not_private when another user could replace a file written in
-    `folder`: the folder, or one above it, belongs to another user (root aside), or other users
-    can write in it (others, or a group that is not the user's own) and it has no sticky bit. A
-    sticky folder such as /tmp lets no one replace a file of another user. No check on a system
-    without POSIX owners."""
-    if not hasattr(os, "getuid"):
-        return
-    uid, gid = os.getuid(), os.getgid()
+    `folder`: the folder, or one above it, belongs to another user (root aside), or a group or
+    other users can write in it, and it has no sticky bit. A sticky folder such as /tmp lets no
+    one replace a file of another user. A folder a group can write is refused even when the group
+    is the user's own: whether another account is in a group cannot be verified everywhere
+    (directory services, initgroups), and with a POSIX ACL the group bits show the ACL's mask,
+    which bounds every user and group the ACL names. For a folder of the user's, the fix names it
+    and the chmod that leaves it writable by the user alone; root, which owns the system folders,
+    is sent to a folder of its own instead. Each folder is read as it is (lstat), never through a
+    symlink: one that is no folder now changed after `resolve` (another user can swap a folder of
+    theirs for a symlink to a folder of the user's) and is refused. So once the check passes, no
+    other user can rename or replace a folder on the way, as far as the owners and the mode bits
+    show (an ACL of another kind, as on macOS, is not read). Return the folder checked, its
+    symlinks resolved, to write in: a symlink on the way could change after the check. No check
+    on a system without POSIX owners."""
     resolved = folder.resolve()
+    if not hasattr(os, "getuid"):
+        return resolved
+    uid = os.getuid()
     for part in (resolved, *resolved.parents):
-        info = part.stat()
+        info = part.lstat()
         mode = info.st_mode
-        shared = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and info.st_gid != gid)
-        if info.st_uid not in (uid, 0):
+        shared = mode & (stat.S_IWGRP | stat.S_IWOTH)  # with a POSIX ACL, the group bits: its mask
+        fix = "Pass --out a file in a folder of your own, such as ~/.cache/nim-select/"
+        if not stat.S_ISDIR(mode):
+            problem = "is no longer a folder (it changed during the check)"
+        elif info.st_uid not in (uid, 0):
             problem = "belongs to another user"
         elif shared and not mode & stat.S_ISVTX:
             problem = "can be written by other users"
+            # The user's own folder: the user can take that access away. Not as root: root owns
+            # the system folders, and a group shares some of them on purpose (/var/local is
+            # root:staff 2775 on Debian), so root keeps the fix above.
+            if info.st_uid == uid != 0:
+                who = "go" if mode & stat.S_IWOTH else "g"
+                fix = (
+                    f"Ask the user to run chmod {who}-w {shlex.quote(str(part))}, so that only "
+                    "they can write in it, or pass --out a file in a folder only the user can "
+                    "write"
+                )
         else:
             continue
         raise ScriptError(
             "out_not_private",
             f"{part} {problem}, so another user could replace the file written in {folder}",
-            "Pass --out a file in a folder of your own, such as ~/.cache/nim-select/",
+            fix,
         )
+    return resolved
+
+
+def make_folders(folder: Path) -> None:
+    """Create `folder` and each missing folder above it, one level at a time from the top, each
+    with mode 0700. Path.mkdir(parents=True) gives the folders above the last one 0777 less the
+    umask: with a umask of 002 a new ~/.cache would be group-writable, which check_private
+    refuses unless the group is the user's private group. A folder that exists is left as it
+    is. OSError when one cannot be created."""
+    missing: list[Path] = []
+    while not folder.is_dir() and folder.parent != folder:
+        missing.append(folder)
+        folder = folder.parent
+    for part in reversed(missing):
+        try:
+            part.mkdir(mode=0o700)
+        except OSError:  # one made meanwhile is fine; EEXIST can come as EACCES or EROFS
+            if not part.is_dir():
+                raise
 
 
 def write_json_file(path: Path, data: Any, compact: bool = False) -> None:
     """Write `data` as indented JSON (`compact`: on one line; a leading ~ in `path` is the home
-    folder). A missing folder is created private (0700); a folder that another user could change
-    is refused (check_private). The JSON goes to a new temporary file (mode 0600) that then
-    replaces `path`, so a symlink at `path` is replaced, never followed. OSError when the folder
-    or the file cannot be written."""
+    folder). Each missing folder on the way is created private (0700, make_folders); a folder
+    that another user could change is refused (check_private), and the file is written in the
+    folder checked. The JSON goes to a new temporary file (mode 0600) that then replaces `path`,
+    so a symlink at `path` is replaced, never followed. OSError when the folder or the file cannot
+    be written."""
     path = path.expanduser()
     folder = path.parent
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    check_private(folder)
+    make_folders(folder)
+    folder = check_private(folder)  # resolved; refused when another user can change a folder
+    path = folder / path.name
     if compact:
         text = json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n"
     else:
@@ -222,7 +267,7 @@ def read_private_json(path: Path) -> tuple[Any, str | None]:
         raw = stream.read(MAX_PRIVATE_FILE + 1)
     try:
         return json.loads(raw.decode("utf-8")), None
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, a number too long, too deep
         return None, f"{path} is not valid JSON"
 
 

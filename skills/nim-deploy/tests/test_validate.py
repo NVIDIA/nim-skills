@@ -108,6 +108,26 @@ def test_input_errors_are_reported_not_raised(capsys: pytest.CaptureFixture[str]
     assert payload["errors"][0]["code"] == "render_input"
 
 
+def test_a_run_from_results_without_a_pinned_profile_fails_validation(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state = prepare("docker", {**DOCKER_VALUES, "model_profile": "f" * 64})
+    state["handoff"] = {
+        "files": [],
+        "profile": {"id": "f" * 64},
+        "tuning": "not tuned",
+        "values": {},
+        "warnings": [],
+    }
+    del state["inputs"]["model_profile"]
+    nd.save_state(state)
+    _, payload = run_validate(capsys, "--offline")
+    error = payload["errors"][0]
+    assert error["code"] == "profile_not_pinned"
+    assert "Never drop model_profile" in error["fix"]
+    assert "token" not in payload["facts"]
+
+
 def test_validate_outside_its_state_is_a_precondition_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, NoReturn
@@ -151,8 +152,11 @@ def read_json(path: Path) -> Any:
 
 
 def strip_userinfo(url: str) -> str:
-    """Drop user:password@ from a URL before it is saved or shown."""
-    return re.sub(r"^(https?://)[^/@\s]+@", r"\1", url)
+    """Drop user:password@ from a URL before it is saved or shown.
+
+    Any scheme and letter case, no scheme at all (//user:pw@host, user:pw@host), and a userinfo that
+    holds spaces or a raw @: it ends at the last @ of the authority, as urlsplit reads it."""
+    return re.sub(r"^(\s*(?:(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?)[^/?#]*@", r"\1", url)
 
 
 def split_endpoint(url: str) -> tuple[str, str]:
@@ -213,6 +217,17 @@ def get_json(
     pod: tuple[str, str] | None = None,
 ) -> Any:
     """GET a URL and parse the JSON reply. The key is read from the named variable."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        # A constant message: urlsplit puts the whole netloc, password included, in its error.
+        raise ValueError("endpoint URL could not be parsed") from None
+    if parts.scheme not in ("http", "https"):
+        # Only the scheme is named: a URL can carry credentials, and this text may be logged.
+        raise ValueError(f"only http and https endpoints are read, got scheme {parts.scheme!r}")
+    if parts.username is not None or parts.password is not None:
+        # In a pod the URL is an argument of `kubectl exec`; the key goes through key_env instead.
+        raise ValueError("an endpoint URL must not contain credentials; use the key variable")
     if pod:
         _pod_names(pod)
         # Read credentials where AIPerf runs. Only the variable name crosses the command line.
@@ -264,7 +279,8 @@ except Exception as exc:
     if key_env and os.environ.get(key_env):
         # unredirected: urllib never copies it to a redirect target (another origin, or http)
         request.add_unredirected_header("Authorization", f"Bearer {os.environ[key_env]}")
-    with urllib.request.urlopen(request, timeout=timeout) as reply:
+    # The scheme check at the top keeps file: and custom schemes away from urlopen.
+    with urllib.request.urlopen(request, timeout=timeout) as reply:  # nosec B310
         return json.loads(reply.read().decode())
 
 
@@ -287,15 +303,16 @@ def check_endpoint(
     pod: tuple[str, str] | None = None,
 ) -> tuple[list[str], list[dict[str, str]]]:
     """The served names and any errors for one endpoint and model."""
+    shown = strip_userinfo(base)  # a diagnostic must never carry credentials from the URL
     try:
         names = served_models(base, key_env, pod=pod)
     except PodProbeError as exc:
         return [], [
             error(
                 "endpoint_unreachable",
-                f"cannot read {base}/v1/models from pod {pod[0]}/{pod[1]}: {exc}"
+                f"cannot read {shown}/v1/models from pod {pod[0]}/{pod[1]}: {exc}"
                 if pod
-                else f"cannot read {base}/v1/models: {exc}",
+                else f"cannot read {shown}/v1/models: {exc}",
                 "Check the URL, the port and the network path from the pod",
             )
         ]
@@ -318,7 +335,7 @@ def check_endpoint(
         return [], [
             error(
                 "endpoint_unreachable",
-                f"cannot read {base}/v1/models: {type(exc).__name__}",
+                f"cannot read {shown}/v1/models: {type(exc).__name__}",
                 "Check the URL, the port and the network path",
             )
         ]
@@ -335,6 +352,12 @@ def check_endpoint(
 
 _DENIED = re.compile(r"forbidden|unauthorized|provide credentials", re.I)
 _NO_EXECUTABLE = re.compile(r"executable file not found|not found in \$PATH|no such file", re.I)
+
+
+def aiperf_version_ok(output: str) -> bool:
+    """Accept only the pinned release, including when the version command prints a label."""
+    versions = re.findall(r"(?<![\w.])\d+\.\d+\.\d+(?:[\w.+-]*)", output)
+    return versions == [AIPERF_VERSION]
 
 
 def check_client_pod(namespace: str, pod: str) -> tuple[bool, list[dict[str, str]]]:
@@ -379,7 +402,12 @@ def check_client_pod(namespace: str, pod: str) -> tuple[bool, list[dict[str, str
             )
         ]
     if not ran.returncode:
-        return True, []
+        if aiperf_version_ok(ran.stdout + ran.stderr):
+            return True, []
+        return False, [error(
+            "client_version_mismatch", f"pod {where} must run AIPerf {AIPERF_VERSION}",
+            "Install aiperf==" + AIPERF_VERSION + " in the selected pod",
+        )]
     if _DENIED.search(ran.stderr):
         message, fix = (
             f"not allowed to run commands in pod {where} (kubectl exec was refused)",

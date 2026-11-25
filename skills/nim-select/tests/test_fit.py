@@ -450,6 +450,22 @@ def test_busy_gpus_and_quota_limit_available() -> None:
     assert result["rejected"]["counts"] == {"not_enough_gpus": 1}
 
 
+def test_a_profile_that_needs_gpus_of_unknown_use_is_unknown() -> None:
+    """6 GPUs are idle and the memory use of 2 is unknown: a profile that needs 8 is unknown, not
+    rejected. One that needs more than that, or more than --max-gpus allows, is rejected."""
+    eight = {"profiles": [profile(tensor_parallel_size=8)]}
+    some_unknown = environment(group(idle=6, unknown_use=2))
+    result = run(eight, some_unknown)
+    assert (result["verdict"], result["group"]["available_gpus"]) == ("unknown", 6)
+    assert result["best_unconfirmed"]["reasons"] == ["gpu_use_unknown"]
+    assert run(eight, environment(group(idle=5, unknown_use=2)))["verdict"] == "does_not_fit"
+    assert run(eight, some_unknown, max_gpus=6)["rejected"]["counts"] == {"not_enough_gpus": 1}
+    # The list counts every GPU idle (listing.all_gpus): those of unknown use are not added again.
+    nine = {"profiles": [profile(tensor_parallel_size=9)]}
+    all_idle = environment(group(idle=8, unknown_use=2))
+    assert run(nine, all_idle)["rejected"]["counts"] == {"not_enough_gpus": 1}
+
+
 @pytest.mark.parametrize(
     ("fields", "env_overrides", "reason"),
     [

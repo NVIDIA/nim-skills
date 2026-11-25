@@ -36,6 +36,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -1384,6 +1385,51 @@ def handoff_gpus(group: dict[str, Any], count: int, env: dict[str, Any]) -> dict
     return {"gpus": "device=" + ",".join(map(str, ids)), "gpu_ids": ids, "gpu_count": count}
 
 
+def handoff_resources(chosen: dict[str, Any], env: dict[str, Any]) -> dict[str, Any]:
+    """Kubernetes only; a host hand-off has none of these. The CPU cores and host memory the
+    profile records, in the units of a pod's resource requests (`cpu` in cores, `memory` in the
+    metadata's decimal GB, such as `64G`), each None when not recorded; and `placement`, None
+    unless a GPU node the pod can be placed on is not known to have them. A pod that requests only
+    GPUs can be placed on any node with enough free GPUs, of the group checked or another, so the
+    deployment must then request them or be pinned to a node that has them, and the user confirms
+    how it is placed."""
+    if env.get("target") != "k8s":
+        return {}
+    cpu = chosen.get("min_cpu_count")
+    per_device = chosen.get("system_memory_per_device_gb")
+    gpus = int(chosen["gpus_required"])
+    gb = None if per_device is None else Decimal(str(per_device)) * gpus
+    shown = None if gb is None else f"{gb.normalize():f}"
+    # Every group whose nodes have the GPUs the pod requests, with its nodes' smallest values; a
+    # file saved without them: those of the cluster's GPU nodes, which are no larger.
+    groups = env.get("groups") or []
+    can_take = [g for g in groups if isinstance(g, dict) and _at_least(g.get("count"), gpus)]
+    every_node = all(
+        (cpu is None or _at_least(g.get("smallest_cpu_count", env.get("cpu_count")), cpu))
+        and (
+            gb is None
+            or _at_least(g.get("smallest_host_memory_gb", env.get("memory_gb")), float(gb))
+        )
+        for g in can_take or [{}]
+    )
+    placement = None
+    if not every_node:
+        needs = [f"{cpu} CPU cores"] if cpu is not None else []
+        needs += [f"{shown} GB of host memory"] if shown is not None else []
+        placement = (
+            f"Not every GPU node the pod can be placed on is known to have {' and '.join(needs)}: "
+            "a pod that requests only GPUs can be placed on any node with enough free GPUs. The "
+            "deployment must request them or be pinned to a node that has them. Confirm with the "
+            "user how it is placed before the hand-off."
+        )
+    return {"cpu": cpu, "memory": None if shown is None else f"{shown}G", "placement": placement}
+
+
+def _at_least(have: object, need: float) -> bool:
+    """`have` is a number (not a bool) of at least `need`; None or anything else is not."""
+    return isinstance(have, int | float) and not isinstance(have, bool) and have >= need
+
+
 def add_fit_result(
     facts: dict[str, Any],
     result: dict[str, Any],
@@ -1393,10 +1439,11 @@ def add_fit_result(
     kind: str | None = None,
 ) -> None:
     """Add what fit found for facts["image"] to facts, and the hand-off for the profile that fits
-    (or, for an unknown verdict, the best unconfirmed one), naming the GPUs to use. `backend`
-    tells whether nim-tune can take it for tuning: it tunes vLLM NIMs only. An alternative of this
-    image gets its `image` (null for a CND image listed only as latest) and `kind`, the image's
-    kind in facts.images_considered (select; None for fit)."""
+    (or, for an unknown verdict, the best unconfirmed one), naming the GPUs to use and, on
+    Kubernetes, the CPU cores and memory it needs (handoff_resources). `backend` tells whether
+    nim-tune can take it for tuning: it tunes vLLM NIMs only. An alternative of this image gets its
+    `image` (null for a CND image listed only as latest) and `kind`, the image's kind in
+    facts.images_considered (select; None for fit)."""
     facts.update({"metadata": source, "environment_summary": environment_summary(env), **result})
     alternative = facts.get("alternative")
     if alternative and not PROFILE_ID.fullmatch(str(alternative.get("profile_id") or "")):
@@ -1421,14 +1468,19 @@ def add_fit_result(
         "backend": chosen["backend"],
         **handoff_gpus(group, int(chosen["gpus_required"]), env),
         "gpu_name": group.get("name"),
+        **handoff_resources(chosen, env),
         # The metadata screens profiles before the pull; the image confirms one after it.
         "confirm_with": "list-model-profiles",
     }
     if facts["handoff"]["gpus"] is None:
+        why = (
+            "Fewer GPUs are known to be idle than the profile needs"
+            if "gpu_use_unknown" in chosen["reasons"]
+            else "Which GPUs are idle is not recorded"
+        )
         facts["warnings"] = [
             *facts.get("warnings", []),
-            "Which GPUs are idle is not recorded; ask the user which GPUs of "
-            f"{group.get('name')} to use before the hand-off.",
+            f"{why}; ask the user which GPUs of {group.get('name')} to use before the hand-off.",
         ]
 
 
@@ -2310,6 +2362,15 @@ NO_CANDIDATES_FIX = (
     "Tell the user the source lists no LLM or VLM NIM that matches (facts.skipped counts what was "
     "left out); ask for another --query, or list without one"
 )
+# no_candidates for a CND catalog longer than a list reads (ListScan.capped): only the part read
+# was checked, and listing again reads the same part.
+NO_CANDIDATES_CAPPED_FIX = (
+    "Tell the user no LLM or VLM NIM matches in the part of the catalog a list reads "
+    "(facts.skipped counts what was left out) and the rest was not checked (facts.notes), never "
+    "that the source lists none. Listing again, with another --query or none, reads the same "
+    "pages: to check a model past them, ask the user for its full image (HOST/PROJECT/REPO:TAG) "
+    "and run select on it"
+)
 NAMED_AT_MOST = 5  # models a note names
 # NGC refusing the record of every model a list checked, when there are at least this many, is
 # NGC failing (a key now asked for, a network blocked), never "no LLM or VLM NIM to list".
@@ -2328,13 +2389,16 @@ class ListModel:
 class ListScan:
     """What a list checked: the model (or CND repository) of each check, in order, the catalog
     entries left out, by why, the outcome of the checks, the catalog entries that could not be
-    checked (a CND catalog detail that failed), and a note when the catalog was not read in full."""
+    checked (a CND catalog detail that failed), and a note when the catalog was not read in full;
+    `capped` when only because a CND catalog lists more than the pages a list reads, which
+    listing again does not change."""
 
     labels: list[str]
     skipped: dict[str, int]
     outcome: listing.Outcome
     not_checked: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     catalog_note: str | None = None
+    capped: bool = False
 
 
 @dataclasses.dataclass
@@ -2861,7 +2925,9 @@ def cnd_row(found: cnd.Found, source: str, run: ListRun) -> dict[str, Any]:
 def list_cnd(source: str, query: str | None, run: ListRun, deadline_at: float) -> ListScan:
     """The list of one China NIM distributor: its whole catalog (Reader.list_all), the images it
     keeps (one per repository) and the outcome of checking them until the deadline. A catalog
-    item whose detail could not be read is not checked (ListScan.not_checked)."""
+    item whose detail could not be read is not checked (ListScan.not_checked). A catalog that
+    lists more than the pages a list reads is not checked past them, with a note
+    (ListScan.capped)."""
     reader = cnd.reader(source)
 
     def late() -> cnd.Catalog:
@@ -2920,7 +2986,15 @@ def list_cnd(source: str, query: str | None, run: ListRun, deadline_at: float) -
         }
         for name, exc in catalog.failed
     ]
-    return ListScan(labels, skipped, outcome, failed)
+    note = None
+    if catalog.unread:
+        note = (
+            f"The {catalog_name} catalog was not read in full ({catalog.unread}, and a list "
+            "reads only those): the rest was not checked, and listing again reads the same "
+            "pages; say so."
+        )
+        ns.log(note)
+    return ListScan(labels, skipped, outcome, failed, note, capped=note is not None)
 
 
 def gpus_judged(run: ListRun) -> list[dict[str, Any]]:
@@ -3035,7 +3109,7 @@ def cmd_list(args: argparse.Namespace) -> NoReturn:
         facts.update(list_facts(rows, scan.skipped, not_checked, cache, started))
         facts["partial"] = facts["partial"] or scan.catalog_note is not None
         facts["notes"] = list_notes(facts, run, scan, on_cnd)
-        state, failure = list_state(facts, scan.outcome, on_cnd, len(scan.labels))
+        state, failure = list_state(facts, scan.outcome, on_cnd, len(scan.labels), scan.capped)
         save(args.out, facts)
     except ns.ScriptError as exc:
         fail("list", exc, list_summary(facts, None) if "rows" in facts else facts)
@@ -3045,7 +3119,9 @@ def cmd_list(args: argparse.Namespace) -> NoReturn:
     if failure is not None:
         ns.emit(False, state, "fix_errors", summary, [failure.as_error()], ns.EXIT_EXTERNAL)
     if state == "no_candidates":
-        error = ns.error("no_candidates", "no LLM or VLM NIM to list", NO_CANDIDATES_FIX)
+        where = " in the part of the catalog a list reads (facts.notes)" if scan.capped else ""
+        fix = NO_CANDIDATES_CAPPED_FIX if scan.capped else NO_CANDIDATES_FIX
+        error = ns.error("no_candidates", f"no LLM or VLM NIM to list{where}", fix)
         ns.emit(False, state, "ask_user", summary, [error], ns.EXIT_PRECONDITION)
     ns.emit(True, state, "ask_user", summary)
 
@@ -3155,14 +3231,19 @@ def list_notes(facts: dict[str, Any], run: ListRun, scan: ListScan, on_cnd: bool
 
 
 def list_state(
-    facts: dict[str, Any], outcome: listing.Outcome, on_cnd: bool, checked: int
+    facts: dict[str, Any],
+    outcome: listing.Outcome,
+    on_cnd: bool,
+    checked: int,
+    capped: bool = False,
 ) -> tuple[str, ns.ScriptError | None]:
     """The list's state, and the failure to report (exit 4) when there is one: NGC or the China
     NIM distributor stopped answering (outcome.stopped_by), no model could be checked at all
     (never for the deadline alone), or NGC refused the repository record of every one of at
     least NOT_PUBLIC_ALL models it lists (`checked`). Otherwise no_candidates (no row, nothing
-    left unchecked), partial (facts.partial: rows the deadline, an error or the catalog left out),
-    listed (a row fits) or none_fit."""
+    left unchecked but what a CND catalog lists past the pages a list reads: `capped`), partial
+    (facts.partial: rows the deadline, an error or the catalog left out), listed (a row fits) or
+    none_fit."""
     rows, not_checked = facts["rows"], facts["not_checked"]
     failure = outcome.stopped_by
     cut = any(item.get("why") == "deadline" for item in not_checked)
@@ -3190,7 +3271,7 @@ def list_state(
         facts["partial"] = True
         state = "cnd_unreachable" if failure.code.startswith("cnd_") else "ngc_unreachable"
         return state, failure
-    if not rows and not facts["partial"]:
+    if not rows and (not facts["partial"] or (capped and not not_checked)):
         return "no_candidates", None
     if facts["partial"]:
         return "partial", None
