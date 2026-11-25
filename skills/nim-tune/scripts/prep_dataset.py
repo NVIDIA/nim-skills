@@ -18,7 +18,8 @@ Point the campaign at it with workload.dataset {"file": ..., "type": "multi_turn
 
 Prints one JSON object: {"ok", "state", "next", "facts", "errors": [{"code", "message", "fix"}]}.
 Exit codes: 0 ok, 2 bad input, 3 precondition failed, 4 external service failed. Never prompts.
-Needs the `tokenizers` or `transformers` package for token counts; everything else is stdlib.
+Needs the `tokenizers` package for token counts (`transformers` installs it); everything else is
+stdlib. Pass --tokenizer-revision COMMIT_SHA to count with fixed tokenizer files.
 """
 
 from __future__ import annotations
@@ -26,7 +27,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -39,6 +42,28 @@ EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL = 0, 2, 3, 4
 ROWS_API = "https://datasets-server.huggingface.co/rows"
 ULTRACHAT = "HuggingFaceH4/ultrachat_200k"
 PAGE = 100  # the viewer API's largest page
+
+
+def open_https(url: str, timeout: float) -> Any:
+    """Open an https:// URL only: the opener has no file:, ftp: or plain http: handler, so neither
+    the URL nor a redirect can reach another scheme. Proxy settings of the environment apply."""
+    if not url.startswith("https://"):
+        raise urllib.error.URLError(f"not an https URL: {url}")
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.UnknownHandler(),  # any other scheme, also after a redirect: URLError
+    ):
+        opener.add_handler(handler)
+    return opener.open(url, timeout=timeout)
+
+
+class MalformedResponse(ValueError):
+    """The viewer API answered, but not with {"rows": [{"row": {...}}, ...]}."""
 
 
 def err(code: str, message: str, fix: str) -> dict[str, str]:
@@ -69,19 +94,14 @@ class ContractParser(argparse.ArgumentParser):
         emit(False, "error", "fix_errors", errors=[err("bad_usage", message, "See --help.")])
 
 
-def token_counter(tokenizer: str) -> Callable[[str], int]:
-    """Count tokens with the model's tokenizer: `tokenizers` if installed, else `transformers`."""
-    try:
-        from tokenizers import Tokenizer  # type: ignore[import-not-found,unused-ignore]
+def token_counter(tokenizer: str, revision: str) -> Callable[[str], int]:
+    """Count tokens with the model's tokenizer files at `revision` (a commit sha pins them; a branch
+    such as main can move). Only `tokenizers` is needed: `transformers` depends on it, and loads
+    no code from the repository here."""
+    from tokenizers import Tokenizer  # type: ignore[import-not-found,unused-ignore]
 
-        tok = Tokenizer.from_pretrained(tokenizer)
-        return lambda text: len(tok.encode(text, add_special_tokens=False).ids)
-    except ImportError:
-        pass
-    from transformers import AutoTokenizer  # type: ignore[import-not-found,unused-ignore]
-
-    hf = AutoTokenizer.from_pretrained(tokenizer)
-    return lambda text: len(hf.encode(text, add_special_tokens=False))
+    tok = Tokenizer.from_pretrained(tokenizer, revision=revision)
+    return lambda text: len(tok.encode(text, add_special_tokens=False).ids)
 
 
 def fetch_rows(split: str, start: int, count: int) -> Iterator[dict[str, Any]]:
@@ -97,21 +117,32 @@ def fetch_rows(split: str, start: int, count: int) -> Iterator[dict[str, Any]]:
                 "length": min(PAGE, start + count - offset),
             }
         )
-        rows: list[dict[str, Any]] = []
+        body: Any = None
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(f"{ROWS_API}?{query}", timeout=60) as resp:
-                    rows = json.load(resp).get("rows", [])
+                with open_https(f"{ROWS_API}?{query}", timeout=60) as resp:
+                    body = json.load(resp)
                 break
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
                 if attempt == 3:
                     raise
                 time.sleep(2 * (attempt + 1))
+        rows = body.get("rows") if isinstance(body, dict) else None  # no "rows" is malformed
+        if not isinstance(rows, list) or not all(well_formed(r) for r in rows):
+            raise MalformedResponse(f"unexpected viewer response at offset {offset}")
         if not rows:
             return
         for r in rows:
             yield r["row"]
         offset += len(rows)
+
+
+def well_formed(wrapper: Any) -> bool:
+    """A viewer row wrapper {"row": {"messages": [{...}, ...], ...}} that to_session can read."""
+    row = wrapper.get("row") if isinstance(wrapper, dict) else None
+    # an absent or null messages is no conversation; any other non-list value is malformed
+    msgs = ([] if row.get("messages") is None else row["messages"]) if isinstance(row, dict) else None
+    return isinstance(msgs, list) and all(isinstance(m, dict) for m in msgs)
 
 
 def to_session(
@@ -125,10 +156,14 @@ def to_session(
             continue
         nxt = msgs[i + 1] if i + 1 < len(msgs) else {}
         reply = str(nxt.get("content") or "") if nxt.get("role") == "assistant" else ""
+        try:  # JSON allows an escaped lone surrogate; the tokenizer may not
+            reply.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise MalformedResponse(f"a reply has text that is not valid Unicode: {exc.reason}")
         n = count(reply)
         if n == 0:
             break  # a turn with no real reply has no real output length
-        turns.append({"text": m["content"].strip(), "output_length": min(n, max_output)})
+        turns.append({"text": str(m["content"]).strip(), "output_length": min(n, max_output)})
         if len(turns) == max_turns:
             break
     if not turns:
@@ -140,6 +175,11 @@ def main() -> None:
     p = ContractParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", choices=["ultrachat"])
     p.add_argument("--tokenizer", required=True, help="Hugging Face id of the served model")
+    p.add_argument(
+        "--tokenizer-revision",
+        default="main",
+        help="commit sha (or branch) of the tokenizer files; a sha makes the counts reproducible",
+    )
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--split", default="test_sft", help="test_sft (default) or train_sft")
     p.add_argument("--sessions", type=int, default=2000, help="conversations to write")
@@ -149,8 +189,10 @@ def main() -> None:
     a = p.parse_args()
     if a.sessions < 1 or a.max_turns < 1 or a.max_output < 1:
         emit(False, "error", "fix_errors", errors=[err("bad_value", "counts must be >= 1", "Fix.")])
+    if a.start < 0:
+        emit(False, "error", "fix_errors", errors=[err("bad_value", "start must be >= 0", "Fix.")])
     try:
-        count = token_counter(a.tokenizer)
+        count = token_counter(a.tokenizer, a.tokenizer_revision)
     except ImportError:
         emit(
             False,
@@ -159,7 +201,7 @@ def main() -> None:
             errors=[
                 err(
                     "tokenizer_missing",
-                    "neither `tokenizers` nor `transformers` is installed",
+                    "the `tokenizers` package is not installed",
                     "pip install tokenizers (AIPerf's environment already has it), then rerun.",
                 )
             ],
@@ -181,10 +223,20 @@ def main() -> None:
         for row in fetch_rows(a.split, a.start, a.sessions * 2):
             s = to_session(row, count, a.max_turns, a.max_output)
             if s:
+                try:  # JSON allows an escaped lone surrogate, which no UTF-8 file can hold
+                    json.dumps(s, ensure_ascii=False).encode("utf-8")
+                except UnicodeEncodeError as exc:
+                    raise MalformedResponse(f"a row has text that is not valid Unicode: {exc.reason}")
                 sessions.append(s)
             if len(sessions) == a.sessions:
                 break
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        MalformedResponse,
+    ) as exc:
         emit(
             False,
             "error",
@@ -207,12 +259,23 @@ def main() -> None:
             ],
             EXIT_PRECONDITION,
         )
-    tmp = a.out.with_suffix(a.out.suffix + ".tmp")  # never leave a half-written dataset behind
+    data = "".join(json.dumps(s, ensure_ascii=False) + "\n" for s in sessions).encode("utf-8")
+    tmp = None
     try:
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in sessions))
-        tmp.replace(a.out)
+        # a temporary file of our own beside --out: never a half-written dataset, and a second
+        # writer to the same --out never shares it
+        fd, tmp = tempfile.mkstemp(prefix=f".{a.out.name}.", suffix=".tmp", dir=a.out.parent)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, a.out)
+        tmp = None
     except OSError as exc:
+        if tmp:
+            try:  # best effort: the write error is what the user needs to see
+                Path(tmp).unlink(missing_ok=True)
+            except OSError:
+                pass
         emit(
             False,
             "error",
@@ -226,14 +289,16 @@ def main() -> None:
         "written",
         "set_campaign_dataset",
         {
-            "file": str(a.out),
-            "sha256": hashlib.sha256(a.out.read_bytes()).hexdigest(),
+            "file": str(a.out.resolve()),
+            "sha256": hashlib.sha256(data).hexdigest(),  # the bytes this run wrote
             "source": f"{ULTRACHAT}:{a.split}[{a.start}:]",
+            "tokenizer": f"{a.tokenizer}@{a.tokenizer_revision}",
             "sessions": len(sessions),
             "turns": len(outs),
             "output_length_p50": outs[len(outs) // 2],
             "output_length_p90": outs[int(len(outs) * 0.9)],
-            "campaign_field": {"dataset": {"file": str(a.out), "type": "multi_turn"}},
+            # absolute: the campaign file may live in another folder than this run's
+            "campaign_field": {"dataset": {"file": str(a.out.resolve()), "type": "multi_turn"}},
         },
     )
 

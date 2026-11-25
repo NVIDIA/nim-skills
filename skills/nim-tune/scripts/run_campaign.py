@@ -30,7 +30,9 @@ to use another kubectl binary.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import atexit
+import csv
 import fcntl
 import hashlib
 import json
@@ -51,7 +53,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare_aiperf
 import targets
-from targets import ClientLostError, KubeError, make_target
+from targets import ClientLostError, KubeError, RefusedError, make_target
 
 EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL, EXIT_REFUSED = 0, 2, 3, 4, 5
 HERE = Path(__file__).resolve().parent
@@ -96,6 +98,7 @@ if len(sys.argv) > 2:
 # per campaign: two campaigns sharing a client never stop each other's AIPerf
 PIDFILE = "/work/{name}/aiperf.pid"
 POLL_SECONDS = 15
+UNKNOWN_DAEMON = "#?"  # a Docker cleanup target whose daemon did not report its ID
 TARGETS = ("nim-operator", "docker")
 # every byte the runner writes (results, logs, state, its JSON output) goes through this
 SCRUB = targets.Scrubber()
@@ -234,6 +237,9 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
             d.setdefault("env", {})
             d.setdefault("env_from_host", [])
             d.setdefault("extra_run_args", [])
+            version = d.get("aiperf_version", "0.13.0")
+            if not isinstance(version, str) or not targets.AIPERF_VERSION.fullmatch(version):
+                bad("bad_field_type", "docker.aiperf_version must be a version such as 0.13.0")
             if not isinstance(d["env"], dict):
                 bad("bad_field_type", "docker.env must be an object {NAME: value}")
             elif not all(isinstance(k, str) and ENV_NAME.match(k) for k in d["env"]):
@@ -328,6 +334,25 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
         isinstance(a, str) for a in w["dataset_args"]
     ):
         bad("campaign_field", "workload.dataset_args must be a list of strings", "Fix.")
+    elif secret_aiperf_args(w["dataset_args"]):
+        # AIPerf would send it in clear text to the NIM, and it would sit on the client's
+        # command line and in every saved command
+        bad(
+            "literal_secret",
+            f"workload.dataset_args sets {secret_aiperf_args(w['dataset_args'])} with a value",
+            "Remove --api-key and credential headers (-H/--header) from workload.dataset_args; "
+            "the campaign's NIM takes no client credential.",
+        )
+    if isinstance(w["dataset_args"], list) and owned_aiperf_args(
+        [a for a in w["dataset_args"] if isinstance(a, str)]
+    ):
+        bad(
+            "bad_dataset_args",
+            f"workload.dataset_args sets {owned_aiperf_args(w['dataset_args'])}, which the "
+            "runner sets on every run",
+            "Remove them from workload.dataset_args: the load, model, endpoint and export "
+            "location come from the campaign.",
+        )
     for key in ("isl", "osl"):
         if not positive_int(w[key]):
             bad("campaign_field", f"workload.{key} must be a positive integer")
@@ -352,7 +377,12 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
         if not isinstance(sla, dict):
             bad("bad_sla", f"sla {sla!r}", "Use an object, or leave sla out.")
         else:
-            if sla.get("metric") not in SLA_METRICS or not positive_number(sla.get("max_ms")):
+            metric = sla.get("metric")
+            if (
+                not isinstance(metric, str)  # a list or object is unhashable: no set lookup
+                or metric not in SLA_METRICS
+                or not positive_number(sla.get("max_ms"))
+            ):
                 bad(
                     "bad_sla",
                     f"sla {sla!r}",
@@ -391,6 +421,9 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
         if not isinstance(cid, str) or not ID_RE.match(cid) or len(cid) > 20:
             bad("bad_candidate_id", f"candidate {i}: id {cid!r}", "Use [a-z0-9-], 20 max.")
             continue
+        if c["target"] == "docker" and cid == "aiperf":  # {name_prefix}-aiperf is the client
+            bad("bad_candidate_id", "candidate id 'aiperf' is the client's name", "Rename it.")
+            continue
         if cid in ids:
             bad("duplicate_candidate", f"id {cid!r} repeats", "Make ids unique.")
         ids.append(cid)
@@ -400,7 +433,8 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
         g, r = cand.get("gpus"), cand["replicas"]
         if not positive_int(g) or not positive_int(r):
             bad("bad_candidate_gpus", f"{cid}: gpus and replicas", "Positive ints.")
-        elif g * r > c.get("gpu_budget", 0):
+        elif positive_int(c.get("gpu_budget")) and g * r > c["gpu_budget"]:
+            # a malformed budget is already reported above; comparing with it would crash
             bad(
                 "over_budget",
                 f"{cid} uses {g * r} GPUs, budget {c.get('gpu_budget')}",
@@ -504,6 +538,7 @@ def plan_id(path: Path, options: dict[str, Any] | None = None) -> str:
 
 
 # the options that change which candidates run, for how long, or how long a deploy may take
+# (plus the --engine-flags file's hash, added by plan_options)
 PLAN_OPTIONS = ("only", "max_candidates", "max_hours", "max_consecutive_failures", "ready_timeout")
 
 
@@ -516,16 +551,171 @@ def plan_options(args: argparse.Namespace, defaults: argparse.ArgumentParser) ->
         value = sorted(set(args.only)) if name == "only" else getattr(args, name)
         if value != defaults.get_default(name) and value != []:
             out[name] = value
+    if args.engine_flags:
+        # the file decides which candidates are skipped before deploy; without it the baseline
+        # is probed instead, which can let a candidate the approved plan skipped run
+        raw = targets.read_input(Path(args.engine_flags))
+        out["engine_flags_sha256"] = hashlib.sha256(raw).hexdigest()
     return out
 
 
+def engine_flags_text(args: argparse.Namespace) -> str | None:
+    """The --engine-flags file's text, from the same bytes the plan id hashed; None without it."""
+    if not args.engine_flags:
+        return None
+    return targets.read_input(Path(args.engine_flags)).decode("utf-8", errors="replace")
+
+
+def engine_help_missing(state: dict[str, Any], given: bool, flags_path: Path) -> bool:
+    """Campaign.missing_engine_help on a saved STATE; GIVEN: this run has --engine-flags."""
+    src = state.get("engine_flags_source")
+    if given or src is None:
+        return False
+    return src != "probed" or not flags_path.is_file()
+
+
+def engine_help_error(out: Path, source: Any) -> dict[str, str]:
+    """The engine_help_missing refusal, with the fix that can clear SOURCE."""
+    restore = ", or restore the probed OUT/engine_flags.txt; " if source == "probed" else "; "
+    return err(
+        "engine_help_missing",
+        f"earlier runs in {out} checked candidates against engine help ({source}) that this run "
+        "does not have",
+        "Rerun the dry run and the run with the same --engine-flags FILE the earlier runs used "
+        "(any saved `vllm serve --help=all` output of this image when they recorded none)"
+        + restore
+        + "or start a new --out folder.",
+    )
+
+
+def run_results(d: Path) -> dict[str, float]:
+    """The metrics of one finished run, from its CSV export, else from its console log."""
+    try:
+        got = compare_aiperf.read_run(d) or {}  # the rule compare_aiperf reads runs by
+    except (OSError, UnicodeDecodeError, csv.Error):
+        # an export compare_aiperf cannot read is an unfinished run there: here it does not
+        # count, so it is set aside and measured again instead of ending the campaign
+        return {}
+    return got
+
+
 def run_ok(d: Path) -> bool:
-    """A finished run that counts: results readable and no failed request."""
-    csv, log = d / compare_aiperf.CSV_NAME, d / compare_aiperf.LOG_NAME
-    got = compare_aiperf.read_csv(csv) if csv.is_file() else {}
-    if not got and log.is_file():
-        got = compare_aiperf.read_log(log)
-    return bool(got) and got.get("error_rate", 0.0) == 0
+    """A finished run that counts: results readable and an error-rate row that reads 0.
+
+    AIPerf writes that row on every run; without it nothing shows that every request
+    succeeded, so the run is not counted (like an unreadable row) and a rerun measures it again.
+    """
+    got = run_results(d)
+    return bool(got) and got.get("error_rate") == 0
+
+
+def help_digest(text: str | None) -> str | None:
+    """The sha256 of engine help text as saved (scrubbed, so a probed engine_flags.txt read back
+    on a resume hashes the same); None without help text."""
+    if text is None:
+        return None
+    return hashlib.sha256(SCRUB.text(text).encode("utf-8")).hexdigest()
+
+
+def finite(value: Any) -> bool:
+    """A real measurement: a number that is not NaN or infinite."""
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def run_counts(d: Path, metric: str | None) -> bool:
+    """run_ok, with a finite value of every metric compare_aiperf needs from each counted repeat
+    (throughput, and with a target set, its metric; the same rule, so the two never disagree):
+    a run without one decides nothing and is measured again rather than reused. Any other
+    metric (ITL is absent for 1-token outputs) never stops a run from counting."""
+    got = run_results(d)
+    return run_ok(d) and all(finite(got.get(k)) for k in compare_aiperf.required_metrics(metric))
+
+
+def kept_overloads(d: Path, st: dict[str, Any], repeats: int) -> set[str]:
+    """The runs of every load where each repeat failed requests (a measured overload, as
+    compare_aiperf reads it) and whose exports in D still show it: a rerun keeps them as they
+    are instead of benchmarking them again. A load whose evidence is gone is not kept."""
+    over = set(st.get("overloaded_runs", []))
+    out: set[str] = set()
+    for conc in {m[1] for r in over if (m := compare_aiperf.RUN_DIR.match(r))}:
+        runs = [f"c{conc}-r{k}" for k in range(1, repeats + 1)]
+        if all(r in over and requests_failed(d / r) for r in runs):
+            out.update(runs)
+    return out
+
+
+def unsettled_runs(st: dict[str, Any], repeats: int) -> list[str]:
+    """The failed runs a rerun must measure again: every one except those at a load where every
+    repeat failed requests, which compare_aiperf reads as a measured overload. A failed run next
+    to counted runs at the same load is a stray failure to repeat, as is a failed search."""
+    over = set(st.get("overloaded_runs", []))
+    out = []
+    for r in st.get("failed_runs", []):
+        m = compare_aiperf.RUN_DIR.match(r)
+        if not (m and all(f"c{m[1]}-r{k}" in over for k in range(1, repeats + 1))):
+            out.append(r)
+    return out
+
+
+def replica_restarts(replicas: list[dict[str, Any]]) -> dict[str, int]:
+    """{each replica's identity (pod uid or container id, else name): its restarts}, summed over
+    every container of the pod: the engagement check can read a NIM in a (restartable) init or
+    ephemeral container, so its restarts count too."""
+    out: dict[str, int] = {}
+    for p in replicas:
+        meta, status = p.get("metadata", {}), p.get("status", {})
+        out[str(meta.get("uid") or meta.get("name"))] = sum(
+            cs.get("restartCount", 0)
+            for kind in ("containerStatuses", "initContainerStatuses", "ephemeralContainerStatuses")
+            for cs in status.get(kind, []) or []
+        )
+    return out
+
+
+def image_identity(records: list[Any]) -> str | None:
+    """The immutable image the measured replicas ran, from their saved records (OUT/ID/*.pod.json):
+    Docker's image ID of each container, or on Kubernetes the digest in the imageID of each pod's
+    NIM container (kubectl's default container; the repository a node names it by is left out);
+    None when any replica does not show one."""
+    ids: set[str] = set()
+    for rec in records:
+        if isinstance(rec, list):  # Docker: the inspected containers
+            got = [b.get("Image") if isinstance(b, dict) else None for b in rec] or [None]
+        else:
+            try:
+                found = targets.pod_container(rec)
+            except ValueError:
+                return None
+            got = [((found[2] if found else None) or {}).get("imageID")]
+        if not all(isinstance(x, str) and x for x in got):
+            return None
+        ids.update(x.rsplit("@", 1)[-1] for x in got)
+    return ",".join(sorted(ids)) or None
+
+
+def publish(stage: Path, d: Path) -> None:
+    """Move a validated attempt's files from STAGE to the run's names in D, the console log last
+    (a stop in between leaves at most the export, which the shared read rule judges alone)."""
+    for f in (compare_aiperf.CSV_NAME, compare_aiperf.LOG_NAME):
+        if (stage / f).is_file():
+            (stage / f).replace(d / f)
+        else:
+            (d / f).unlink(missing_ok=True)
+    shutil.rmtree(stage, ignore_errors=True)
+
+
+def set_aside_incomplete(d: Path) -> None:
+    """Rename a run's results to *.incomplete: kept as evidence, never read as a result."""
+    for f in (compare_aiperf.CSV_NAME, compare_aiperf.LOG_NAME):
+        if (d / f).is_file():
+            (d / f).replace(d / f"{f}.incomplete")
+
+
+def requests_failed(d: Path) -> bool:
+    """True only when the run shows failed requests: a readable, positive error rate. A missing
+    or unreadable rate is missing evidence, to measure again, never a measured overload."""
+    rate = run_results(d).get("error_rate")
+    return rate is not None and math.isfinite(rate) and 0 < rate <= 100
 
 
 def acceptance(before: dict[str, Any], after: dict[str, Any]) -> float | None:
@@ -565,6 +755,79 @@ def arg_pairs(args: list[str]) -> list[str]:
         else:
             out[-1] += f" {a}"
     return out
+
+
+# an HTTP header that carries a credential ("Authorization" is not matched by SECRET_NAME)
+SECRET_HEADER = re.compile(r"authoriz|cookie", re.IGNORECASE)
+
+
+def header_names(value: str) -> list[str]:
+    """The header names in one AIPerf -H/--header value, which AIPerf reads as 'Name: v', as a
+    comma-separated 'A:1,B:2' list or as a JSON object. A value that starts like JSON but is not
+    an object is returned whole, so all of its text is checked."""
+    names = [value.partition(":")[0]]  # the first name, however the rest is written
+    text = value.strip()
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            obj = None
+        names += [str(k) for k in obj] if isinstance(obj, dict) else [text]
+    else:
+        names += [item.partition(":")[0] for item in text.split(",")]
+    return names
+
+
+# AIPerf options the runner sets on every run (and where it reads the export from): one in
+# workload.dataset_args would change what is measured or point the fetch at an earlier run's file
+OWNED_AIPERF_ARGS = (
+    "--model", "--tokenizer", "--url", "--endpoint-type", "--streaming", "--concurrency",
+    "--request-count", "--warmup-request-count", "--random-seed", "--artifact-dir",
+    "--output-artifact-dir", "--profile-export-prefix", "--profile-export-file",
+    # and their AIPerf aliases
+    "-m", "--model-names", "-u", "--num-requests", "--num-warmup-requests", "--no-streaming",
+    # the request path: the smoke test checked the endpoint type's own
+    "--endpoint", "--custom-endpoint",
+    # the profiles per run: the plan counts one per repeat
+    "--num-profile-runs",
+)  # fmt: skip
+
+
+def owned_aiperf_args(args: list[str]) -> list[str]:
+    """The runner-owned AIPerf options set in `args` (as `--opt value` or `--opt=value`)."""
+    return sorted({o for a in args for o in OWNED_AIPERF_ARGS if a == o or a.startswith(o + "=")})
+
+
+def secret_aiperf_args(args: list[str]) -> list[str]:
+    """The AIPerf options in `args` that carry a credential value: --api-key X, or a -H/--header
+    with any header (also inside a JSON object or a comma-separated list) that is Authorization,
+    a cookie or a credential-named one. Only the option names are returned, never a value."""
+    found: list[str] = []
+    i = 0
+    while i < len(args):
+        # one option and the values after it, kept as separate arguments: -H takes a list, so
+        # `-H X-Route:nim X-Api-Key:SECRET` holds two headers
+        rest = []
+        j = i + 1
+        while j < len(args) and not args[j].startswith("-"):
+            rest.append(args[j])
+            j += 1
+        flag, values = args[i], rest
+        if flag.startswith("-H") and not flag.startswith("--") and len(flag) > 2:
+            flag, values = "-H", [flag[2:], *rest]  # the attached form -HName:value
+        elif flag.startswith("--") and "=" in flag:  # --header=Authorization: Bearer x
+            flag, inline = flag.split("=", 1)
+            values = [inline, *rest]
+        if flag in ("-H", "--header"):
+            # each value alone (a list of headers) and all of them joined (one spaced value,
+            # or a JSON object split across arguments)
+            names = [h for v in (" ".join(values), *values) for h in header_names(v)]
+            if any(SECRET_HEADER.search(h) or targets.SECRET_NAME.search(h) for h in names):
+                found.append(flag)
+        elif targets.SECRET_FLAG.match(" ".join([args[i], *rest])):  # --api-key X, --api-key=X
+            found.append(flag)
+        i = j
+    return found
 
 
 def flag_values(args: list[str]) -> dict[str, str]:
@@ -633,14 +896,23 @@ def _prune(c: dict[str, Any], cand: dict[str, Any]) -> str | None:
     return None
 
 
-def unsupported_flags(args: list[str], help_text: str) -> list[str]:
-    """Flags in `args` that the engine's `vllm serve --help=all` does not list."""
+def unsupported_flags(args: list[str], help_text: str, scrub: bool = False) -> list[str]:
+    """Flags in `args` that the engine's `vllm serve --help=all` does not list. With `scrub`,
+    help_text is the scrubbed copy (engine_flags.txt), so each flag is looked up as scrubbed
+    too: a credential that overlaps a flag name masks it the same way in both."""
     missing = []
     for flag in flag_values(args):
         base = "--" + flag[5:] if flag.startswith("--no-") else flag
-        if not re.search(rf"(?<![\w-]){re.escape(base)}(?![\w-])", help_text):
+        look = SCRUB.text(base) if scrub else base
+        if not re.search(rf"(?<![\w-]){re.escape(look)}(?![\w-])", help_text):
             missing.append(flag)
     return missing
+
+
+def spent(start: float, slept: float) -> float:
+    """Seconds a wait loop has used since `start` (time.monotonic()): wall time, so the commands
+    it runs count too, and at least the time it slept."""
+    return max(slept, time.monotonic() - start)
 
 
 def request_count(conc: int) -> int:
@@ -653,6 +925,10 @@ def seed(conc: int, rep: int) -> int:
     return 100 * conc + rep
 
 
+RESTARTED_SINCE_CHECK = "a replica restarted or was replaced after its engagement check"
+# repair passes a measured candidate gets for runs that do not count, before the gap is left
+MAX_REPAIRS = 2
+
 # ---------------------------------------------------------------- SLA search
 
 
@@ -664,6 +940,9 @@ def sla_search(
     Double from `start` while points pass (probing `hi_cap` last), or halve toward 1 when `start`
     fails; then bisect until the gap is within `resolution_pct` of the passing load (at least 1).
     `passes` returns None when a point could not be measured, which ends the search.
+
+    It assumes latency grows with load, so no load above a failing one is probed: `complete`
+    means the boundary below the first failing load was found, not that every higher load fails.
     """
     tried: dict[int, bool] = {}
 
@@ -730,14 +1009,20 @@ def sla_search(
 # ---------------------------------------------------------------- failure classification
 
 
-def classify(pods: list[dict[str, Any]], logs: str) -> tuple[str, str] | None:
+def classify(pods: list[dict[str, Any]], logs: dict[str, str] | str) -> tuple[str, str] | None:
     """Return (kind, reason) for a failed start, kind 'config' or 'intermittent'; None if healthy.
 
     OOMKilled, bad arguments or fatal engine errors in the log mean the configuration cannot run.
-    Image pulls, scheduling and timeouts without such evidence are intermittent.
+    Image pulls, scheduling and timeouts without such evidence are intermittent. `logs` maps each
+    pod's name to its own log (a plain string is the log of every listed pod), so a fatal line
+    counts only for the replica that logged it and only when that replica crashed.
     """
-    m = FATAL.search(logs or "")
+    # every replica is checked before an intermittent cause is returned: one replica's image
+    # pull must not hide another's OOMKilled, whatever order they are listed in
+    intermittent: tuple[str, str] | None = None
     for pod in pods:
+        own = logs if isinstance(logs, str) else logs.get(pod.get("metadata", {}).get("name"), "")
+        m = FATAL.search(own or "")
         for cs in pod.get("status", {}).get("containerStatuses", []) or []:
             term = (cs.get("lastState", {}) or {}).get("terminated") or {}
             wait = (cs.get("state", {}) or {}).get("waiting") or {}
@@ -746,14 +1031,18 @@ def classify(pods: list[dict[str, Any]], logs: str) -> tuple[str, str] | None:
             if wait.get("reason") in CONFIG_REASONS:
                 return "config", wait["reason"]
             if wait.get("reason") in INTERMITTENT_REASONS:
-                return "intermittent", wait["reason"]
+                intermittent = intermittent or ("intermittent", wait["reason"])
+                continue
             if wait.get("reason") == "CrashLoopBackOff" or cs.get("restartCount", 0) >= 2:
-                return ("config", m.group(0)) if m else ("intermittent", "CrashLoopBackOff")
+                if m:
+                    return "config", m.group(0)
+                intermittent = intermittent or ("intermittent", "CrashLoopBackOff")
+                continue
             crashed = term or cs.get("restartCount", 0) or "terminated" in (cs.get("state") or {})
             if m and crashed:
                 return "config", m.group(0)
     # a log line alone, in a pod that has not crashed, is not a failure (a warning can match)
-    return None
+    return intermittent
 
 
 # ---------------------------------------------------------------- cluster access
@@ -764,6 +1053,14 @@ def classify(pods: list[dict[str, Any]], logs: str) -> tuple[str, str] | None:
 
 class Campaign:
     """One campaign run: deploys candidates in turn, measures them, and keeps resumable state."""
+
+    # {name: each replica's identity and restarts when its engagement was checked}; a run only
+    # counts on those same replicas
+    engaged: dict[str, dict[str, int]] | None = None
+    # why measure() last returned None: (kind, reason) for fail()
+    crash: tuple[str, str] | None = None
+    # the approved engine help text, unscrubbed (engine_flags.txt is the scrubbed copy)
+    flags_text: str | None = None
 
     def __init__(self, c: dict[str, Any], out: Path, args: argparse.Namespace) -> None:
         """Open the run folder and log, and load the saved state when there is one."""
@@ -780,6 +1077,7 @@ class Campaign:
         )
         self.t0 = time.monotonic()
         self.current = ""  # the candidate being measured, removed if the client is lost
+        self.current_cid = ""
         self.pidfile = PIDFILE.format(name=c["name"])
         self.requests_failed = False  # the last measure() failed only because requests failed
         self.search_crashed = False
@@ -788,14 +1086,55 @@ class Campaign:
         self.client_removed = False
         self.facts: dict[str, Any] = {"run_dir": str(out)}
         self.flags_path = out / "engine_flags.txt"
-        if args.engine_flags:
-            self.flags_path.write_text(Path(args.engine_flags).read_text())
+        self.adopt_engine_flags(engine_flags_text(args), args.engine_flags)
         self.salt_ok = bool(self.w["cache_salt"])
+
+    def adopt_engine_flags(self, help_text: str | None, src: str | None = None) -> None:
+        """Make OUT/engine_flags.txt match the approved plan: the --engine-flags file's bytes
+        when the plan has one (SRC, its path, is never rewritten: the next run hashes it again);
+        otherwise only flags this campaign probed are kept. A run without the --engine-flags
+        file an earlier run used is refused in main (missing_engine_help)."""
+        self.flags_text = help_text  # checked as approved: the scrubbed copy can differ
+        if help_text is not None:
+            same = src is not None and self.flags_path.is_file() and self.flags_path.samefile(src)
+            if not same:
+                # scrubbed like every result file: flag names survive, a credential never does
+                self.write(self.flags_path, help_text)
+            self.state["engine_flags_source"] = "file"
+        elif self.flags_path.is_file() and self.state.get("engine_flags_source") is None:
+            # its origin is unknown: never read as engine help, kept (never deleted, nor one set
+            # aside before), probed again
+            kept = self.flags_path.with_name("engine_flags.unrecorded.txt")
+            n = 0
+            while kept.exists():
+                n += 1
+                kept = self.flags_path.with_name(f"engine_flags.unrecorded.{n}.txt")
+            self.flags_path.replace(kept)
+
+    def missing_engine_help(self) -> bool:
+        """True when earlier runs checked candidates against engine help this run lacks: an
+        --engine-flags file this run was not given, or a probed engine_flags.txt since deleted.
+        Deploying the rest unchecked could run a flag the engine does not list."""
+        return engine_help_missing(self.state, self.flags_text is not None, self.flags_path)
+
+    def engine_help(self) -> str | None:
+        """The engine help text candidates are checked against: the approved or probed text as
+        read, else a probed engine_flags.txt kept from an earlier run; None when there is none."""
+        if self.flags_text is not None:
+            return self.flags_text
+        if self.flags_path.is_file():
+            return self.flags_path.read_text(encoding="utf-8")
+        return None
 
     # -- bookkeeping
     def write(self, path: Path, text: str) -> None:
         """Every result file goes through the scrubber: no credential is ever written."""
-        path.write_text(SCRUB.text(text))
+        path.write_text(SCRUB.text(text), encoding="utf-8")
+
+    def write_json(self, path: Path, obj: Any, **kwargs: Any) -> None:
+        """A JSON record, masked before it is encoded: a short credential that equals a number
+        in it (a value of 1) never turns the file into invalid JSON."""
+        path.write_text(SCRUB.dumps(obj, **kwargs), encoding="utf-8")
 
     def log(self, msg: str) -> None:
         """Write one masked, timestamped line to stderr and to campaign.log."""
@@ -831,14 +1170,22 @@ class Campaign:
         )
         return st
 
-    def gate(self) -> str | None:
-        """Deterministic stop gates, checked before each candidate and each load."""
+    def gate(self, cid: str | None = None, cap: bool = True) -> str | None:
+        """Deterministic stop gates, checked before each candidate and each load. The candidate
+        cap never stops CID when it is already measured: it was counted, and a repair of its
+        runs deploys no new candidate. Without CAP (each load of a candidate already admitted
+        before it deployed) only the time and failure gates apply: a repair sets its status
+        back to pending, and the cap must not then count it as a new candidate."""
         done = [
             v
             for v in self.state["candidates"].values()
             if v.get("status") in ("measured", "failed")
         ]
-        if self.args.max_candidates and len(done) >= self.args.max_candidates:
+        counted = cid is not None and self.state["candidates"].get(cid, {}).get("status") == (
+            "measured"
+        )
+        capped = cap and self.args.max_candidates and len(done) >= self.args.max_candidates
+        if capped and not counted:
             return f"{len(done)} candidates run, the cap"
         if self.args.max_hours and self.active() > self.args.max_hours * 3600:
             return f"time budget of {self.args.max_hours} h spent"
@@ -854,7 +1201,9 @@ class Campaign:
     def ensure_client(self) -> None:
         """Start or find the client, check AIPerf in it, and upload the dataset."""
         created = self.t.ensure_client()
-        uid = self.t.client_uid()
+        # the identity of the client this call created, read at creation: a later lookup could
+        # see a same-named client someone else started meanwhile and record it as ours
+        uid = self.t.created_uid if created else self.t.client_uid()
         if created:
             self.state["client_uid"] = uid
         # ownership is the client's identity, never a remembered flag: a same-named client that
@@ -926,17 +1275,21 @@ class Campaign:
     # -- one candidate
     def wait_ready(self, name: str, replicas: int) -> tuple[str, str] | None:
         """Wait for every replica; return a (kind, reason) failure or None when ready."""
-        waited, step = 0, 20
-        while waited < self.args.ready_timeout:
+        start, slept, step = time.monotonic(), 0, 20
+        # the timeout is wall time: slow target reads and their retries use it up too
+        while (waited := spent(start, slept)) < self.args.ready_timeout:
             if self.t.ready_count(name) == replicas:
-                self.log(f"{name}: {replicas} replica(s) ready after {waited}s")
+                self.log(f"{name}: {replicas} replica(s) ready after {waited:.0f}s")
                 return None
             pods = self.t.replicas(name)
-            logs = "".join(
-                self.t.logs(p["metadata"]["name"], previous=prev, tail=200)
+            # each replica's own log: a healthy replica's warning never explains another's crash
+            logs = {
+                p["metadata"]["name"]: "".join(
+                    self.t.logs(p["metadata"]["name"], previous=prev, tail=200)
+                    for prev in (False, True)  # the crashed container's log holds the cause
+                )
                 for p in pods
-                for prev in (False, True)  # the crashed container's log holds the cause
-            )
+            }
             bad = classify(pods, logs)
             if bad:
                 return bad
@@ -946,14 +1299,26 @@ class Campaign:
                 for cs in p.get("status", {}).get("containerStatuses", []) or []
             ):
                 return "intermittent", "the server exited during startup"
+            if spent(start, slept) >= self.args.ready_timeout:
+                break  # the reads used up the budget: no sleep and no further read
             time.sleep(step)
-            waited += step
-        return "intermittent", f"not ready after {waited}s"
+            slept += step
+        return "intermittent", f"not ready after {spent(start, slept):.0f}s"
 
-    def remove(self, name: str) -> None:
-        """Remove this campaign's candidate and confirm it is gone; stop if it will not go."""
-        if not self.t.remove(name):
-            return
+    def remove(self, name: str, uid: str | None = None) -> None:
+        """Remove this campaign's candidate and confirm it is gone; stop if it will not go.
+
+        Its replicas must be gone too: a deleted NIMService's pods can outlive it (also on a
+        resume, when only the pods are left), and they still hold GPUs. With `uid` (the identity
+        recorded with its cleanup mark) only that resource is removed.
+        """
+        if not self.t.remove(name, uid) and self.t.exists(name):
+            # not this campaign's (it may have replaced ours): never touched, and never taken
+            # for a removal, since this campaign's replicas may still hold GPUs
+            raise ForeignCleanupError(
+                f"{self.t.what} {name} exists and was not created by this campaign; this "
+                "campaign's own removal of it stays pending"
+            )
         for _ in range(30):
             if not self.t.replicas(name):
                 self.log(f"{name}: removed")
@@ -1046,8 +1411,12 @@ class Campaign:
     def measure(self, cid: str, name: str, conc: int, rep: int) -> bool | None:
         """One AIPerf run; True when results were saved, None when the server crashed."""
         d = self.out / cid / f"c{conc}-r{rep}"
-        if run_ok(d):
+        metric = (self.c.get("sla") or {}).get("metric")
+        if run_counts(d, metric):
             return True
+        # anything saved that does not count (no finite metric, no error rate, an attempt cut
+        # short) is set aside: kept as evidence, never read as part of the new measurement
+        set_aside_incomplete(d)
         d.mkdir(parents=True, exist_ok=True)
         remote = f"/work/{self.c['name']}/{cid}/c{conc}-r{rep}"
         cmd = [
@@ -1080,28 +1449,66 @@ class Campaign:
             # a fresh salt per run keeps one repeat from warming the prefix cache for the next
             cmd += ["--extra-inputs", f"cache_salt:{name}-c{conc}-r{rep}"]
         restarts_before = self.restarts(name)
+        engaged = (self.engaged or {}).get(name)
+        if engaged is not None and restarts_before != engaged:
+            # the replicas serving now are not the ones whose engagement was checked; no run
+            # was under way, so it is no verdict on the setting: a resume redeploys and checks
+            # engagement again, and reuses the runs already counted
+            self.crash = ("intermittent", RESTARTED_SINCE_CHECK)
+            self.log(f"{cid}: {RESTARTED_SINCE_CHECK}")
+            return None
+        log, csv_path = d / compare_aiperf.LOG_NAME, d / compare_aiperf.CSV_NAME
+        # an attempt's files are written here first, and moved to the names a resume reuses only
+        # once they count (or show the overload): a stop in between leaves nothing to reuse
+        stage = d / ".attempt"
         for attempt in (1, 2):
             # per attempt: a stale True from attempt 1 must not describe a crash in attempt 2
             self.requests_failed = False
             self.check_client()
             self.log(f"{cid} c={conc} r={rep} attempt {attempt}")
+            shutil.rmtree(stage, ignore_errors=True)
             code, console = self.run_detached(cmd, remote)
-            log = d / compare_aiperf.LOG_NAME
-            if attempt == 2 and log.is_file():
-                log.rename(d / "aiperf.attempt1.log")  # keep the failed attempt's evidence
-            self.write(log, console)
-            if self.restarts(name) > restarts_before:
-                self.log(f"{cid}: a replica restarted during the run")
+            if attempt == 2:
+                # keep the failed attempt's evidence under names compare_aiperf never reads
+                if log.is_file():
+                    log.rename(d / "aiperf.attempt1.log")
+                if csv_path.is_file():
+                    csv_path.rename(d / "profile_export_aiperf.attempt1.csv")
+            if self.restarts(name) != restarts_before:
+                self.crash = ("config", "a replica restarted under load")
+                self.log(f"{cid}: a replica restarted or was replaced during the run")
+                # evidence only: a result file written before this check could be reused
+                self.write(d / "aiperf.restarted.log", console)
                 return None
-            if code == 0 and compare_aiperf.read_log(d / compare_aiperf.LOG_NAME):
+            stage.mkdir(parents=True, exist_ok=True)
+            self.write(stage / compare_aiperf.LOG_NAME, console)
+            if code == 0 and compare_aiperf.read_log(stage / compare_aiperf.LOG_NAME):
                 csv = self.t.client_exec("cat", f"{remote}/{compare_aiperf.CSV_NAME}")
                 if csv.returncode == 0 and csv.stdout:
-                    self.write(d / compare_aiperf.CSV_NAME, csv.stdout)
-                if run_ok(d):
+                    self.write(stage / compare_aiperf.CSV_NAME, csv.stdout)
+                if run_counts(stage, metric):
+                    publish(stage, d)
                     return True
-                self.log(f"{cid} c={conc} r={rep}: requests failed; not counted")
-                self.requests_failed = True
-                (d / compare_aiperf.CSV_NAME).unlink(missing_ok=True)
+                if run_ok(stage):
+                    want = " or ".join(compare_aiperf.required_metrics(metric))
+                    self.log(f"{cid} c={conc} r={rep}: no finite {want}; not counted")
+                elif requests_failed(stage):
+                    self.log(f"{cid} c={conc} r={rep}: requests failed; not counted")
+                    self.requests_failed = True
+                    publish(stage, d)  # compare_aiperf reads the overload from its export
+                    continue
+                else:
+                    self.log(f"{cid} c={conc} r={rep}: no readable error rate; not counted")
+            # evidence only, under a name nothing reads as a result (attempt 1's as it was)
+            (stage / compare_aiperf.CSV_NAME).unlink(missing_ok=True)
+            kept = "aiperf.attempt1.log" if attempt == 1 else "aiperf.log.incomplete"
+            if (stage / compare_aiperf.LOG_NAME).is_file():
+                (stage / compare_aiperf.LOG_NAME).replace(d / kept)
+            shutil.rmtree(stage, ignore_errors=True)
+        if not self.requests_failed:
+            # a rejected attempt's console must not count on the next invocation without a new
+            # measurement: only a run with failed requests keeps its export (the overload)
+            set_aside_incomplete(d)
         return False
 
     def run_detached(self, cmd: list[str], remote: str, timeout: float = 7200) -> tuple[int, str]:
@@ -1113,8 +1520,9 @@ class Campaign:
         token = str(int(time.time()))  # per-attempt files: no attempt reads another's output
         out, rc = f"{remote}.{token}.console.log", f"{remote}.{token}.exit"
         start = self.t.client_exec("python", "-c", LAUNCH, self.pidfile, out, rc, *cmd)
-        waited = 0.0
-        while waited < timeout:
+        begin, slept = time.monotonic(), 0.0
+        # wall time: each poll's exec (and its retries) counts toward the timeout, not only sleeps
+        while (waited := spent(begin, slept)) < timeout:
             got = self.t.client_exec("cat", rc)
             if got.returncode == 0 and got.stdout.strip().lstrip("-").isdigit():
                 console = self.t.client_exec("cat", out, timeout=300)
@@ -1125,7 +1533,7 @@ class Campaign:
                 self.stop_aiperf()
                 return 127, f"AIPerf did not start: {(start.stdout + start.stderr).strip()[-400:]}"
             time.sleep(POLL_SECONDS)
-            waited += POLL_SECONDS
+            slept += POLL_SECONDS
         self.stop_aiperf()  # never leave a load generator running against the next candidate
         return 124, f"no exit code after {timeout:.0f}s"
 
@@ -1133,23 +1541,43 @@ class Campaign:
         """Stop any AIPerf run this campaign started in the client."""
         self.t.client_exec("python", "-c", LAUNCH, self.pidfile)
 
-    def restarts(self, name: str) -> int:
-        """The total container restarts across the replicas of one candidate."""
-        return sum(
-            cs.get("restartCount", 0)
-            for p in self.t.replicas(name)
-            for cs in p.get("status", {}).get("containerStatuses", []) or []
-        )
+    def restarts(self, name: str) -> dict[str, int]:
+        """Each replica's identity (pod uid or container id, else name) and its restarts.
+
+        Compared before and after a run: a replacement pod or container starts at restartCount 0,
+        so equal totals can hide a run that spanned two; a changed identity shows it.
+        """
+        return replica_restarts(self.t.replicas(name))
 
     def point_passes(self, cid: str, name: str, conc: int) -> bool | None:
         """Measure one load for the SLA search; True if it meets the target, None if it cannot."""
-        stop = self.gate()
+        stop = self.gate(cap=False)
         if stop:  # the time budget covers the search too
             self.state["stop_condition"] = stop
             return None
         sla = self.c["sla"]
+        need = compare_aiperf.required_metrics(sla["metric"])
+        reps = range(1, self.w["repeats"] + 1)
+        failed = [requests_failed(self.out / cid / f"c{conc}-r{rep}") for rep in reps]
+        if conc in self.w.get("concurrency", []):
+            # a fixed load is a measured overload only when every repeat failed requests; a
+            # stray failed repeat next to counted ones is a gap the repair measures again,
+            # never a miss that ends the search early
+            if all(failed):
+                return False
+            if any(failed):
+                return None
+        elif any(failed):
+            # an earlier probe's miss at a search-only load: never benchmarked again
+            return False
         vals: list[float] = []
-        for rep in range(1, self.w["repeats"] + 1):
+        for rep in reps:
+            d = self.out / cid / f"c{conc}-r{rep}"
+            if run_ok(d) and not run_counts(d, sla["metric"]):
+                # a saved run without a finite value of a required metric (missing, NaN or inf)
+                # decides nothing: set it aside (kept as evidence) so this probe measures it
+                # again instead of reusing it on every rerun
+                set_aside_incomplete(d)
             ok = self.measure(cid, name, conc, rep)
             if ok is None:
                 self.search_crashed = True  # a replica restarted under load
@@ -1157,17 +1585,56 @@ class Campaign:
             if not ok:
                 # failed requests mean this load is beyond the server: it misses the target
                 return False if self.requests_failed else None
-            d = self.out / cid / f"c{conc}-r{rep}"
-            csv = d / compare_aiperf.CSV_NAME
-            got = (
-                compare_aiperf.read_csv(csv)
-                if csv.is_file()
-                else compare_aiperf.read_log(d / compare_aiperf.LOG_NAME)
-            )
-            if got.get("error_rate", 0.0) > 0 or sla["metric"] not in got:
+            got = run_results(d)
+            if "error_rate" not in got or not all(finite(got.get(k)) for k in need):
+                # not measured (NaN or inf too, which max() could skip): no evidence either
+                # way, measured again on a rerun
+                return None
+            if got["error_rate"] != 0:
                 return False
             vals.append(got[sla["metric"]])
         return max(vals) <= float(sla["max_ms"])
+
+    def uncounted_runs(self, cid: str, st: dict[str, Any]) -> list[str]:
+        """A measured candidate's fixed-load runs that do not count, apart from a measured
+        overload whose exports still show it."""
+        metric = (self.c.get("sla") or {}).get("metric")
+        keep = kept_overloads(self.out / cid, st, self.w["repeats"])
+        runs = [
+            f"c{conc}-r{rep}"
+            for conc in self.w["concurrency"]
+            for rep in range(1, self.w["repeats"] + 1)
+        ]
+        return [r for r in runs if r not in keep and not run_counts(self.out / cid / r, metric)]
+
+    def check_image(self, cid: str, st: dict[str, Any], pods: list[str]) -> None:
+        """Record the image this deployment runs (image_identity of its saved records). Runs
+        saved on another image, or on one that was not recorded, never count with runs on this
+        one: their folders are set aside whole (kept as evidence, as cC-rR.superseded, never
+        read as a run: a new search may not probe the same loads) and measured again, with the
+        search and the run lists; so are the records of replicas no longer serving."""
+        folder = self.out / cid
+        image = image_identity([json.loads((folder / f"{p}.pod.json").read_text()) for p in pods])
+        if image is not None and image == st.get("image_id"):
+            return
+        runs = [r for r in folder.glob("c*-r*") if compare_aiperf.RUN_DIR.match(r.name)]
+        names = (compare_aiperf.CSV_NAME, compare_aiperf.LOG_NAME)
+        if any((r / f).is_file() for r in runs for f in names):
+            self.log(f"{cid}: its saved runs are not known to be on image {image}; measuring again")
+        for r in runs:
+            aside = r.with_name(f"{r.name}.superseded")
+            for n in range(2, 1000):
+                if not aside.exists():
+                    break
+                aside = r.with_name(f"{r.name}.superseded-{n}")  # never over an earlier one
+            r.rename(aside)
+        for old in folder.glob("*.pod.json"):
+            if old.name.removesuffix(".pod.json") not in pods:
+                old.replace(old.with_name(old.name + ".superseded"))
+        for k in ("sla_search", "failed_runs", "overloaded_runs"):
+            st.pop(k, None)
+        st["image_id"] = image
+        self.save()
 
     def fingerprint(self, cand: dict[str, Any]) -> str:
         """What a candidate's results depend on; a resume never mixes results across a change."""
@@ -1184,6 +1651,7 @@ class Campaign:
         """The settings one candidate is deployed with, kept in the state so that
         write_recommended.py can tell a campaign file changed after the measurement."""
         config: dict[str, Any] = {k: cand.get(k) for k in ("gpus", "replicas", "args", "env")}
+        config["workload"] = self.w  # what was sent: a later edit would rank stale exports
         if self.c["target"] == "docker":
             d = self.c["docker"]
             config["docker"] = {k: d.get(k) for k in ("image", "env", "env_from_host", "env_file")}
@@ -1198,9 +1666,47 @@ class Campaign:
             raise ResumeMismatchError(
                 f"{cid} changed since its results in {self.out} were measured"
             )
-        if st["status"] == "measured" and st.get("failed_runs"):
-            self.log(f"{cid}: re-measuring {st['failed_runs']} that failed before")
-            st["status"], st["failed_runs"], st["overloaded_runs"] = "pending", [], []
+        if st.get("cleanup_pending"):
+            # its removal failed last time: free its GPUs before this or any later candidate
+            # deploys (its results are kept; raises if it still will not go)
+            self.clear_one(cid, st)
+        redo = (
+            unsettled_runs(st, self.w["repeats"])
+            if st["status"] == "measured" and st.get("failed_runs")
+            else []
+        )
+        if st["status"] == "measured" and not redo:
+            # a saved run that does not count (no error rate, no finite required metric, its
+            # export gone) leaves a gap compare_aiperf reports: measure it again now
+            redo = self.uncounted_runs(cid, st)
+        st.pop("unrepaired", None)
+        if redo and st.get("repairs", 0) >= MAX_REPAIRS:
+            # a run that never counts (no finite metric, no error-rate row) is not redeployed on
+            # every rerun: the gap stays, and the comparison excludes the case or calls it
+            # provisional
+            self.log(f"{cid}: {redo} still do not count after {MAX_REPAIRS} repairs; left")
+            self.facts.setdefault("unrepaired", {})[cid] = redo
+            st["unrepaired"] = redo  # compare() leaves a candidate other than the baseline out
+            redo = []
+        if redo:
+            # a load where every repeat failed requests is a measured overload: kept as it is
+            # (the measuring pass below skips it), never benchmarked again
+            st["repairs"] = st.get("repairs", 0) + 1
+            self.log(f"{cid}: re-measuring {redo} that failed before")
+            kept = sorted(kept_overloads(self.out / cid, st, self.w["repeats"]))
+            st["status"], st["failed_runs"], st["overloaded_runs"] = "pending", kept, list(kept)
+        if (
+            st["status"] == "rejected"
+            and (known := self.engine_help()) is not None
+            and st.get("flags_sha256") != help_digest(known)
+        ):
+            # rejected against other engine help than this plan's: decide it again (a rejected
+            # candidate has no measurements to lose). Without help it stays rejected: never
+            # deployed unchecked
+            self.log(f"{cid}: the engine help changed since it was rejected; checking it again")
+            st["status"] = "pending"
+            for k in ("reason", "flags_sha256"):
+                st.pop(k, None)
         if st["status"] in ("measured", "pruned", "rejected") or (
             st["status"] == "failed" and st.get("kind") == "config"
         ):
@@ -1212,11 +1718,18 @@ class Campaign:
             self.log(f"{cid}: pruned before deploy: {reason}")
             self.save()
             return
-        if self.flags_path.is_file():
-            missing = unsupported_flags(cand["args"], self.flags_path.read_text())
+        help_text = self.engine_help()
+        if help_text is not None:
+            # a probed engine_flags.txt read back on a resume is the scrubbed copy (flags_text
+            # is set only when this run adopted or probed the help text)
+            missing = unsupported_flags(cand["args"], help_text, scrub=self.flags_text is None)
             if missing:
                 # rejected, not failed: it never used a GPU, so it does not trip the failure gate
-                st.update(status="rejected", reason=f"engine does not list {missing}")
+                st.update(
+                    status="rejected",
+                    reason=f"engine does not list {missing}",
+                    flags_sha256=help_digest(help_text),  # the help text that decided it
+                )
                 self.log(f"{cid}: not deployed, unsupported flags {missing}")
                 self.save()
                 return
@@ -1226,21 +1739,28 @@ class Campaign:
         if owner is not None and owner != self.c["name"]:
             raise RefusedError(f"{self.t.what} {name} exists and was not created by this campaign")
         manifest = self.t.describe(cand)
-        self.current = name
+        self.current, self.current_cid = name, cid
         st["fingerprint"] = fp
         st["measured"] = self.measured_config(cand)
         (self.out / cid).mkdir(parents=True, exist_ok=True)
         # what was deployed, with any literal credential masked (the live apply keeps it)
-        self.write(self.out / cid / "deploy.json", json.dumps(targets.redact(manifest), indent=1))
+        self.write_json(self.out / cid / "deploy.json", targets.redact(manifest), indent=1)
         self.log(f"===== {cid}: {cand['gpus']} GPU(s) x {cand['replicas']}, args {cand['args']}")
         failure: tuple[str, str] | None = None
         for attempt in (1, 2):
             st["attempts"] = st.get("attempts", 0) + 1
-            failure = self.t.deploy(cand) or self.wait_ready(name, cand["replicas"])
+            st.pop("deployed_uid", None)  # an earlier deploy's: never this one's
+            failure = self.t.deploy(cand)
+            # which resource this deploy made or reused, from its own create (the uid the API
+            # server returned, or the Id `docker run -d` printed): retire() and fail() remove
+            # only that one, never whatever holds the name by then. Saved before anything else
+            st["deployed_uid"] = self.t.deployed
+            self.save()
+            failure = failure or self.wait_ready(name, cand["replicas"])
             if failure is None or failure[0] == "config" or attempt == 2:
                 break
             self.log(f"{cid}: intermittent start failure ({failure[1]}), retrying once")
-            self.remove(name)
+            self.retire(name, st)  # marked pending first, like every other removal
         if failure:
             self.fail(cid, name, failure)
             return
@@ -1261,8 +1781,9 @@ class Campaign:
             log = self.out / cid / f"{pod}.startup.log"
             spec = self.out / cid / f"{pod}.pod.json"
             self.write(log, self.t.logs(pod))
-            self.write(spec, json.dumps(self.t.spec(pod, allow=list(cand["env"]))))
+            self.write_json(spec, self.t.spec(pod, allow=list(cand["env"])))
             engaged[pod] = self.engagement(cand, pod, spec, log)
+        self.check_image(cid, st, pods)
         st["engagement"] = {
             p: {"state": e.get("state"), "launch_line": e.get("facts", {}).get("launch_line")}
             for p, e in engaged.items()
@@ -1289,6 +1810,8 @@ class Campaign:
                 else ("config", "settings not engaged"),
             )
             return
+        # the replicas whose engagement was just checked: a run on any other does not count
+        self.engaged = {name: replica_restarts(replicas)}
         self.save()  # early, so a restart keeps the engagement and client ownership
         if not self.smoke(name):
             self.fail(cid, name, ("intermittent", "smoke test failed"))
@@ -1301,17 +1824,29 @@ class Campaign:
             helped = self.t.exec(pods[0], "vllm", "serve", "--help=all", timeout=300)
             if helped.returncode == 0 and "--max-num-seqs" in helped.stdout:
                 self.write(self.flags_path, helped.stdout)
+                self.flags_text = helped.stdout
+                self.state["engine_flags_source"] = "probed"
+                self.save()  # at once: a probed file the state does not name is set aside
                 self.log(f"engine flags saved from {pods[0]}")
             else:
                 self.facts["engine_flags"] = "could not run vllm serve --help=all; flags unverified"
         before = self.counters(name)
         crashed = False
+        self.crash = None
+        # this pass decides every run again (counted ones are reused): failures recorded by an
+        # earlier, interrupted pass must not outlive it and exclude a now complete case. A
+        # measured overload whose exports still show it is kept, never benchmarked again
+        keep = sorted(kept_overloads(self.out / cid, st, self.w["repeats"]))
+        # listed now, not when the loop reaches them: a stop before that never drops them
+        st["failed_runs"], st["overloaded_runs"] = list(keep), list(keep)
         for conc in self.w["concurrency"]:
-            stop = self.gate()
+            stop = self.gate(cap=False)  # admitted before it deployed: never a new candidate
             if stop:
                 self.state["stop_condition"] = stop
                 break
             for rep in range(1, self.w["repeats"] + 1):
+                if f"c{conc}-r{rep}" in keep:
+                    continue
                 got = self.measure(cid, name, conc, rep)
                 if got is None:
                     crashed = True
@@ -1344,17 +1879,186 @@ class Campaign:
                 # a probe failed: keep the candidate resumable; its finished runs are reused
                 st.setdefault("failed_runs", []).append("sla-search")
         after = self.counters(name)
+        if not crashed and self.restarts(name) != (self.engaged or {}).get(name):
+            # read from replicas other than the measured ones: no evidence about this candidate.
+            # Every run was checked on the measured replicas, so the results stand
+            after = {}
+            self.log(f"{cid}: {RESTARTED_SINCE_CHECK}; its counters are not recorded")
         st["counters"] = {"before": before, "after": after}
         rate = acceptance(before, after)
         if rate is not None:
             st["spec_acceptance"] = rate  # explains a result; never ranks candidates
         self.write_manifest(cand, st)
         if crashed:
-            self.fail(cid, name, ("config", "a replica restarted under load"))
+            self.fail(cid, name, self.crash or ("config", "a replica restarted under load"))
             return
         st["status"] = "stopped" if self.state.get("stop_condition") else "measured"
+        self.retire(name, st)
+
+    def clear_pending(self) -> None:
+        """Remove every candidate whose removal failed in an earlier run, before anything else.
+
+        Runs before --only and the stop gates are applied, so a rerun always frees their GPUs,
+        even when that candidate is not selected or a gate stops the campaign at once. Their
+        results are kept; raises like remove() if one still will not go.
+        """
+        for cid, st in self.state["candidates"].items():
+            if st.get("cleanup_pending"):
+                self.clear_one(cid, st)
+
+    def clear_one(self, cid: str, st: dict[str, Any]) -> None:
+        """Remove one candidate left by a failed removal, by the name it was saved under.
+
+        A marker saved under another name (name_prefix changed since) is never removed by the
+        new name: while that resource still exists (a NIMService can have no pods for a while,
+        and create them later) or any replica of it runs, the run stops; once it is gone (the
+        user removed it) the marker is cleared.
+        """
+        saved = st["cleanup_pending"]
+        name = f"{self.c['name_prefix']}-{cid}"
+        where = st.get("cleanup_target")
+        left = saved if isinstance(saved, str) else name
+        here = self.target_id() if where is not None else ""
+        if here.endswith(UNKNOWN_DAEMON):
+            # never a verdict on the marker: the daemon did not answer (retried on a resume)
+            raise KubeError("cannot read the Docker daemon's identity (docker info)")
+        if self.c.get("target") == "docker" and (
+            where is None or "#" not in str(where) or str(where).endswith(UNKNOWN_DAEMON)
+        ):
+            # recorded without the daemon it ran on (an earlier runner, or docker info failed):
+            # DOCKER_HOST or the docker context may have pointed anywhere, so nothing here
+            # proves it gone
+            raise PendingCleanupError(
+                f"{left} was left from the last run on {where} (its removal failed), and the "
+                "Docker daemon it ran on was not recorded",
+                f"On every Docker daemon this campaign may have used (DOCKER_HOST, docker "
+                f"context), run `docker ps -a --filter label={LABEL}={self.c.get('name')}` and "
+                f"remove {left} if it is there, once the user agrees; then delete cleanup_pending, cleanup_target "
+                f"and cleanup_uid of {cid} in campaign_state.json and rerun.",
+            )
+        if where is not None and where != here:
+            # the resource is on the target it was deployed to; looking for it here would find
+            # nothing and clear the marker while it still holds GPUs there
+            raise PendingCleanupError(
+                f"{left} was left from the last run on {where} (its removal failed), and this "
+                f"run targets {here}"
+            )
+        if isinstance(saved, str) and saved != name:
+            if not self.t.exists(saved) and not self.t.replicas(saved):
+                self.log(f"{cid}: {saved}, left from the last run, is gone")
+                self.unmark(st)
+                return
+            raise PendingCleanupError(
+                f"{saved} was left from the last run (its removal failed) and name_prefix has "
+                f"changed since, so this run would not remove it"
+            )
+        uid = st.get("cleanup_uid")
+        owner = f"{LABEL}={self.c.get('name')}"
+        if not isinstance(uid, str):
+            # which resource was left is not recorded (an earlier runner, or it could not be
+            # read): the one under its name now may be another run's with the same campaign
+            # name, so it is never removed; only nothing there at all clears the mark
+            if not self.t.exists(name) and not self.t.replicas(name):
+                self.log(f"{cid}: {name}, left from the last run, is gone")
+                self.unmark(st)
+                return
+            raise PendingCleanupError(
+                f"{name} was left from the last run (its removal failed), and the state does "
+                "not record which resource that was, so this run does not remove it",
+                f"Check that {name} carries the label {owner} and was created by this "
+                f"campaign's last run (its owner and creation time); if so, remove it once the user agrees. "
+                f"Then delete cleanup_pending, cleanup_target and cleanup_uid of {cid} in "
+                "campaign_state.json and rerun.",
+            )
+        now = self.t.ident(name)
+        if now != uid and (uid == "" and now is not None or self.t.kept(name, uid)):
+            # not there when marked, yet something is now; or the recorded one lives on under
+            # another name (a renamed container): never removed by the runner
+            raise PendingCleanupError(
+                f"{name} was left from the last run (its removal failed), and what this run "
+                "finds is not the resource recorded then, so it does not remove it",
+                (
+                    f"Leave {name} alone: nothing had that name when the removal was marked, so "
+                    "it is not the resource recorded and may be someone else's. Confirm nothing "
+                    "of this campaign's last run still runs (pods labelled "
+                    f"app={name}, or containers labelled {owner})"
+                    if uid == ""
+                    else f"Leave {name} alone: it is not the {self.t.what} recorded and may be "
+                    f"someone else's. The recorded one ({uid}) still exists under another name: "
+                    f"if it carries the label {owner} (`docker ps -a --filter id={uid}`), remove "
+                    "it once the user agrees, and confirm it is gone"
+                )
+                + f"; then delete cleanup_pending, cleanup_target and cleanup_uid of {cid} in "
+                "campaign_state.json and rerun.",
+            )
+        if now is not None and now != uid:
+            # the recorded one is gone and another resource holds the name (another run's,
+            # perhaps another user's with the same campaign name): never touched
+            if self.t.strays(name):
+                raise PendingCleanupError(
+                    f"{name}, left from the last run, was replaced by another resource of that "
+                    "name; replicas under that name still run and may be the old one's",
+                    f"Leave {name} alone unless it is yours. Once no replica of the old one "
+                    f"runs (pods labelled app={name} created before the current {name}), "
+                    f"delete cleanup_pending, cleanup_target and cleanup_uid of {cid} in "
+                    "campaign_state.json and rerun.",
+                )
+            self.log(f"{cid}: {name}, left from the last run, is gone (replaced; not touched)")
+            self.unmark(st)
+            return
+        self.log(f"{cid}: removing it, left from the last run")
+        self.remove(name, uid)
+        self.unmark(st)
+
+    def unmark(self, st: dict[str, Any]) -> None:
+        """Clear a candidate's cleanup mark and save the state."""
+        for key in ("cleanup_pending", "cleanup_target", "cleanup_uid"):
+            st.pop(key, None)
         self.save()
-        self.remove(name)
+
+    @staticmethod
+    def deployed(st: dict[str, Any]) -> str | None:
+        """The uid or container Id this run's deploy recorded for the candidate ('' when it
+        made nothing), None when none was recorded (a resume then never removes it). Never read
+        by name: a same-named resource made since the deploy is not the one deployed."""
+        uid = st.get("deployed_uid")
+        return uid if isinstance(uid, str) else None
+
+    def retire(self, name: str, st: dict[str, Any]) -> None:
+        """Save a finished candidate's result, then remove it.
+
+        The result is saved first, so a failed removal never costs a benchmark; the removal is
+        marked pending until it succeeds, so a rerun frees the GPUs before deploying anything.
+        """
+        if st.get("cleanup_pending") != name or "cleanup_uid" not in st:
+            # which resource, recorded by its deploy: a rerun removes only that one
+            st["cleanup_uid"] = self.deployed(st)
+        st["cleanup_pending"] = name  # the name to remove on a rerun, checked before removing
+        st["cleanup_target"] = self.target_id()  # and where: a rerun elsewhere must not clear it
+        self.save()
+        # none recorded: nothing is removed here (never whatever holds the name); the mark stays
+        uid = st["cleanup_uid"] or ""
+        self.remove(name, uid)
+        if uid and self.t.kept(name, uid):
+            # renamed away since it was deployed (Docker): it still holds GPUs, the mark stays
+            raise PendingCleanupError(
+                f"{name} ({uid[:12]}) was renamed while it ran and was not removed",
+                f"Find it with `docker ps -a --filter id={uid}`, remove it once the user agrees if it is this "
+                "campaign's, then delete cleanup_pending, cleanup_target and cleanup_uid of "
+                "that candidate in campaign_state.json and rerun.",
+            )
+        self.unmark(st)
+
+    def target_id(self) -> str:
+        """Where this campaign deploys: the kube context and namespace, or the Docker host and
+        its daemon's ID (DOCKER_HOST or the docker context picks the daemon, not the host
+        alone); `#?` when the daemon does not say."""
+        if self.c.get("target") == "docker":
+            host = self.c.get("docker", {}).get("ssh") or "local"
+            got = self.t.docker("info", "--format", "{{.ID}}", timeout=30)
+            daemon = got.stdout.strip() if got.returncode == 0 else ""
+            return f"docker:{host}#{daemon}" if daemon else f"docker:{host}{UNKNOWN_DAEMON}"
+        return f"kube:{self.c.get('context')}/{self.c.get('namespace')}"
 
     def running(self) -> list[str]:
         """This campaign's candidates that still exist, and the client."""
@@ -1372,8 +2076,10 @@ class Campaign:
         if not self.current:
             return
         try:
-            self.remove(self.current)
-        except KubeError as exc:
+            # only the resource this run deployed: never a same-named one made since
+            st = self.state.get("candidates", {}).get(getattr(self, "current_cid", ""), {})
+            self.remove(self.current, self.deployed(st) or "")
+        except (KubeError, RefusedError) as exc:
             self.log(f"could not remove {self.current}: {exc}")
             self.note_left_running(self.current)
 
@@ -1388,7 +2094,13 @@ class Campaign:
         self.client_released = True
         if self.client and self.created_client and not self.args.keep_client:
             try:
-                self.t.remove_client()
+                # only the client this campaign created: a same-named one that replaced it
+                # during the run (another uid or container id) belongs to someone else
+                uid = self.state.get("client_uid")
+                if self.t.client_uid() == uid:
+                    self.t.remove_client(uid or None)
+                else:
+                    self.log(f"the client {self.client} was replaced or is gone; not removing it")
                 self.client_removed = True
                 self.state.pop("client_uid", None)
             except KubeError as exc:  # the target is unreachable: say what may still run
@@ -1418,13 +2130,16 @@ class Campaign:
         """Mark a candidate failed, save its replica logs, and remove it."""
         st = self.cand_state(cid)
         st.update(status="failed", kind=failure[0], reason=failure[1])
+        # pending before the diagnostics: a failed log read must not leave it running unmarked
+        st.update(cleanup_uid=self.deployed(st))  # the one a rerun may remove (retire keeps it)
+        st.update(cleanup_pending=name, cleanup_target=self.target_id())
+        self.save()
         self.log(f"{cid}: FAILED ({failure[0]}): {failure[1]}")
         for p in self.t.replicas(name):
             pod = p["metadata"]["name"]
             (self.out / cid).mkdir(parents=True, exist_ok=True)
             self.write(self.out / cid / f"{pod}.failure.log", self.t.logs(pod, tail=400))
-        self.save()
-        self.remove(name)
+        self.retire(name, st)
 
     def write_manifest(self, cand: dict[str, Any], st: dict[str, Any]) -> None:
         """Write the candidate's manifest.json with credentials masked."""
@@ -1439,19 +2154,26 @@ class Campaign:
             "engagement": st.get("engagement"),
         }
         # the candidate's own env can hold a literal credential: never write its value
-        self.write(
-            self.out / cand["id"] / "manifest.json", json.dumps(targets.redact(manifest), indent=1)
+        self.write_json(
+            self.out / cand["id"] / "manifest.json", targets.redact(manifest), indent=1
         )
 
 
-class RefusedError(Exception):
-    """A resource that belongs to someone else is in the way; the campaign refuses to touch it."""
-
-    pass
+class ForeignCleanupError(RefusedError):
+    """A same-named resource this campaign did not create stands where its removal is pending."""
 
 
 class ResumeMismatchError(Exception):
     """A candidate or the workload changed since the results in --out were measured."""
+
+
+class PendingCleanupError(Exception):
+    """A candidate whose removal failed cannot be removed from here: saved under a name this
+    campaign no longer uses, or on another target. FIX, when given, replaces the usual fix."""
+
+    def __init__(self, message: str, fix: str | None = None) -> None:
+        super().__init__(message)
+        self.fix = fix
 
 
 # ---------------------------------------------------------------- main
@@ -1472,27 +2194,36 @@ def compare(c: dict[str, Any], out: Path, states: dict[str, Any]) -> dict[str, A
         cmd += ["--gpus", f"{cand['id']}={cand['gpus'] * cand['replicas']}"]
         st = states.get(cand["id"], {})
         missing = [r for r in st.get("failed_runs", []) if r not in st.get("overloaded_runs", [])]
-        if st.get("status") != "measured" or missing:
+        unrepaired = st.get("unrepaired") and cand["id"] != c["baseline"]
+        if st.get("status") != "measured" or missing or unrepaired:
             # a failed, stopped or partly measured case must never be ranked. A load where
             # requests failed (overload, normal for an untuned baseline at the top load) is not
             # missing: compare lists it as run_had_request_errors and the case stays in
             cmd += ["--exclude", cand["id"]]
     cmd += ["--loads", ",".join(str(x) for x in c["workload"]["concurrency"])]
+    # the repeats every load was measured with: a measured overload needs all of them to fail
+    cmd += ["--min-repeats", str(c["workload"]["repeats"])]
     if c.get("sla"):
         cmd += ["--sla", f"{c['sla']['metric']}<={c['sla']['max_ms']}"]
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=300,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # after the measurements: never end on a traceback; the results stay for a retry
+        fix = f"The measurements in {out} are kept. Retry only the report with: {shlex.join(cmd)}"
+        return {"ok": False, "errors": [err("compare_failed", "compare_aiperf.py timed out", fix)]}
     try:
         res: dict[str, Any] = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        res = {"ok": False, "errors": [err("compare_failed", proc.stderr[-300:], "Run it alone.")]}
+        fix = f"Run it alone to see the error: {shlex.join(cmd)}"
+        res = {"ok": False, "errors": [err("compare_failed", proc.stderr[-300:], fix)]}
     return res
 
 
@@ -1662,8 +2393,11 @@ def target_reachable(c: dict[str, Any], campaign_dir: Path) -> bool:
     return targets.run_cmd(argv, None, 30).returncode == 0
 
 
-def run_child(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
-    """Run one supervised attempt; its progress goes to stderr, its contract JSON to stdout."""
+def run_child(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run one supervised attempt; its progress goes to stderr, its contract JSON to stdout.
+
+    It inherits this process's environment (the supervisor sets SUPERVISOR_ENV in it first).
+    """
     # its own process group, so a stop reaches the commands it started too
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env, start_new_session=True)
     RUNNING["child"] = proc
@@ -1721,7 +2455,11 @@ def supervise(argv: list[str], args: argparse.Namespace, c: dict[str, Any], plan
 
     awake = start_awake(log) if args.keep_awake else None
     cmd = [sys.executable, str(Path(__file__).resolve()), *child_argv(argv)]
-    env = {**os.environ, SUPERVISOR_ENV: str(os.getpid())}
+    # each attempt inherits this one name, nothing is copied: it tells the attempt that the
+    # folder lock it meets is its own supervisor's
+    previous_env = os.environ.get(SUPERVISOR_ENV)
+    os.environ[SUPERVISOR_ENV] = str(os.getpid())
+    env = None
     history: list[dict[str, Any]] = []
     resumes = 0
     RUNNING.update(child=None, signal=None)
@@ -1730,6 +2468,10 @@ def supervise(argv: list[str], args: argparse.Namespace, c: dict[str, Any], plan
     def finish(payload: dict[str, Any], code: int) -> NoReturn:
         for s, handler in previous.items():
             signal.signal(s, handler)
+        if previous_env is None:
+            os.environ.pop(SUPERVISOR_ENV, None)
+        else:
+            os.environ[SUPERVISOR_ENV] = previous_env
         if awake is not None:
             awake.terminate()
         facts = dict(payload.get("facts") or {})
@@ -1749,8 +2491,10 @@ def supervise(argv: list[str], args: argparse.Namespace, c: dict[str, Any], plan
     last_unexpected = False
     try:
         while True:
-            waited = 0
+            start, slept = time.monotonic(), 0
             while not target_reachable(c, campaign_dir):
+                # wall time: each reachability probe (up to 30 s) counts, not only the sleeps
+                waited = int(spent(start, slept))
                 if waited >= args.max_wait_hours * 3600:
                     log(f"supervisor: target not reachable for {waited // 60} min; giving up")
                     unreachable = err(
@@ -1761,10 +2505,10 @@ def supervise(argv: list[str], args: argparse.Namespace, c: dict[str, Any], plan
                     )
                     finish({"state": "error", "next": "fix_errors", "errors": [unreachable]},
                            EXIT_EXTERNAL)  # fmt: skip
-                if waited % 600 == 0:
+                if slept % 600 == 0:  # every tenth probe
                     log(f"supervisor: target not reachable; waiting ({waited // 60} min so far)")
                 time.sleep(60)
-                waited += 60
+                slept += 60
             code, stdout = run_child(cmd, env)
             if RUNNING["signal"] or code < 0:
                 # a stop on purpose (kill of either process), or the system killed the attempt
@@ -1899,6 +2643,9 @@ def main(argv: list[str] | None = None) -> None:
     c, errors = load_campaign(args.campaign)
     if errors:
         emit(False, "error", "fix_errors", errors=errors, code=EXIT_INPUT)
+    # the secrets this campaign passes from the host are masked too, read by name
+    d = c.get("docker") or {}
+    SCRUB.add_env([*d.get("env_from_host", []), *d.get("client_env_from_host", [])])
     unknown = [i for i in args.only if i not in {x["id"] for x in c["candidates"]}]
     if unknown:
         emit(
@@ -1910,15 +2657,46 @@ def main(argv: list[str] | None = None) -> None:
             ],
             code=EXIT_INPUT,
         )
+    flags_bytes = b""
+    if args.engine_flags:
+        with contextlib.suppress(OSError):
+            flags_bytes = Path(args.engine_flags).read_bytes()
+    # an empty file would make every flag "unsupported" in the live run, not in the dry run
+    if args.engine_flags and not flags_bytes.strip():
+        emit(
+            False,
+            "error",
+            "fix_errors",
+            errors=[
+                err(
+                    "bad_usage",
+                    f"--engine-flags {args.engine_flags} is not a file or is empty",
+                    "Pass the saved `vllm serve --help=all` output, or leave --engine-flags out.",
+                )
+            ],
+            code=EXIT_INPUT,
+        )
     cands = ordered(c, args.only)
     options = plan_options(args, parser)
     plan = plan_id(args.campaign, options)
 
     if args.dry_run:
+        try:  # the run would refuse this plan: never shown for approval
+            saved = json.loads((args.out / "campaign_state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        saved = saved if isinstance(saved, dict) else {}
+        if engine_help_missing(saved, bool(args.engine_flags), args.out / "engine_flags.txt"):
+            src = saved["engine_flags_source"]
+            emit(False, "refused", "fix_errors", errors=[engine_help_error(args.out, src)],
+                 code=EXIT_REFUSED)  # fmt: skip
         t = make_target(c, args.campaign.resolve().parent, lambda m: print(m, file=sys.stderr))
         try:
             rendered: dict[str, Any] = {}
-            help_text = Path(args.engine_flags).read_text() if args.engine_flags else None
+            help_text = engine_flags_text(args)
+            # the client pod's create, checked by the API server (RBAC, PodSecurity, quota)
+            # before approval; a client that exists is reused, so there is nothing to check
+            client_checked = t.dry_run_client()
             for cand in cands:
                 reason = prune(c, cand)
                 missing = unsupported_flags(cand["args"], help_text) if help_text else []
@@ -1976,6 +2754,7 @@ def main(argv: list[str] | None = None) -> None:
                 if help_text
                 else "probed from the untuned NIM at run time",
                 "creates": t.created_resources([x["name"] for x in runnable]),
+                "client_checked": client_checked,
                 "deletes": "only what it creates",
                 "plan_id": plan,
                 "plan_options": options,
@@ -1995,7 +2774,8 @@ def main(argv: list[str] | None = None) -> None:
                     "not_approved",
                     "no --approved, or the campaign file or the run options (--only, "
                     "--max-candidates, --max-hours, --max-consecutive-failures, "
-                    "--ready-timeout) changed since its plan was shown",
+                    "--ready-timeout, --engine-flags and that file) changed since its plan was "
+                    "shown",
                     "Run --dry-run with the options you will run with, show the plan to the "
                     "user, and after their yes rerun with the same options and "
                     "--approved PLAN_ID from the dry run.",
@@ -2012,10 +2792,18 @@ def main(argv: list[str] | None = None) -> None:
     camp.state.pop("stop_condition", None)  # each invocation checks the gates afresh
     errors = []
     try:
+        camp.clear_pending()  # whatever --only selects and whether or not a gate stops the run
+        if camp.missing_engine_help():
+            # refused before any deploy: no candidate runs unchecked, nothing is reopened
+            source = camp.state["engine_flags_source"]
+            camp.facts["engine_flags_source"] = source
+            camp.stop(
+                "refused", "fix_errors", [engine_help_error(args.out, source)], EXIT_REFUSED
+            )
         camp.ensure_client()
         camp.facts["gpus_at_start"] = camp.node_gpus()
         for cand in cands:
-            stop = camp.gate()
+            stop = camp.gate(cand["id"])
             if stop:
                 camp.state["stop_condition"] = stop
                 camp.log(f"stop: {stop}")
@@ -2029,6 +2817,22 @@ def main(argv: list[str] | None = None) -> None:
                 camp.state["stop_condition"] = "baseline not measured"
                 camp.log("stop: baseline not measured")
                 break
+    except PendingCleanupError as exc:
+        camp.stop(
+            "refused",
+            "ask_user",
+            [
+                err(
+                    "cleanup_pending",
+                    str(exc),
+                    exc.fix
+                    or "Restore the earlier name_prefix and target (for Docker also DOCKER_HOST "
+                    "or the docker context) and rerun so the runner removes it, or remove it "
+                    "yourself after checking it is this campaign's, then rerun.",
+                )
+            ],
+            EXIT_REFUSED,
+        )
     except ResumeMismatchError as exc:
         camp.stop(
             "refused",
@@ -2042,6 +2846,12 @@ def main(argv: list[str] | None = None) -> None:
             ],
             EXIT_REFUSED,
         )
+    except ForeignCleanupError as exc:
+        fix = (
+            "Ask its owner to remove it; never remove it yourself. Keep name_prefix (a cleanup "
+            "mark under this name stops a rerun with another one), then rerun the same command."
+        )
+        camp.stop("refused", "ask_user", [err("foreign_resource", str(exc), fix)], EXIT_REFUSED)
     except RefusedError as exc:
         camp.stop(
             "refused",
@@ -2106,8 +2916,13 @@ def main(argv: list[str] | None = None) -> None:
     camp.facts["active_hours"] = round(camp.active() / 3600, 2)
     result = compare(c, args.out, camp.state["candidates"])
     camp.facts["compare"] = {
-        k: result.get("facts", {}).get(k)
-        for k in ("picks", "sla_boundary", "recommendation", "report")
+        "ok": result.get("ok"),
+        "state": result.get("state"),
+        # recommendation.provisional is true when the comparison is incomplete
+        **{
+            k: result.get("facts", {}).get(k)
+            for k in ("picks", "sla_boundary", "recommendation", "report", "rejected_runs")
+        },
     }
     failed = [k for k, v in camp.state["candidates"].items() if v["status"] == "failed"]
     errors = [
@@ -2127,7 +2942,27 @@ def main(argv: list[str] | None = None) -> None:
         for k, v in camp.state["candidates"].items()
         if v["status"] in ("pruned", "rejected")
     ]
-    errors += list(result.get("errors", []))
+    if result.get("ok"):
+        # a complete comparison lists only measured overloads (run_had_request_errors): facts,
+        # kept in compare, never a reason to fail the run
+        camp.facts["compare"]["notes"] = list(result.get("errors") or [])
+    else:
+        errors += list(result.get("errors", []))
+    errors += [
+        err(
+            "candidate_unrepaired",
+            f"{k}: {runs} still do not count after {MAX_REPAIRS} repair passes",
+            "Read OUT/ID/cCONC-rREPEAT/aiperf.log for why. "
+            + (
+                "The untuned NIM is needed for every comparison: measure again in a new --out "
+                "folder, without the loads it cannot complete in workload.concurrency."
+                if k == c["baseline"]
+                else "The comparison leaves this case out; measure it again in a new --out "
+                "folder, or drop it."
+            ),
+        )
+        for k, runs in camp.facts.get("unrepaired", {}).items()
+    ]
     base_ok = camp.state["candidates"].get(c["baseline"], {}).get("status") == "measured"
     if not base_ok:
         emit(False, "baseline_failed", "fix_errors", camp.facts, errors, EXIT_PRECONDITION)
