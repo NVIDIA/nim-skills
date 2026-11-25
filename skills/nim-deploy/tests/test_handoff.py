@@ -97,6 +97,23 @@ def test_select_placement_becomes_the_selector_and_shows_in_approval(
     assert summary["handoff"]["sources"]["node_selector"] == "select"
 
 
+@pytest.mark.parametrize(
+    "nodes_field",
+    [{}, {"nodes_matched": None}, {"nodes_matched": "node-a1"}, {"nodes_matched": {}}],
+)
+def test_selected_placement_requires_a_nodes_matched_list(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, nodes_field: dict[str, Any]
+) -> None:
+    placement = {key: value for key, value in LABEL_PLACEMENT.items() if key != "nodes_matched"}
+    placement.update(nodes_field)
+    code, payload = new_k8s(capsys, tmp_path, k8s_select(placement))
+    assert code == 2
+    error = payload["errors"][0]
+    assert error["code"] == "handoff_invalid"
+    assert "nodes_matched" in error["message"]
+    assert error["fix"] == handoff.SELECT_FIX
+
+
 def test_hostname_fallback_is_taken_with_a_warning(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

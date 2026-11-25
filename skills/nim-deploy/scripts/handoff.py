@@ -439,6 +439,12 @@ def map_placement(
             }
         )
         return
+    if not isinstance(found.get("nodes_matched"), list):
+        raise HandoffError(
+            "handoff_invalid",
+            "Selected GPU group placement.nodes_matched must be a list",
+            SELECT_FIX,
+        )
     plan.put("placement_nodes", found["nodes_matched"], "select")
     plan.put("placement_source", str(found.get("source")), "select")
     plan.record["warnings"].append(
