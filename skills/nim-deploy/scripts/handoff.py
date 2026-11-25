@@ -411,10 +411,11 @@ def map_placement(
             and group.get("name") == product
             and ("gpu_memory_mib" not in handoff
                  or group.get("memory_mib") == handoff["gpu_memory_mib"])
-            and isinstance(group.get("placement"), dict)
     ]
     # Older select files have no memory identity. Never guess between same-name groups.
-    found = groups[0]["placement"] if len(groups) == 1 else None
+    found = groups[0].get("placement") if len(groups) == 1 else None
+    if not isinstance(found, dict):
+        found = None
     if found and found.get("selector"):
         plan.put("node_selector", found["selector"], "select")
     elif found and found.get("hostnames"):

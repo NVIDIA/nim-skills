@@ -394,9 +394,7 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         ],
         "apply_command": rollback_command(state) if rolling_back else apply_command(state),
         "token": token,
-        "approve_command": script(f"nimdeploy.py approve {state['run_id']} --token {token}")
-        + (" --confirm-placement" if not rolling_back
-           and (state.get("placement_check") or {}).get("status") == "unverified" else ""),
+        "approve_command": script(f"nimdeploy.py approve {state['run_id']} --token {token}"),
         "instruction": instruction(state, rolling_back),
         "apply_note": APPLY_NOTE,
     }

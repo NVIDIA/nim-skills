@@ -174,7 +174,7 @@ def test_review_unverified_labels_need_an_explicit_recorded_confirmation(
     state["placement_check"] = {"status": "unverified"}
     nd.save_state(state)
     _, summary = call(capsys, "approval-summary", run)
-    assert summary["facts"]["approve_command"].endswith(" --confirm-placement")
+    assert "--confirm-placement" not in summary["facts"]["approve_command"]
     checked = {"status": "unverified", "selector": "pool=a"}
     monkeypatch.setattr(nimdeploy.placement, "check", lambda _state: (checked, []))
     code, payload = call(capsys, "approve", run, "--token", token)

@@ -175,6 +175,16 @@ def test_review_same_name_gpu_groups_match_selected_memory(
     assert payload["facts"]["inputs"]["node_selector"] == LABEL_PLACEMENT["selector"]
 
 
+def test_legacy_same_name_group_without_placement_still_makes_identity_ambiguous(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    data = k8s_select()
+    assert "gpu_memory_mib" not in data["handoff"]
+    data["environment_summary"]["groups"].append({"name": data["handoff"]["gpu_name"]})
+    _, payload = new_k8s(capsys, tmp_path, data)
+    assert "placement" in payload["facts"]["missing"]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
