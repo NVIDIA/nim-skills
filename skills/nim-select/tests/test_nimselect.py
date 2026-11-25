@@ -2532,7 +2532,8 @@ def test_select_on_a_dgx_spark_offers_the_faster_profile_not_tested_there(tmp_pa
         "it in the confirm question beside the recommended profile, as a choice that stays "
         "unconfirmed. On a yes, "
         f"run select {LIGHTNING_ID} --tag 2.1.6 --profile={LIGHTNING_NVFP4} with the other "
-        "options as before, and hand off that result (verdict unknown: say the profile is "
+        f"options as before but --out {nimselect.ALTERNATIVE_OUT} (the first select's file "
+        "stays), and hand off that result and its file (verdict unknown: say the profile is "
         "unconfirmed)."
     )
     # --prefer accuracy ranks bf16 first: nothing is offered
