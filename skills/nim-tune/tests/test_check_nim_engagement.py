@@ -96,6 +96,18 @@ def test_a_value_that_embeds_a_short_secret_is_masked_as_a_whole(tmp_path: Path)
     assert "zq7" not in text, text  # neither the derived value nor the argument shows it
 
 
+def test_a_redeclared_variable_keeps_the_secret_its_old_value_carried(tmp_path: Path) -> None:
+    # NIM_X copies the short credential; declaring NIM_X again from $(NIM_X) glues a letter to
+    # it, so only its taint (not the whole-token mask of "zq7") can keep it out of the output
+    env = [{"name": "HF_TOKEN", "value": "zq7"},
+           {"name": "NIM_X", "value": "$(HF_TOKEN)"},
+           {"name": "NIM_X", "value": "$(NIM_X)y"}]  # fmt: skip
+    args = ["--tensor-parallel-size", "2", "--extra", "a$(NIM_X)b"]
+    code, out = check(tmp_path, pod(args, env), LAUNCH + "\n", "--arg", "--tensor-parallel-size 2")
+    text = json.dumps(out)
+    assert "zq7" not in text, text
+
+
 def test_an_env_entry_with_no_value_and_no_source_is_empty(tmp_path: Path) -> None:
     # Kubernetes omits an empty value from the pod JSON: {"name": "EMPTY"} is the value ""
     spec = pod(["--served-model-name", "qwen7b$(EMPTY)"], [{"name": "EMPTY"}])

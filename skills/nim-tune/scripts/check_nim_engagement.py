@@ -436,10 +436,13 @@ def read_spec(
                 hidden.add(e["name"])
                 resolved.pop(e["name"], None)
                 continue
+            # read the taint of $(NAME) before replacing this name's own: $(SELF) refers to the
+            # earlier value, as k8s_expand does
+            secret = bool(SECRET_NAME.search(str(e["name"])) or refs(value) & tainted)
             resolved[e["name"]] = k8s_expand(value, resolved)
             hidden.discard(e["name"])
             tainted.discard(e["name"])
-            if SECRET_NAME.search(str(e["name"])) or refs(value) & tainted:
+            if secret:
                 # a secret, or a value that embeds one through $(NAME): masked as a whole, since
                 # a short secret glued to other text is no token of its own
                 tainted.add(e["name"])

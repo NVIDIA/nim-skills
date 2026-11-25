@@ -18,7 +18,8 @@ Point the campaign at it with workload.dataset {"file": ..., "type": "multi_turn
 
 Prints one JSON object: {"ok", "state", "next", "facts", "errors": [{"code", "message", "fix"}]}.
 Exit codes: 0 ok, 2 bad input, 3 precondition failed, 4 external service failed. Never prompts.
-Needs the `tokenizers` or `transformers` package for token counts; everything else is stdlib.
+Needs the `tokenizers` package for token counts (`transformers` installs it); everything else is
+stdlib. Pass --tokenizer-revision COMMIT_SHA to count with fixed tokenizer files.
 """
 
 from __future__ import annotations
@@ -41,6 +42,24 @@ EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL = 0, 2, 3, 4
 ROWS_API = "https://datasets-server.huggingface.co/rows"
 ULTRACHAT = "HuggingFaceH4/ultrachat_200k"
 PAGE = 100  # the viewer API's largest page
+
+
+def open_https(url: str, timeout: float) -> Any:
+    """Open an https:// URL only: the opener has no file:, ftp: or plain http: handler, so neither
+    the URL nor a redirect can reach another scheme. Proxy settings of the environment apply."""
+    if not url.startswith("https://"):
+        raise urllib.error.URLError(f"not an https URL: {url}")
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.UnknownHandler(),  # any other scheme, also after a redirect: URLError
+    ):
+        opener.add_handler(handler)
+    return opener.open(url, timeout=timeout)
 
 
 class MalformedResponse(ValueError):
@@ -75,19 +94,14 @@ class ContractParser(argparse.ArgumentParser):
         emit(False, "error", "fix_errors", errors=[err("bad_usage", message, "See --help.")])
 
 
-def token_counter(tokenizer: str) -> Callable[[str], int]:
-    """Count tokens with the model's tokenizer: `tokenizers` if installed, else `transformers`."""
-    try:
-        from tokenizers import Tokenizer  # type: ignore[import-not-found,unused-ignore]
+def token_counter(tokenizer: str, revision: str) -> Callable[[str], int]:
+    """Count tokens with the model's tokenizer files at `revision` (a commit sha pins them; a branch
+    such as main can move). Only `tokenizers` is needed: `transformers` depends on it, and loads
+    no code from the repository here."""
+    from tokenizers import Tokenizer  # type: ignore[import-not-found,unused-ignore]
 
-        tok = Tokenizer.from_pretrained(tokenizer)
-        return lambda text: len(tok.encode(text, add_special_tokens=False).ids)
-    except ImportError:
-        pass
-    from transformers import AutoTokenizer  # type: ignore[import-not-found,unused-ignore]
-
-    hf = AutoTokenizer.from_pretrained(tokenizer)
-    return lambda text: len(hf.encode(text, add_special_tokens=False))
+    tok = Tokenizer.from_pretrained(tokenizer, revision=revision)
+    return lambda text: len(tok.encode(text, add_special_tokens=False).ids)
 
 
 def fetch_rows(split: str, start: int, count: int) -> Iterator[dict[str, Any]]:
@@ -106,7 +120,7 @@ def fetch_rows(split: str, start: int, count: int) -> Iterator[dict[str, Any]]:
         body: Any = None
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(f"{ROWS_API}?{query}", timeout=60) as resp:
+                with open_https(f"{ROWS_API}?{query}", timeout=60) as resp:
                     body = json.load(resp)
                 break
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
@@ -161,6 +175,11 @@ def main() -> None:
     p = ContractParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", choices=["ultrachat"])
     p.add_argument("--tokenizer", required=True, help="Hugging Face id of the served model")
+    p.add_argument(
+        "--tokenizer-revision",
+        default="main",
+        help="commit sha (or branch) of the tokenizer files; a sha makes the counts reproducible",
+    )
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--split", default="test_sft", help="test_sft (default) or train_sft")
     p.add_argument("--sessions", type=int, default=2000, help="conversations to write")
@@ -173,7 +192,7 @@ def main() -> None:
     if a.start < 0:
         emit(False, "error", "fix_errors", errors=[err("bad_value", "start must be >= 0", "Fix.")])
     try:
-        count = token_counter(a.tokenizer)
+        count = token_counter(a.tokenizer, a.tokenizer_revision)
     except ImportError:
         emit(
             False,
@@ -182,7 +201,7 @@ def main() -> None:
             errors=[
                 err(
                     "tokenizer_missing",
-                    "neither `tokenizers` nor `transformers` is installed",
+                    "the `tokenizers` package is not installed",
                     "pip install tokenizers (AIPerf's environment already has it), then rerun.",
                 )
             ],
@@ -273,6 +292,7 @@ def main() -> None:
             "file": str(a.out.resolve()),
             "sha256": hashlib.sha256(data).hexdigest(),  # the bytes this run wrote
             "source": f"{ULTRACHAT}:{a.split}[{a.start}:]",
+            "tokenizer": f"{a.tokenizer}@{a.tokenizer_revision}",
             "sessions": len(sessions),
             "turns": len(outs),
             "output_length_p50": outs[len(outs) // 2],
