@@ -214,7 +214,11 @@ def get_json(
     pod: tuple[str, str] | None = None,
 ) -> Any:
     """GET a URL and parse the JSON reply. The key is read from the named variable."""
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        # A constant message: urlsplit puts the whole netloc, password included, in its error.
+        raise ValueError("endpoint URL could not be parsed") from None
     if parts.scheme not in ("http", "https"):
         # Only the scheme is named: a URL can carry credentials, and this text may be logged.
         raise ValueError(f"only http and https endpoints are read, got scheme {parts.scheme!r}")

@@ -93,6 +93,24 @@ def test_get_json_reads_only_http_and_https(
 
 
 @pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+@pytest.mark.parametrize("host", ["[::1", "exa\uff0fmple.com"])  # unclosed bracket, U+FF0F
+def test_get_json_reports_an_unparsable_url_without_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, host: str, pod: tuple[str, str] | None
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a URL that cannot be parsed")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    with pytest.raises(ValueError, match="could not be parsed") as raised:
+        nb_common.get_json(f"http://user:{password}@{host}/v1/models", pod=pod)
+    assert str(raised.value) == "endpoint URL could not be parsed"
+    assert password not in str(raised.value) and raised.value.__suppress_context__
+
+
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
 def test_get_json_refuses_credentials_in_the_url(
     monkeypatch: pytest.MonkeyPatch, pod: tuple[str, str] | None
 ) -> None:
