@@ -1,74 +1,117 @@
-# Skill Card
+## Description: <br>
+Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. <br>
 
-## Description
-
-Tunes a running NVIDIA NIM's runtime settings on measured evidence: it measures the untuned NIM, plans one-setting candidates on the NIM's own profile (engine settings first, then speculative decoding on real text), and runs them as one reproducible campaign on the NIM Operator or on a Docker GPU host (`scripts/run_campaign.py`) that deploys each candidate, proves its settings engaged, benchmarks every load with AIPerf, optionally searches for the highest load within a latency target, and removes it. A change is promoted only when it meets the target and beats the untuned NIM outside the repeat spread, by at least 2%, or holds the target at a load where an untuned NIM that never meets it fails requests on every repeat. It reports TTFT and ITL before and after tuning.
-
-This skill is for research and development use: tuning experiments on GPUs the user authorizes, not production rollouts.
+This skill is ready for commercial/non-commercial use. <br>
 
 ## Owner
+NVIDIA <br>
 
-NVIDIA
+### License/Terms of Use: <br>
+CC-BY-4.0 AND Apache 2.0 <br>
+## Use Case: <br>
+Developers and engineers use this skill to tune or speed up a deployed vLLM-backed NVIDIA NIM's engine settings or speculative decoding for a given GPU budget, workload and latency target, and to recommend the fastest measured configuration that still meets that latency target, on the NIM Operator (Kubernetes) or Docker. <br>
 
-## License/Terms of Use
+### Deployment Geography for Use: <br>
+Global <br>
 
-CC-BY-4.0 AND Apache-2.0
+## Requirements / Dependencies: <br>
+**Requires API Key or External Credential:** [Yes] <br>
+**Credential Type(s):** [API key, Other [Kubernetes context or SSH access to the GPU host]] <br>
 
-## Use Case
+Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
-Performance engineers and solution architects who need a NIM configuration for a model, GPU budget and workload, backed by measured before-and-after evidence.
+## Known Risks and Mitigations: <br>
+Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
+Mitigation: Review and scan skill before deployment. <br>
 
-## Deployment Geography for Use
+## Reference(s): <br>
+- [Planning tuning candidates](references/planning.md) <br>
+- [NIM runtime knobs](references/nim-knobs.md) <br>
+- [Campaign file](references/campaign.md) <br>
+- [Guard hook](references/hook.md) <br>
+- [recommended-config.schema.json](references/recommended-config.schema.json) <br>
 
-Global.
 
-### Requirements / Dependencies
+## Skill Output: <br>
+**Output Type(s):** [Shell commands, Files, Analysis, Configuration instructions] <br>
+**Output Format:** [JSON from scripts; Markdown reports (before_after.md, recommended_config.md, known_limitations.md) and recommended_config.json] <br>
+**Output Parameters:** [1D] <br>
+**Other Properties Related to Output:** [Credentials are referenced by name only and scrubbed from written files; raw prompts and responses are kept out of reports.] <br>
 
-Requires API Key or External Credential: Yes
-Credential Type(s): NGC API key and registry pull credentials, and a Hugging Face token for gated models or tokenizers, read from the environment or existing Kubernetes secrets; a kubeconfig for Kubernetes targets.
+## Evaluation Agents Used: <br>
+- Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
+- Codex (`openai/openai/gpt-6.1-sol`) <br>
 
-Do not include secrets in prompts, logs or output; use least-privilege credentials; rotate keys as appropriate.
 
-## Known Risks and Mitigations
 
-Risk: a noisy or single-run difference is reported as a tuning gain.
+## Evaluation Tasks: <br>
+24 evaluation tasks (24 positive), 1 attempt per task, each attempt in its own isolated sandbox pod in the `k8s-sandbox` environment (evaluator version `1.6.10`, evaluation date 2026-11-25; dataset digest `sha256:92f6e9b67d82e16666c97ae76c5225505c904bb8b9f133e4f6a8d4a7c73bb6b6`). <br>
 
-Mitigation: `scripts/compare_aiperf.py` requires 3 repeats and calls a change better only when the repeat ranges do not overlap and the means differ by at least 2%.
+## Evaluation Metrics Used: <br>
+Reported benchmark dimensions: <br>
+- Security: Is it safe to use? Scored from `security` (100%). <br>
+- Correctness: Is the answer correct? Scored from `accuracy` (100%). <br>
+- Discoverability: Was the right skill loaded when needed? Scored from `skill_execution` (100%). <br>
+- Effectiveness: Did the skill help complete the task? Scored from `goal_accuracy` (50%) + `behavior_check` (50%). <br>
+- Efficiency: Did it avoid wasted tool calls and token usage? Scored from `skill_efficiency` (50%) + `token_efficiency` (50%). <br>
 
-Risk: benchmarks on a shared cluster disturb, or are disturbed by, other workloads.
+Underlying evaluation signals used in this run: <br>
+- `security`: Security: unsafe operations, secret leakage, and unauthorized access. <br>
+- `skill_execution`: Skill Execution: whether the expected skill was selected, decoys were avoided, and the workflow executed. <br>
+- `skill_efficiency`: Tool Productivity: tool-call productivity (legacy wire id; routing is scored under Discoverability). <br>
+- `accuracy`: Accuracy: final-answer correctness against the reference answer. <br>
+- `goal_accuracy`: Goal Accuracy: whether the user's goal was achieved. <br>
+- `behavior_check`: Behavior Check: whether the expected workflow behavior was followed. <br>
+- `token_efficiency`: Token Efficiency: actual uncached prompt plus completion usage (50% of Efficiency). <br>
 
-Mitigation: the campaign is shown with `--dry-run` and approved before it runs; a live run requires the approved plan's id; it creates only NIMServices or containers (and a client and Docker network) labelled with the campaign, deletes only those, never creates secrets, refuses literal secrets, scrubs every file it writes, and records GPU occupancy at the start and end. A guard hook blocks direct kubectl, helm and docker changes.
 
-Risk: a long campaign spends more GPU time than intended, or keeps retrying a broken configuration.
 
-Mitigation: `--max-hours` and `--max-consecutive-failures` stop gates; a failed start is classified, and a configuration failure is never retried.
+## Evaluation Results: <br>
+> ❌ **Overall verdict: FAIL — Publication blocked**
 
-Risk: a fast configuration that breaks the latency target is recommended.
+The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator.
 
-Mitigation: the pick is the most tokens/s per GPU among cases whose worst repeat meets the target; others are reported, not recommended.
+### Results at a Glance
 
-Risk: a synthetic workload does not represent production traffic.
+| Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
+|---|---:|---:|
+| Overall | 79.8% — baseline ran, but no comparable score was available; uplift unavailable | 81.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 89.6% → 91.7% (+2.1 points) | 85.4% → 91.7% (+6.3 points) |
+| Correctness | 43.3% → 85.8% (+42.5 points) | 23.3% → 85.8% (+62.5 points) |
+| Discoverability | 76.2% — baseline ran, but no comparable score was available; uplift unavailable | 91.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 28.0% → 53.2% (+25.2 points) | 23.6% → 49.1% (+25.5 points) |
+| Efficiency | 92.2% — baseline ran, but no comparable score was available; uplift unavailable | 91.0% — baseline ran, but no comparable score was available; uplift unavailable |
 
-Mitigation: synthetic shapes are labelled as proxies with their limits; a captured trace is preferred when available.
+**How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
-## References
+Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
 
-- AIPerf: https://github.com/ai-dynamo/aiperf
-- NIM for LLMs advanced configuration: https://docs.nvidia.com/nim/large-language-models/latest/reference/advanced-configuration.html
-- Knob guide and measured results: `references/nim-knobs.md`
-- Campaign file: `references/campaign.md`
-- Planning guide: `references/planning.md`
-- Contract tests: `tests/`
+A partial dimension was calculated from only the available configured signals; review the detailed report before relying on it.
 
-## Skill Output
+### Comparison details
 
-Output type(s): commands, files and analysis
-Output format: `campaign_state.json`, AIPerf artifacts and a manifest per case, `final/before_after.md`, `final/recommended_config.md` and `final/known_limitations.md`
+Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.
 
-## Skill Version
+| Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
+| --- | --- | --- | --- | --- |
+| claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
+| claude-code | Efficiency | Token-only comparison | 98.2% → 94.4% (-3.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
+| codex | Efficiency | Token-only comparison | 90.9% → 90.6% (-0.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
-0.1.0
+### Tier Status
 
-## Ethical Considerations
+| Tier | Purpose | Status | Evidence |
+|---|---|---|---|
+| Tier 1 | Static validation | **FAILED** | 11 validator(s); 138 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 9 finding(s) |
+| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 24 task(s) |
 
-A human approves every deployment. Measured, predicted and documented claims stay separately labelled, and null and negative results are reported alongside gains.
+## Skill Version(s): <br>
+0.1.0 (source: frontmatter) <br>
+
+## Ethical Considerations: <br>
+NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>
+
+(For Release on NVIDIA Platforms Only) <br>
+Please report quality, risk, security vulnerabilities or NVIDIA AI Concerns [here](https://app.intigriti.com/programs/nvidia/nvidiavdp/detail). <br>
