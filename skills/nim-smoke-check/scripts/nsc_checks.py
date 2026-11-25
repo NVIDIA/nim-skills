@@ -1692,7 +1692,8 @@ def check_models(
         raise nsc.ScriptError(
             "model_ambiguous",
             f"{url} serves {len(base or ids)} models ({shown})",
-            "Ask the user which served model to test, then rerun with --model ID",
+            "Ask the user which served model to test, then rerun with --model ID for each id "
+            "they pick; if they do not know, test none",
             nsc.EXIT_PRECONDITION,
             {"served_models": ids[:50], "base_models": base[:50]},
         )

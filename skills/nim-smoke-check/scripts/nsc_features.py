@@ -221,12 +221,28 @@ def _invalid(where: str, problem: str) -> nsc.ScriptError:
     )
 
 
+def _split_link(url: str) -> urllib.parse.SplitResult | None:
+    """urlsplit(url), or None when `url` is not a valid link to a documentation page. Such a
+    link names its host, so a "[" or "]" in the host part (a bracketed IP address) is refused
+    here, the same on every Python: urlsplit refuses an unmatched one, but it refuses
+    https://[docs.nvidia.com]/x only from 3.10.16, 3.11.4 and 3.12. Older releases read
+    docs.nvidia.com as its host."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    return None if "[" in parsed.netloc or "]" in parsed.netloc else parsed
+
+
 def check_source_url(url: object) -> str | None:
-    """Why a source URL is not allowed (None when it is): https only, a public documentation
-    host, and no private-repository or internal-image name."""
+    """Why a source URL is not allowed (None when it is): https only, a valid link
+    (_split_link), a public documentation host, and no private-repository or internal-image
+    name."""
     if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() for c in url):
         return "not an https URL"
-    parsed = urllib.parse.urlsplit(url)
+    parsed = _split_link(url)
+    if parsed is None:
+        return "is not a valid URL"
     host = (parsed.hostname or "").lower()
     if parsed.username or parsed.password:
         return "has user information"
@@ -486,7 +502,15 @@ def _check_family(index: int, record: object) -> str:
         here = f"{where}.overrides[{number}]"
         if not isinstance(override, dict) or any(key not in OVERRIDE_KEYS for key in override):
             raise _invalid(here, f"override keys are {', '.join(OVERRIDE_KEYS)}")
-        if not (override.get("ids") or override.get("patterns")):
+        # resolve() reads ids and name: normalize_id needs text, and the name is joined as text
+        ids = override.get("ids")
+        if "ids" in override and (not isinstance(ids, list) or not ids or any(
+                not isinstance(item, str) or not item.strip() for item in ids)):
+            raise _invalid(here, "ids must be a list of model ids; leave it out for an override "
+                           "with patterns only")
+        if override.get("name") is not None and not isinstance(override["name"], str):
+            raise _invalid(here, "name must be text")
+        if not (ids or override.get("patterns")):
             raise _invalid(here, "an override needs ids or patterns")
         _check_patterns(f"{here}.patterns", override.get("patterns", []))
         _check_feature_objects(here, override, partial=True)
@@ -596,10 +620,10 @@ def _merge(record: dict[str, Any], override: Mapping[str, Any]) -> None:
                 merged.pop("sources", None)
                 merged.pop("conflicts", None)
             for inner, item in value.items():
-                if inner in ("sources", "conflicts"):
-                    merged[inner] = [*merged.get(inner, []), *item]
-                elif item is None:
+                if item is None:  # before the lists: {"sources": null} removes them too
                     merged.pop(inner, None)
+                elif inner in ("sources", "conflicts"):
+                    merged[inner] = [*(merged.get(inner) or []), *item]
                 else:
                     merged[inner] = copy.deepcopy(item)
             record[key] = merged
@@ -828,16 +852,17 @@ def _bad_documented(message: str) -> nsc.ScriptError:
 
 
 def parse_documented(text: str) -> tuple[str, str]:
-    """--documented FEATURE=URL -> (feature, url): an https URL with a host, no user
-    information, no spaces, no private-repository or internal-image name."""
+    """--documented FEATURE=URL -> (feature, url): a valid https link (_split_link) with a host
+    name, no user information, no spaces, no private-repository or internal-image name."""
     if not isinstance(text, str) or "=" not in text:
         raise _bad_documented(f"{text!r} is not FEATURE=URL")
     feature, url = (part.strip() for part in text.split("=", 1))
     if feature not in FEATURES:
         raise _bad_documented(f"{feature!r} is not a feature --documented takes")
-    parsed = urllib.parse.urlsplit(url)
+    parsed = _split_link(url)
     if (
-        parsed.scheme != "https"
+        parsed is None
+        or parsed.scheme != "https"
         or not parsed.hostname
         or "." not in parsed.hostname
         or parsed.username
@@ -1300,6 +1325,13 @@ def _decide_tools(ctx: _Context, check: str) -> dict[str, Any]:
     if ctx.record is not None and ctx.record.get("status") == "out_of_scope":
         return _entry(check, "not_applicable", "out_of_scope", known_issues=issues)
     value, sources, conflicts = _tools_documented(ctx)
+    if (check == "tools_parallel" and value in (None, "unknown")
+            and ctx.documented.get("tools_parallel")):
+        # --documented tools_parallel=URL is enough for this check; the other tool checks
+        # still need tool calling documented (the record, the Metadata API or --documented
+        # tools). A documented no still wins: tools "no" is not changed here, and parallel
+        # "no" makes the check not applicable below.
+        value = "agent"
     if value is None:
         return _entry(check, "not_applicable", "no_capability_record")
     if value == "no":
@@ -1329,9 +1361,10 @@ def _decide_tools(ctx: _Context, check: str) -> dict[str, Any]:
         request.update({"stream": True, "retry": int(ctx.tools.get("stream_retry") or 0)})
     elif check == "tools_parallel":
         parallel = ctx.tools.get("parallel", "unknown") if ctx.record is not None else "unknown"
-        if isinstance((ctx.signals.get("metadata_features") or {}).get("parallel_tool_calling"),
-                      bool):
-            parallel = "yes" if ctx.signals["metadata_features"]["parallel_tool_calling"] else "no"
+        metadata = (ctx.signals.get("metadata_features") or {}).get("parallel_tool_calling")
+        # As for tool calling, a "no" in the record wins over a Metadata API yes.
+        if isinstance(metadata, bool) and parallel != "no":
+            parallel = "yes" if metadata else "no"
         agent = ctx.documented.get("tools_parallel")
         if agent and parallel != "no":
             parallel, reason = "yes", "documented_by_agent"

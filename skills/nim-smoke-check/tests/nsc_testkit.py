@@ -221,7 +221,8 @@ class Knobs:
     tool_calls_empty: how a message without calls shows tool_calls: omit (vLLM), list ([]) or
         null (SGLang); None picks the backend's form.
     routes: canned answers that win over the simulation: path -> (status, body[, content
-        type]) or a list of them, answered in order and then repeating the last.
+        type]) or a list of them, answered in order and then repeating the last. A dict or list
+        body is sent as JSON, labelled application/json unless a content type is given.
     version, metadata: the /v1/version release and the /v1/metadata body (1.x public fields).
     """
 
@@ -478,8 +479,9 @@ class FakeNim(Knobs):
                 self.calls[seen.path] = index + 1
             answer = answer[min(index, len(answer) - 1)]
         status, body, *rest = answer
-        if isinstance(body, (dict, list)):
-            return self.send_json(handler, status, body)
+        if isinstance(body, (dict, list)):  # JSON, with the given content type if any
+            kind = rest[0] if rest else "application/json"
+            return self.send_raw(handler, status, json.dumps(body).encode(), kind)
         text = str(body)
         kind = rest[0] if rest else ("text/html" if text.lstrip().startswith("<") else "text/plain")
         return self.send_raw(handler, status, text.encode(), kind)
@@ -1266,6 +1268,33 @@ def output_format(argv: list[str]) -> str | None:
     return None
 
 
+def flag_values(argv: list[str], *flags: str) -> list[str]:
+    """Every value a kubectl argv gives one of `flags`, in any spelling: --flag VALUE,
+    --flag=VALUE and, for a one-letter flag, -fVALUE. The values of other flags are skipped,
+    and "--" ends the flags."""
+    short = tuple(flag for flag in flags if len(flag) == 2)
+    out: list[str] = []
+    skip = False
+    for i, token in enumerate(argv):
+        if skip:
+            skip = False
+            continue
+        if token == "--":
+            break
+        name, eq, value = token.partition("=")
+        if name in flags:
+            if eq:
+                out.append(value)
+            elif i + 1 < len(argv):
+                out.append(argv[i + 1])
+                skip = True
+        elif short and token.startswith(short) and len(token) > 2:
+            out.append(token[2:])
+        else:
+            skip = not eq and token in VALUE_FLAGS["kubectl"]
+    return out
+
+
 def docker_format(argv: list[str]) -> str | None:
     for i, token in enumerate(argv):
         if token in ("--format", "-f") and i + 1 < len(argv):
@@ -1598,16 +1627,18 @@ class FakeTools:
         assert not self.refused(), f"commands outside the read-only allow-list: {self.refused()}"
 
     def assert_scoped(self, context: str, namespace: str) -> None:
-        """Every kubectl call names --context CONTEXT and -n NAMESPACE (config get-contexts
-        aside)."""
+        """Every kubectl call names --context CONTEXT and -n NAMESPACE, and no other context or
+        namespace: kubectl uses the last value of a repeated flag (config get-contexts aside)."""
         for argv in self.argvs("kubectl"):
             if plain_words(argv, "kubectl")[:2] == ["config", "get-contexts"]:
                 continue
-            pairs = set(zip(argv, argv[1:], strict=False))
-            pairs |= {tuple(t.split("=", 1)) for t in argv if "=" in t}
-            assert ("--context", context) in pairs, f"no --context {context}: {argv}"
-            assert ("-n", namespace) in pairs or ("--namespace", namespace) in pairs, (
-                f"no -n {namespace}: {argv}"
+            contexts = flag_values(argv, "--context")
+            namespaces = flag_values(argv, "-n", "--namespace")
+            assert context in contexts, f"no --context {context}: {argv}"
+            assert set(contexts) == {context}, f"--context {context} and another context: {argv}"
+            assert namespace in namespaces, f"no -n {namespace}: {argv}"
+            assert set(namespaces) == {namespace}, (
+                f"-n {namespace} and another namespace: {argv}"
             )
 
 

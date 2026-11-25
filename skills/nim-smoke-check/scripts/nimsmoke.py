@@ -16,14 +16,18 @@ Read-only: GET on the health, model, version and metadata routes and POST on
 Kubernetes and Docker only read-only kubectl and docker commands run (references/access.md),
 and the script owns its kubectl port-forward and stops it. A key is read only from the variable
 named with --api-key-env (NVIDIA_API_KEY for https://integrate.api.nvidia.com; plain http to it
-is refused) and is masked in everything printed or saved, before any text is cut.
+is refused) and is masked in everything printed or saved, before any text is cut. Over plain
+http it goes only to this machine (loopback): to another host the run stops before any request
+(key_over_plain_http), unless --allow-plain-http-key, which keeps a warning in the results.
 
 Prints one JSON object {"ok", "state", "next", "facts", "errors"} on stdout; logs go to stderr.
 Never prompts. Stdlib only.
 Exit codes: 0 every check passed or is not applicable; 2 bad input; 3 precondition failed
 (model_ambiguous, no_models, rbac_missing, ...); 4 a check failed (checks_failed), the
 endpoint, kubectl or docker failed, or the run stopped on an unexpected error (internal_error);
-5 refused; 130 interrupted (Ctrl-C). A run that stops early still writes the checks that ran.
+5 refused; 130 interrupted (Ctrl-C). A run that stops early still writes the checks that ran,
+except a stop while it finds the model to test (model_ambiguous, no_models, no answer from
+/v1/models): that one writes nothing, so the rerun it asks for can use the same --out.
 """
 
 from __future__ import annotations
@@ -57,7 +61,13 @@ HOSTED_KEY_ENV = "NVIDIA_API_KEY"  # read only for integrate.api.nvidia.com, whe
 MAX_RESULTS_BYTES = 20_000_000
 MAX_TIMEOUT = 3600.0
 EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports a run stopped with Ctrl-C
-UNREACHABLE = ("endpoint_unreachable", "timeout")  # on the first POST: the run stops
+# no answer to the first POST stops the run, unless kubectl exited during it: the next check then
+# restarts the port-forward, and its POST counts as the first
+UNREACHABLE = ("endpoint_unreachable", "timeout")
+# health reasons that end a run with --wait-ready: the NIM still says it is not ready (or live)
+NOT_READY = ("not_ready", "not_live")
+# the tier B signals of the parser flags a deployment runs with (nsc_features.tier_b)
+IN_EFFECT = ("effective", "tools_in_deployment", "reasoning_parser_in_deployment")
 SLOW_DOC = (
     "https://docs.nvidia.com/nim/large-language-models/2.1.5/troubleshooting/requests.html"
     "#requests-exceed-the-client-timeout"
@@ -83,6 +93,16 @@ NEXT_BY_EXIT = {
 DEPLOY_WHY = (
     "A check failed because of a server setting; the documented switch is in each hint. "
     "Changing the deployment is nim-deploy's job."
+)
+# The fix of key_over_plain_http: the safe ways first, the flag only once the user agrees. The
+# flag ends the text: the masker reads the word after a flag whose name holds "key" as a key.
+PLAIN_HTTP_FIX = (
+    "Tell the user the key would cross the network unencrypted, and offer the safer ways: an "
+    "https:// URL for this endpoint; a run on the machine that serves it, with a loopback URL "
+    "(Docker: on the Docker host; Kubernetes: --k8s, whose port-forward is loopback); or no "
+    "--api-key-env when nothing in front of the NIM needs a key (a NIM checks none). Only when "
+    "the user agrees to send it over plain http (a private gateway they trust), add "
+    "--allow-plain-http-key"
 )
 
 
@@ -248,10 +268,15 @@ class BufferedEvidence(nc.Evidence):
         return f"evidence/{name}"
 
     def flush(self, out: Path) -> None:
+        """Write the pending evidence in OUT/evidence/. A record leaves `pending` only once its
+        file is written, so after a failed write the next flush (abort's) writes the rest."""
         with self.lock:
-            pending, self.pending = self.pending, []
-        for name, record in pending:
+            pending = list(self.pending)
+        for item in pending:
+            name, record = item
             nsc.write_json_file(out / "evidence" / name, record)
+            with self.lock:
+                self.pending = [other for other in self.pending if other is not item]
 
 
 # --- run: inputs --------------------------------------------------------------------------------
@@ -321,7 +346,7 @@ def open_access(args: argparse.Namespace) -> tuple[nsa.Access, nsa.PortForward |
     if args.url is not None:
         return nsa.from_url(args.url, args.health_url), None
     if args.docker is not None:
-        access = nsa.from_docker(args.docker)
+        access = nsa.from_docker(args.docker, keyed=args.api_key_env is not None)
     else:
         access, forward = nsa.from_k8s(args.k8s, args.context, args.namespace,
                                        wait=float(args.wait_ready or 0.0))
@@ -366,6 +391,18 @@ def read_key(
                 "itself. A --dry-run needs no key",
             )
     return None, "none"
+
+
+def key_in_clear(url: str) -> bool:
+    """Whether a key sent to `url` crosses the network unencrypted: plain http to a host that is
+    not this machine. https encrypts it. This machine (nsc.is_loopback) is the name localhost,
+    127.0.0.0/8 and ::1, also in the forms the connection reads as one (127.1,
+    ::ffff:127.0.0.1), so the script's kubectl port-forward too, and 0.0.0.0 and ::, which
+    connect to it. A *.localhost name and a host with a final dot (127.0.0.1., localhost.) are
+    other hosts here, though they skip the proxy: the resolver may look them up in DNS."""
+    host = nsc.connect_host(url)
+    local = nsc.is_loopback(url) and not host.endswith((".", ".localhost"))
+    return urllib.parse.urlsplit(url).scheme.lower() != "https" and not local
 
 
 # --- run: identify the target -------------------------------------------------------------------
@@ -433,15 +470,20 @@ def tier_b_signals(access: nsa.Access, warnings: list[str]) -> dict[str, Any]:
     effective = access.effective_passthrough
     if effective == nsa.UNKNOWN:
         warnings.append(
-            "NIM_PASSTHROUGH_ARGS comes from a ConfigMap or a Secret, which is not read; whether "
-            "it replaced the image default is unknown."
+            "NIM_PASSTHROUGH_ARGS comes from a ConfigMap or a Secret (valueFrom), or may come from "
+            "one (envFrom), which is not read; whether it replaced the image default is unknown."
         )
         return nf.tier_b(None, None, access.effective_args)
     if access.place == "docker" and effective is not None:
         # docker merges the image environment into the container's: its value is the image
-        # default unless -e replaced it. Unknown default: nothing can be said about an override.
+        # default unless -e replaced it, and the NIM runs with it either way.
         if default is None:
-            return nf.tier_b(None, None, access.effective_args)
+            # Unknown default: the parser flags the value turns on still count, but nothing is
+            # said about the image default, or whether -e set or replaced the value.
+            seen = nf.tier_b(None, effective, access.effective_args)
+            signals = nf.tier_b(None, None, access.effective_args)
+            signals.update({key: seen[key] for key in IN_EFFECT})
+            return signals
         if effective == default:
             effective = None
     return nf.tier_b(default, effective, access.effective_args)
@@ -644,6 +686,10 @@ class Run:
             facts["target"] = self.target
         if self.results:
             facts["results"] = [summary_result(r) for r in self.results]
+        # the run's warnings so far, such as a key sent over plain http (check_cleartext)
+        warnings = warnings_of({"warnings": self.warnings, "results": self.results})
+        if warnings:
+            facts["warnings"] = warnings
         return facts
 
     def access_facts(self) -> dict[str, Any]:
@@ -666,26 +712,32 @@ class Run:
             port_forward=self.forward is not None,
         )
 
-    def follow_forward(self) -> None:
+    def follow_forward(self) -> bool:
         """Before each check: a stopped port-forward is restarted once (port_forward_lost the
-        second time), and the endpoint follows its local port."""
+        second time), and the endpoint follows its local port. True when this call restarted
+        it: the next request through it then counts as the first."""
         if self.forward is None or self.ep is None or self.access is None:
-            return
+            return False
+        before = getattr(self.forward, "restarts", 0)
         self.forward.ensure()
         self.ep.base = self.access.url
         health = self.access.health_url
         self.ep.health_base = health if health and health != self.access.url else None
+        return getattr(self.forward, "restarts", 0) != before
 
-    def settle_forward(self, result: dict[str, Any] | None) -> None:
+    def settle_forward(self, result: dict[str, Any] | None) -> bool:
         """After a check whose requests got no answer through the port-forward: kubectl closes
         the connection first and exits a moment later, so wait for it (PortForward.settle);
-        the next check's follow_forward then restarts it instead of using its dead port."""
+        the next check's follow_forward then restarts it instead of using its dead port. True
+        when kubectl exited: the forward was lost during this check."""
         if self.forward is None or result is None:
-            return
+            return False
         if result.get("status") != nc.FAIL or result.get("reason") not in FORWARD_LOSS:
-            return
-        if self.forward.settle():
-            result.setdefault("warnings", []).append(FORWARD_LOST)
+            return False
+        if not self.forward.settle():
+            return False
+        result.setdefault("warnings", []).append(FORWARD_LOST)
+        return True
 
     def execute(self) -> NoReturn:
         args = self.args
@@ -698,25 +750,37 @@ class Run:
             self.access, self.forward = open_access(args)
             self.ep = self.endpoint(key)
             if key:
-                self.warn_cleartext()
+                self.check_cleartext()
             self.probe_and_plan()
         finally:
             if self.forward is not None:
                 self.forward.stop()
         raise AssertionError("unreachable")  # probe_and_plan always emits
 
-    def warn_cleartext(self) -> None:
-        """A warning when the key goes over plain http to a host that is not this machine. The
-        key goes only to the scheme, host and port of the URL (nc.Endpoint.headers_for), so a
-        health URL elsewhere gets neither the key nor a warning."""
+    def check_cleartext(self) -> None:
+        """Before any request, when a key is set: a URL that would send it over plain http to a
+        host that is not this machine (key_in_clear) is refused, key_over_plain_http (exit 2),
+        unless --allow-plain-http-key; then the run keeps a warning, in facts.warnings however
+        it ends (partial_facts too) and in results.json and report.md when it writes them.
+        The key goes only to the scheme, host and port of the URL (nc.Endpoint.headers_for), so
+        a health URL elsewhere gets no key and is not checked."""
         assert self.access is not None
         url = self.access.url
-        if url.startswith("http://") and not nsc.is_loopback(url):
-            host = urllib.parse.urlsplit(url).hostname or "?"
-            text = (f"The key goes to {host} over plain http, so anyone on the network path can "
-                    "read it; use an https URL.")
-            self.warnings.append(text)
-            nsc.log(f"nim-smoke-check: warning: {text}")
+        if not key_in_clear(url):
+            return
+        host = urllib.parse.urlsplit(url).hostname or "?"
+        if not self.args.allow_plain_http_key:
+            raise nsc.ScriptError(
+                "key_over_plain_http",
+                f"the key would go to {host} over plain http, so anyone on the network path "
+                "could read it; the run stopped before any request",
+                PLAIN_HTTP_FIX,
+                nsc.EXIT_INPUT,
+            )
+        text = (f"The key goes to {host} over plain http (--allow-plain-http-key), so anyone on "
+                "the network path can read it; use an https URL.")
+        self.warnings.append(text)
+        nsc.log(f"nim-smoke-check: warning: {text}")
 
     def health_result(self, selected: tuple[str, ...]) -> dict[str, Any] | None:
         if "health" not in selected:
@@ -740,6 +804,9 @@ class Run:
         nsc.log(f"nim-smoke-check: {access.place} {access.url} ({access.how})")
         health = self.health_result(selected)
         self.settle_forward(health)
+        if (self.inputs["wait"] > 0 and not args.dry_run and health is not None
+                and health.get("status") == nc.FAIL and health.get("reason") in NOT_READY):
+            self.stop_not_ready(health)
         self.follow_forward()
         models, chosen, cards = nc.check_models(ep, args.model, self.ev)
         self.model = chosen
@@ -800,6 +867,19 @@ class Run:
             self.finish(stopped=None)
         self.run_checks(plan, health, models.as_dict())
 
+    def stop_not_ready(self, health: dict[str, Any]) -> NoReturn:
+        """--wait-ready ended and the NIM still answers that it is not ready (or not live): no
+        other check runs, as each would fail on that, not on a feature. The run ends as
+        checks_failed with health, its evidence and the checks not run."""
+        self.results = [health]
+        not_run = self.not_run()
+        self.warnings.append(
+            f"--wait-ready {self.inputs['wait']:g} ended and health still fails "
+            f"({health.get('reason')}), so these checks did not run: "
+            f"{', '.join(not_run) or 'none'}."
+        )
+        self.finish(None, not_run=not_run)
+
     def emit_plan(self, plan: Mapping[str, Any]) -> NoReturn:
         assert self.access is not None
         out = self.inputs["out"] or nsc.default_out_dir(self.model, self.now)
@@ -842,7 +922,8 @@ class Run:
             testing = entry.get("decision") == "test"
             if testing and halted is None:
                 try:
-                    self.follow_forward()
+                    if self.follow_forward():
+                        posted = False  # a restarted forward: its first POST counts as the first
                 except nsc.ScriptError as exc:
                     halted = exc
             if testing and halted is not None:
@@ -853,7 +934,11 @@ class Run:
             self.results.append(result.as_dict())
             if not testing or result.attempts == 0:
                 continue
-            self.settle_forward(self.results[-1])
+            if self.settle_forward(self.results[-1]):
+                # kubectl exited: the forward was lost, not the NIM's answer. The next check
+                # restarts it, and its POST counts as the first
+                posted = False
+                continue
             if not posted and result.status == nc.FAIL and result.reason in UNREACHABLE:
                 stopped = result.reason
                 break
@@ -1101,7 +1186,8 @@ def cmd_features(args: argparse.Namespace) -> None:
 
 def load_results(folder: str) -> dict[str, Any]:
     """results.json of a finished run: a regular file of at most 20 MB, not a symlink, with
-    this skill's schema."""
+    this skill's schema, as facts_of reads it: each result an object, and its warnings and
+    known_issues, and the run's warnings, lists when they are set."""
     path = Path(folder).expanduser() / RESULTS_FILE
     fix = "Pass the --out folder of a finished run (it holds results.json)"
     if path.is_symlink() or not path.is_file():
@@ -1118,6 +1204,13 @@ def load_results(folder: str) -> dict[str, Any]:
         raise bad_input(f"{path} is not a nim-smoke-check results file", fix)
     if not isinstance(doc.get("results"), list):
         raise bad_input(f"{path} has no results list", fix)
+    if not isinstance(doc.get("warnings") or [], list):
+        raise bad_input(f"{path} has warnings that are not a list", fix)
+    for number, result in enumerate(doc["results"], 1):
+        if not (isinstance(result, dict) and all(
+            isinstance(result.get(key) or [], list) for key in ("warnings", "known_issues")
+        )):
+            raise bad_input(f"{path}: result {number} is not a check result", fix)
     return doc
 
 
@@ -1162,7 +1255,7 @@ def build_parser() -> argparse.ArgumentParser:
     where.add_argument("--docker", metavar="NAME", help="a NIM container on this machine")
     where.add_argument("--k8s", metavar="KIND/NAME",
                        help="nimservice/NAME, helm/RELEASE, svc/NAME or pod/NAME")
-    run.add_argument("--context", metavar="CTX", help="the kubeconfig context (with --k8s)")
+    run.add_argument("--context", metavar="CTX", help="the kube context (with --k8s)")
     run.add_argument("--namespace", metavar="NS", help="the namespace (with --k8s)")
     run.add_argument("--model", metavar="ID", help="the served model id to test")
     run.add_argument("--image", metavar="IMAGE",
@@ -1171,6 +1264,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api-key-env", metavar="NAME",
                      help="the NAME of the environment variable that holds the key, never the "
                      "key itself")
+    run.add_argument("--allow-plain-http-key", action="store_true",
+                     help="send the key over plain http to a host that is not this machine (a "
+                     "private gateway), only once the user agrees; without it such a run stops "
+                     "before any request (key_over_plain_http). The run keeps a warning")
     run.add_argument("--health-url", metavar="URL", help="the base URL of the health routes")
     run.add_argument("--ca-file", metavar="FILE", help="a PEM file of the endpoint's CA")
     run.add_argument("--client-cert", metavar="FILE", help="a PEM client certificate (mTLS)")
@@ -1197,7 +1294,8 @@ def build_parser() -> argparse.ArgumentParser:
                      f"{nc.GET_TIMEOUT:g}")
     run.add_argument("--wait-ready", type=float, default=0.0, metavar="S",
                      help="wait up to S seconds for the NIM to be ready before the checks: on "
-                     "Kubernetes for a Running and Ready pod, then /v1/health/ready is polled")
+                     "Kubernetes for a Running and Ready pod, then /v1/health/ready is polled; "
+                     "a NIM still not ready then gets no other check")
     run.add_argument("--out", metavar="DIR", help="a new or empty private folder")
     run.add_argument("--dry-run", action="store_true",
                      help="print the plan and stop: no POST, no file")

@@ -92,7 +92,7 @@ switches as text:
 | tier | source | how it is used |
 |---|---|---|
 | A | NIM docs for the NIM version: support matrix, per-model guides, model-specific considerations, release notes (support changes, known issues), the 1.15.0 supported-models table, the VLM site pages | decides; an explicit no for this version wins |
-| A | NIM Metadata API `features` for the exact tag (`tool_calling`, `parallel_tool_calling`) | decides when present; absent means unknown; empty today |
+| A | NIM Metadata API `features` for the exact tag (`tool_calling`, `parallel_tool_calling`) | decides when present, but its yes does not override a no in the record; absent means unknown; empty today |
 | B | the image's default `NIM_PASSTHROUGH_ARGS` against the deployment's effective value and container arguments | live signal (`tier_b`): parser on by default, or dropped by an override |
 | C | the hosted endpoint spec of build.nvidia.com | information only; the table does not use it |
 | D | upstream hints: model cards, NGC descriptions, vLLM and SGLang docs | a D yes alone never makes tools or image testable; a D no can support not applicable; reasoning switches and sampling may come from the model card when the NIM docs are silent |
@@ -134,7 +134,7 @@ Never invent a quote. When no page states a value, set it to `unknown` and expla
 | chat, stream, json_schema, concurrency | always | `out_of_scope`; a documented no (`not_documented_for_model`); NIM LLM 1.x (not a VLM NIM's own 1.x releases) with pipeline parallelism above 1 for json_schema (`pipeline_parallel_unsupported`; when no profile name shows `pp<N>`, as a 1.x `/v1/metadata` gives only the profile id, the check runs and the plan warns once) |
 | tools | documented yes or conflict, the Metadata API, or an agent URL | `no_capability_record`, `not_documented`, `not_documented_for_model`, `pipeline_parallel_unsupported`, `out_of_scope` |
 | tools_stream, tools_none | tools is tested and the record does not say no | as tools, or `not_documented_for_model` |
-| tools_parallel | `parallel: yes` or an agent URL | `information_only`, `not_documented`, `not_documented_for_model` |
+| tools_parallel | tools is tested and `parallel: yes`, or `--documented tools_parallel=URL`: that URL is enough on its own for a model with no record or with tool calling `unknown`, and it does not make the other tool checks run | as tools, or `information_only` |
 | reasoning_on | a reasoning model with an on switch (or reasoning on by default) | `no_capability_record`, `not_a_reasoning_model`, `reasoning_not_detectable`, `no_documented_switch`, `not_enabled_in_deployment`, `out_of_scope` |
 | reasoning_off | a documented off switch | `always_on`, `no_documented_switch`, as reasoning_on |
 | reasoning_off_stream | reasoning off is tested and `prefills_off` is true | `no_prefilled_think_block`, as reasoning off |
@@ -216,7 +216,9 @@ exact id belongs to one family, and no pattern may match another family's ids: `
 refuses the table otherwise. Overrides whose `ids` or `patterns` match the image, the served id or
 the root are applied to a copy of the record. An override that sets a feature's main value
 (`documented`, or `default` for reasoning) replaces that feature's sources; otherwise its sources
-are added.
+are added. A `null` in an override removes that key, `sources` and `conflicts` too. An override's
+`ids`, when present, is a non-empty list of model ids; leave it out when the override has
+`patterns` only.
 
 On NIM 1.x the image decides some features: the model's own container turns tool calling on by
 itself, the multi-LLM NIM (`nvcr.io/nim/nvidia/llm-nim`) serves the same ids with tool calling
@@ -235,8 +237,10 @@ its own releases (VLM NIM 1.7.0), so a 1.x tag on a vlm record skips them.
    and the tier.
 3. Add the record, or change it, in `scripts/model_features.json`. Put a model that differs from
    its family under `overrides`.
-4. Validate: `python3 -I scripts/nsc_features.py --check` must print `"ok": true`, and the tests
-   must pass: `python3 -m pytest -q -p no:cacheprovider -o addopts="" tests/test_nsc_features.py`.
+4. Validate from the project root, with the real skill folder for `<SKILL_DIR>` (SKILL.md):
+   `python3 -I "<SKILL_DIR>/scripts/nsc_features.py" --check` must print `"ok": true`, and the
+   tests must pass:
+   `python3 -m pytest -q -p no:cacheprovider -o addopts="" "<SKILL_DIR>/tests/test_nsc_features.py"`.
 5. Add the model's served id and NGC repository to the matching tests, and a plan test when the
    record has a new kind of decision.
 

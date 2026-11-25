@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -277,16 +278,6 @@ def test_run_refuses_a_named_key_variable_that_is_not_set(tmp_path: Path) -> Non
 HOSTED = "https://integrate.api.nvidia.com/v1"
 
 
-@pytest.fixture
-def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Any name lookup or connection fails the test: the hosted API is never reached."""
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("no network in this test")
-
-    monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(socket, "create_connection", refuse)
-
-
 def test_a_hosted_run_without_a_key_is_refused_before_any_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     no_network: None,
@@ -332,12 +323,15 @@ def test_an_unset_key_variable_for_the_hosted_api_is_never_left_out(
     assert code == 2 and "leave out --api-key-env" in payload["errors"][0]["fix"]
 
 
-def test_hosted_concurrency_stays_at_4(no_network: None) -> None:
+def test_hosted_concurrency_stays_at_4(tmp_path: Path, no_network: None) -> None:
     """docs-12: the hosted API's rate limits apply to the concurrency check, so more than 4 at
-    once is concurrency_too_high there (exit 2, before any request); up to 8 elsewhere."""
+    once is concurrency_too_high there (exit 2, before any request); up to 8 elsewhere. Every
+    run names an --out under tmp_path, so validate never checks the home folder's cache."""
+    out = ["--out", str(tmp_path / "out")]
     for value, code in (("5", "concurrency_too_high"), ("8", "concurrency_too_high"),
                         ("4", None), ("1", None)):
-        args = nimsmoke.build_parser().parse_args(["run", "--url", HOSTED, "--concurrency", value])
+        args = nimsmoke.build_parser().parse_args(["run", "--url", HOSTED, "--concurrency", value,
+                                                   *out])
         if code is None:
             assert nimsmoke.validate(args)["hosted"] is True
             continue
@@ -346,7 +340,7 @@ def test_hosted_concurrency_stays_at_4(no_network: None) -> None:
         assert (info.value.code, info.value.exit_code) == (code, nsc.EXIT_INPUT), value
         assert "hosted API" in info.value.message and "nim-benchmark" in info.value.fix
     args = nimsmoke.build_parser().parse_args(["run", "--url", "http://127.0.0.1:9",
-                                               "--concurrency", "8"])
+                                               "--concurrency", "8", *out])
     assert nimsmoke.validate(args)["hosted"] is False
 
 
@@ -424,6 +418,10 @@ def test_model_ambiguous_is_exit_3_and_names_the_served_models(tmp_path: Path) -
         assert nim.posts() == []
     assert (code, payload["state"], payload["next"]) == (3, "precondition", "ask_user")
     assert payload["errors"][0]["code"] == "model_ambiguous"
+    # the fix tells the agent to test only the ids the user picks, and none when they do not know
+    fix = payload["errors"][0]["fix"]
+    assert "--model ID for each id they pick" in fix, fix
+    assert fix.endswith("if they do not know, test none"), fix
     assert set(payload["facts"]["served_models"]) == {LLAMA, "meta/llama-3.3-70b-instruct"}
     assert not (tmp_path / "out").exists()
 
@@ -496,6 +494,34 @@ def test_no_answer_to_the_first_post_stops_the_run_as_endpoint_unreachable(
 
 
 @pytest.mark.parametrize(
+    ("knobs", "reason"),
+    [
+        ({"health": "loading"}, "not_ready"),  # /v1/health/ready answers 503 all along
+        ({"routes": {"/v1/health/live": (500, {"detail": "engine down"})}}, "not_live"),
+    ],
+)
+def test_wait_ready_that_ends_with_the_nim_not_ready_runs_no_other_check(
+    tmp_path: Path, knobs: dict[str, Any], reason: str
+) -> None:
+    """--wait-ready asks for a ready NIM before the checks. When the wait ends and the NIM
+    still answers that it is not ready (or not live), no other check runs: each would fail on
+    that, not on a feature. health keeps its result and evidence; the rest is in not_run."""
+    out = tmp_path / "out"
+    with kit.FakeNim(LLAMA, **knobs) as nim:
+        code, payload, _ = smoke(nim, out, "--wait-ready", "1")
+        assert nim.posts() == [] and nim.gets("/v1/models") == []
+    assert (code, payload["state"], payload["next"]) == (4, "failed", "report"), payload
+    assert payload["errors"][0]["code"] == "checks_failed"
+    assert statuses(payload) == {"health": ("fail", reason)}
+    doc = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert doc["not_run"] == [check for check in nf.DEFAULT_CHECKS if check != "health"]
+    assert doc["results"][0]["evidence"]
+    assert all((out / path).is_file() for path in doc["results"][0]["evidence"])
+    assert any(text.startswith("--wait-ready 1 ended") and "did not run: models, chat" in text
+               for text in payload["facts"]["warnings"])
+
+
+@pytest.mark.parametrize(
     ("extra", "code_word"),
     [
         (["--concurrency", "9"], "concurrency_too_high"),
@@ -524,12 +550,15 @@ def test_bad_input_is_exit_2_before_any_request(
         assert "nim-benchmark" in payload["errors"][0]["fix"]
 
 
+PASSWORD_SLOT = "{password}"  # a random value replaces it at run time: no password in the repo
+
+
 @pytest.mark.parametrize(
     "argv",
     [
         ["run"],
         ["run", "--url", "ftp://127.0.0.1:8000"],
-        ["run", "--url", "http://smokeuser:Pw4smoke@127.0.0.1:8000"],
+        ["run", "--url", f"http://smokeuser:{PASSWORD_SLOT}@127.0.0.1:8000"],
         ["run", "--url", "http://127.0.0.1:8000", "--docker", "llama"],
         ["run", "--k8s", "nimservice/llama"],
         ["run", "--url", "http://127.0.0.1:8000", "--warp"],
@@ -538,9 +567,12 @@ def test_bad_input_is_exit_2_before_any_request(
     ],
 )
 def test_bad_flags_are_bad_input(argv: list[str]) -> None:
-    code, payload, _ = kit.run_cli("nimsmoke.py", *argv)
+    """Bad flags are bad_input; a URL with a password is refused without showing it."""
+    password = secrets.token_hex(8)
+    code, payload, stderr = kit.run_cli("nimsmoke.py",
+                                        *(arg.replace(PASSWORD_SLOT, password) for arg in argv))
     assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
-    assert "Pw4smoke" not in json.dumps(payload)
+    assert password not in json.dumps(payload) + stderr
 
 
 def test_results_json_report_md_and_evidence(tmp_path: Path) -> None:
@@ -610,6 +642,37 @@ def test_report_reprints_a_finished_run(tmp_path: Path) -> None:
     (tmp_path / "other" / "results.json").write_text('{"schema": "x"}', encoding="utf-8")
     code, other, _ = kit.run_cli("nimsmoke.py", "report", str(tmp_path / "other"))
     assert (code, other["errors"][0]["code"]) == (2, "bad_input")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"results": [None]},
+        {"results": ["chat"]},
+        {"results": [{"id": "chat", "status": "pass", "warnings": 5}]},
+        {"results": [{"id": "chat", "status": "fail", "reason": "x", "known_issues": 5}]},
+        {"results": [], "warnings": 5},
+    ],
+)
+def test_report_refuses_results_that_are_not_check_results(
+    tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    """A results.json with this skill's schema whose results (or warnings) cannot be read as a
+    run's is bad input (exit 2), never an internal error; a partial report with only some of
+    the keys of a result still reads back."""
+    folder = tmp_path / "run"
+    folder.mkdir()
+    doc = {"schema": nimsmoke.RESULTS_SCHEMA, "state": "interrupted", **fields}
+    (folder / "results.json").write_text(json.dumps(doc), encoding="utf-8")
+    code, payload, stderr = kit.run_cli("nimsmoke.py", "report", str(folder))
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_input"), payload
+    assert "Traceback" not in stderr
+    doc["results"], doc["warnings"] = [{"id": "health", "status": "pass"}], None
+    (folder / "results.json").write_text(json.dumps(doc), encoding="utf-8")
+    code, payload, _ = kit.run_cli("nimsmoke.py", "report", str(folder))
+    assert (code, payload["state"]) == (0, "interrupted"), payload
+    assert payload["facts"]["counts"]["pass"] == 1
+    assert payload["facts"]["results"][0]["id"] == "health"
 
 
 def test_run_refuses_an_out_folder_that_is_not_empty(tmp_path: Path) -> None:
@@ -806,6 +869,53 @@ def test_run_on_kubernetes_reads_a_local_image_default_only_by_the_pods_digest(
         assert tier_b["image_default_known"] is False and payload["facts"]["handoff"] is None
 
 
+def test_run_on_docker_keeps_the_containers_parser_flags_when_the_image_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    """Tier B: the container's NIM_PASSTHROUGH_ARGS turns on the reasoning parser of Kimi K3.1
+    Pro (opt-in for this model), and the image default cannot be read. The NIM runs with the
+    container's value either way, so reasoning_on runs; nothing is claimed about the image
+    default or whether -e replaced it."""
+    kimi = "moonshotai/kimi-k3.1-pro"
+    image = f"nvcr.io/nim/{kimi}:2.1.5"
+    with kit.FakeNim(kimi, reasoning="always") as nim:
+        record = kit.docker_container("kimi", image, host_port=nim.port,
+                                      env={"NIM_PASSTHROUGH_ARGS": "--reasoning-parser kimi_k3"})
+        tools = kit.make_fake_tools(tmp_path, docker_fixtures={
+            "container inspect kimi": record,
+            "context inspect": kit.docker_context(),
+            "image inspect": kit.ToolReply(stderr="Error: No such image\n", exit=1),
+        })
+        code, payload, _ = kit.run_cli(
+            "nimsmoke.py", "run", "--docker", "kimi", "--checks", "health,models,reasoning_on",
+            "--out", str(tmp_path / "out"), env=tools.env({"DOCKER_HOST": ""}),
+        )
+    assert (code, payload["state"]) == (0, "passed"), payload
+    tools.assert_read_only()
+    assert any(argv[:2] == ["image", "inspect"] for argv in tools.argvs("docker"))
+    assert payload["facts"]["target"]["record"] == "kimi-k3.1-pro"
+    assert statuses(payload)["reasoning_on"] == ("pass", "ok")
+    tier_b = payload["facts"]["target"]["tier_b"]
+    assert tier_b["image_default_known"] is False
+    assert tier_b["set_in_deployment"] is False and tier_b["overridden"] is False
+
+
+def test_tier_b_with_an_unread_passthrough_takes_only_the_arguments() -> None:
+    """A pod's NIM_PASSTHROUGH_ARGS that comes from a ConfigMap or a Secret (valueFrom), or that
+    envFrom may set, is unknown: tier B takes no image default and no deployment value, only the
+    container arguments, and the warning names both ways the value is hidden."""
+    access = nsa.Access("kubernetes", "http://127.0.0.1:8000", None, "port-forward",
+                        effective_passthrough=nsa.UNKNOWN, config_known=True,
+                        effective_args=["--reasoning-parser", "kimi_k3"])
+    warnings: list[str] = []
+    signals = nimsmoke.tier_b_signals(access, warnings)
+    assert signals == nf.tier_b(None, None, access.effective_args)
+    assert signals["reasoning_parser_in_deployment"] == "kimi_k3"
+    assert signals["set_in_deployment"] is False and signals["image_default_known"] is False
+    assert len(warnings) == 1
+    assert "(valueFrom)" in warnings[0] and "(envFrom)" in warnings[0]
+
+
 def test_run_on_docker_with_an_unpublished_health_port(tmp_path: Path) -> None:
     """NIM_HEALTH_PORT moved the health routes to a port the container does not publish: health
     is not applicable with its own reason and nothing is probed; with --wait-ready the run
@@ -922,6 +1032,30 @@ def test_a_forward_lost_during_a_check_is_restarted_before_the_next(tmp_path: Pa
     assert len([c for c in tools.calls("kubectl") if c["verb"] == "port-forward"]) >= 2
 
 
+def test_a_forward_lost_on_the_first_chat_request_is_restarted_before_the_next(
+    tmp_path: Path,
+) -> None:
+    """access-2: the forward breaks on the first chat request and kubectl exits. That is the
+    forward, not the NIM, so the run does not stop as on a first request with no answer: the
+    next check restarts the forward, and every check after it passes."""
+    with kit.FakeNim(LLAMA) as nim:
+        # 9 connections come first (the start's and each check's connect probe, health, models
+        # and the GET probes); the first forward drops the 10th, the chat request
+        tools = kit.make_fake_tools(tmp_path, operator_fixtures(
+            kit.port_forward_to(nim, lost_after=9)))
+        code, payload, _ = k8s_smoke(tools, tmp_path / "out")
+    tools.assert_read_only()
+    found = statuses(payload)
+    assert found["chat"] == ("fail", "endpoint_unreachable"), payload
+    for check in ("stream", "json_schema", "concurrency"):
+        assert found[check] == ("pass", "ok"), (check, found)
+    assert (code, payload["state"], payload["errors"][0]["code"]) == (4, "failed",
+                                                                      "checks_failed")
+    assert payload["facts"]["access"]["port_forward"]["restarts"] == 1
+    assert any(text.startswith("chat: The port-forward stopped during this check")
+               for text in payload["facts"]["warnings"])
+
+
 def test_a_forward_that_cannot_restart_keeps_the_results_that_ran(tmp_path: Path) -> None:
     """access-4: the forward is lost mid-run and the pod is gone, so the restart fails
     (pod_not_ready). The checks that ran keep their results.json, report.md and evidence, the
@@ -1000,6 +1134,138 @@ def test_a_forward_lost_twice_keeps_the_results_that_ran(
     assert (out / "evidence" / "chat-1.json").is_file() and (out / "report.md").is_file()
 
 
+@pytest.mark.parametrize("kubectl_exited", [False, True])
+def test_no_answer_to_the_first_post_through_a_forward_stops_while_kubectl_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    kubectl_exited: bool,
+) -> None:
+    """No answer to the first chat request through the port-forward stops the run, as on a URL,
+    while kubectl still runs: the NIM did not answer. When kubectl exited, the forward was
+    lost: the next check restarts it (ensure) and the run goes on."""
+    calls: list[str] = []
+
+    def no_answer_first(check: str, *args: Any, **options: Any) -> nc.Result:
+        calls.append(check)
+        if len(calls) == 1:
+            return nc.Result(check, nc.FAIL, "endpoint_unreachable", "no answer: reset",
+                             attempts=1)
+        return nc.Result(check, nc.PASS, nc.OK, "HTTP 200", attempts=1)
+
+    with kit.FakeNim(LLAMA) as nim:
+        stub = StubForward(AssertionError("the forward is never lost twice here"), fail_at=99)
+        monkeypatch.setattr(stub, "settle", lambda timeout=None: kubectl_exited)
+        monkeypatch.setattr(nimsmoke, "open_access",
+                            lambda args: (nsa.from_url(nim.url), stub))
+        monkeypatch.setattr(nimsmoke.nc, "run_check", no_answer_first)
+        checks = "health,models,chat,stream,json_schema"
+        with pytest.raises(SystemExit) as info:
+            nimsmoke.main(["run", "--url", nim.url, "--checks", checks, "--out",
+                           str(tmp_path / "out")])
+    payload = json.loads(capsys.readouterr().out)
+    if kubectl_exited:
+        assert calls == ["chat", "stream", "json_schema"]
+        assert stub.calls == 5, "an ensure before each check: health, models and three POSTs"
+        assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (
+            4, "failed", "checks_failed")
+    else:
+        assert calls == ["chat"], "the run stops after the first chat request"
+        assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (
+            4, "unreachable", "endpoint_unreachable")
+
+
+@pytest.mark.parametrize(
+    ("reason", "state", "code"),
+    [
+        ("endpoint_unreachable", "unreachable", "endpoint_unreachable"),
+        ("timeout", "timeout", "first_request_timeout"),
+    ],
+)
+def test_no_answer_to_the_first_post_after_a_forward_restart_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    reason: str, state: str, code: str,
+) -> None:
+    """The chat request is answered, then kubectl exits during stream. The next check restarts
+    the forward and its POST counts as the first: no answer to it while kubectl runs stops the
+    run there, so the checks after it do not each wait out their full budget."""
+    calls: list[str] = []
+
+    def chat_then_no_answer(check: str, *args: Any, **options: Any) -> nc.Result:
+        calls.append(check)
+        if check == "chat":
+            return nc.Result(check, nc.PASS, nc.OK, "HTTP 200", attempts=1)
+        return nc.Result(check, nc.FAIL, reason, "no answer", attempts=1)
+
+    exited = iter([True])  # kubectl exits during stream; the restarted one keeps running
+    with kit.FakeNim(LLAMA) as nim:
+        stub = StubForward(AssertionError("the forward is never lost twice here"), fail_at=99)
+        monkeypatch.setattr(stub, "settle", lambda timeout=None: next(exited, False))
+        monkeypatch.setattr(nimsmoke, "open_access",
+                            lambda args: (nsa.from_url(nim.url), stub))
+        monkeypatch.setattr(nimsmoke.nc, "run_check", chat_then_no_answer)
+        checks = "health,models,chat,stream,json_schema,concurrency"
+        with pytest.raises(SystemExit) as info:
+            nimsmoke.main(["run", "--url", nim.url, "--checks", checks, "--out",
+                           str(tmp_path / "out")])
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == ["chat", "stream", "json_schema"], "the first POST after the restart stops"
+    assert stub.calls == 5, "an ensure before each check: health, models and three POSTs"
+    assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (4, state, code)
+    assert any(text.startswith("stream: The port-forward stopped during this check")
+               for text in payload["facts"]["warnings"])
+
+
+class RestartingForward(StubForward):
+    """A port-forward that kubectl restarts on its `restart_at`-th ensure() call."""
+
+    def __init__(self, restart_at: int) -> None:
+        super().__init__(AssertionError("the forward is never lost twice here"), fail_at=99)
+        self.restart_at, self.restarts = restart_at, 0
+
+    def ensure(self) -> int:
+        port = super().ensure()
+        if self.calls == self.restart_at:
+            self.restarts += 1
+        return port
+
+
+@pytest.mark.parametrize(
+    ("reason", "state", "code"),
+    [
+        ("endpoint_unreachable", "unreachable", "endpoint_unreachable"),
+        ("timeout", "timeout", "first_request_timeout"),
+    ],
+)
+def test_no_answer_after_a_restart_between_checks_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    reason: str, state: str, code: str,
+) -> None:
+    """The chat request is answered, then kubectl exits between checks, so the next check's
+    ensure() restarts the forward before it sends anything. That check's POST counts as the
+    first: no answer to it while kubectl runs stops the run there, so the checks after it do
+    not each wait out their full budget."""
+    calls: list[str] = []
+
+    def chat_then_no_answer(check: str, *args: Any, **options: Any) -> nc.Result:
+        calls.append(check)
+        if check == "chat":
+            return nc.Result(check, nc.PASS, nc.OK, "HTTP 200", attempts=1)
+        return nc.Result(check, nc.FAIL, reason, "no answer", attempts=1)
+
+    with kit.FakeNim(LLAMA) as nim:
+        stub = RestartingForward(restart_at=4)  # ensure() before health, models, chat, stream
+        monkeypatch.setattr(nimsmoke, "open_access",
+                            lambda args: (nsa.from_url(nim.url), stub))
+        monkeypatch.setattr(nimsmoke.nc, "run_check", chat_then_no_answer)
+        checks = "health,models,chat,stream,json_schema,concurrency"
+        with pytest.raises(SystemExit) as info:
+            nimsmoke.main(["run", "--url", nim.url, "--checks", checks, "--out",
+                           str(tmp_path / "out")])
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == ["chat", "stream"], "the first POST after the restart stops the run"
+    assert (stub.restarts, stub.calls) == (1, 4)
+    assert (info.value.code, payload["state"], payload["errors"][0]["code"]) == (4, state, code)
+
+
 def test_wait_ready_on_kubernetes_waits_for_a_ready_pod(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1066,6 +1332,36 @@ def test_an_unexpected_error_still_prints_one_object_and_keeps_the_evidence(
     assert any("did not run: stream, json_schema" in text for text in payload["facts"]["warnings"])
     code, again, _ = kit.run_cli("nimsmoke.py", "report", str(out))
     assert (code, again["facts"]["run_state"]) == (0, "internal_error")
+
+
+def test_evidence_that_a_failed_write_left_out_is_written_by_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Writing the evidence fails part way (a full disk, say) after the first files were
+    written: the run stops on that error, and the retry that keeps the results writes the files
+    that were not written yet, so every evidence file results.json names exists."""
+    real = nsc.write_json_file
+    failed: list[str] = []
+
+    def full_disk_once(path: Path, obj: Any) -> None:
+        if Path(path).name == "chat-1.json" and not failed:
+            failed.append(str(path))
+            raise OSError(28, "No space left on device")
+        real(path, obj)
+
+    monkeypatch.setattr(nsc, "write_json_file", full_disk_once)
+    out = tmp_path / "out"
+    with kit.FakeNim(LLAMA) as nim, pytest.raises(SystemExit) as info:
+        nimsmoke.main(["run", "--url", nim.url, "--checks", "health,models,chat,stream",
+                       "--out", str(out)])
+    payload = json.loads(capsys.readouterr().out)
+    assert failed, "the write of chat-1.json failed once"
+    assert (info.value.code, payload["errors"][0]["code"]) == (4, "internal_error")
+    assert str(out.resolve()) in payload["errors"][0]["message"]
+    doc = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    named = [path for result in doc["results"] for path in result["evidence"]]
+    assert "evidence/health-1.json" in named and "evidence/chat-1.json" in named
+    assert [path for path in named if not (out / path).is_file()] == []
 
 
 def test_features_and_report_turn_an_unexpected_error_into_one_object(

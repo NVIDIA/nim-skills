@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -57,6 +58,10 @@ PREFIXED_KEYS = (
     "gw" + "_prod_" + "Kp4" * 13 + "a",  # a gateway's prefix and a 40-character body
 )
 PASSWORD = "pw" + "-" + "Qz7" * 6
+# A password with a quote, a backslash and a letter that is not ASCII: JSON writes each escaped.
+ESCAPED_PASSWORD = "pw" + '"' + "\\" + "ö" + "Qz7" * 4
+# A value of no known shape, given to a credential flag in the scrubber tests.
+FLAG_SECRET = "Qz7" + "-plain" * 2
 
 # --- helpers ------------------------------------------------------------------------------------
 
@@ -525,6 +530,26 @@ def test_read_key_refuses_a_value_a_header_cannot_carry(
     assert GATEWAY_KEY not in scrubber.scrub(f"x {GATEWAY_KEY}\nsecond-line-{RANDOM_KEY}")
 
 
+def test_read_key_refuses_a_key_too_short_to_mask(
+    monkeypatch: pytest.MonkeyPatch, scrubber: nsc.Scrubber
+) -> None:
+    """The scrubber skips values shorter than MIN_SECRET (they would mask common words), so a
+    key that short would show wherever an endpoint echoed it: bad_input, before it is sent.
+    A key of MIN_SECRET characters is read and masked."""
+    short = RANDOM_KEY[: nsc.MIN_SECRET - 1]
+    monkeypatch.setenv("NSC_TEST_SHORT", f" {short}\n")
+    with pytest.raises(nsc.ScriptError) as info:
+        nsc.read_key("NSC_TEST_SHORT")
+    refused = info.value
+    assert (refused.code, refused.exit_code) == ("bad_input", nsc.EXIT_INPUT)
+    assert f"shorter than {nsc.MIN_SECRET} characters" in refused.message
+    assert short not in refused.message + refused.fix + str(refused)
+    enough = RANDOM_KEY[: nsc.MIN_SECRET]
+    monkeypatch.setenv("NSC_TEST_SHORT", enough)
+    assert nsc.read_key("NSC_TEST_SHORT") == enough
+    assert scrubber.scrub(f"the gateway said {enough}.") == "the gateway said ***."
+
+
 def test_read_key_refuses_a_key_in_place_of_the_name(scrubber: nsc.Scrubber) -> None:
     with pytest.raises(nsc.ScriptError) as info:
         nsc.read_key(NVAPI_KEY)
@@ -547,7 +572,8 @@ def test_the_scrubber_masks_bearer_tokens(prefix: str) -> None:
 
 def test_the_scrubber_masks_registered_values_also_when_json_escaped() -> None:
     scrubber = nsc.Scrubber()
-    value = 'pa"ss\\wörd-1234'
+    value = ESCAPED_PASSWORD
+    assert json.dumps(value)[1:-1] != value and json.dumps(value, ensure_ascii=False)[1:-1] != value
     scrubber.add(value)
     assert scrubber.scrub(f"x {value} y") == "x *** y"
     assert scrubber.scrub(json.dumps({"k": value})) == '{"k": "***"}'
@@ -565,10 +591,10 @@ def test_the_scrubber_ignores_values_too_short_to_be_keys() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("run --api-key abc123xyz --model m", "run --api-key *** --model m"),
-        ("--hf-token=hf-value-123", "--hf-token=***"),
-        ('--password "two words"', "--password ***"),
-        ("--client-secret 's3cr3t'", "--client-secret ***"),
+        ("run --api-key VALUE --model m", "run --api-key *** --model m"),
+        ("--hf-token=VALUE", "--hf-token=***"),
+        ('--password "VALUE two"', "--password ***"),
+        ("--client-secret 'VALUE'", "--client-secret ***"),
         ("--max-num-batched-tokens 8192", "--max-num-batched-tokens 8192"),
         ("--tokenizer meta/llama", "--tokenizer meta/llama"),
         ("--api-key-env NVIDIA_API_KEY", "--api-key-env NVIDIA_API_KEY"),
@@ -578,7 +604,9 @@ def test_the_scrubber_ignores_values_too_short_to_be_keys() -> None:
     ],
 )
 def test_the_scrubber_masks_the_values_of_credential_flags(text: str, expected: str) -> None:
-    assert nsc.Scrubber().scrub(text) == expected
+    """VALUE stands for FLAG_SECRET, built at run time."""
+    found = nsc.Scrubber().scrub(text.replace("VALUE", FLAG_SECRET))
+    assert found == expected and FLAG_SECRET not in found
 
 
 @pytest.mark.parametrize(
@@ -749,6 +777,41 @@ def test_json_nested_too_deeply_is_not_json(depth: int) -> None:
         assert result.json_body() is None
 
 
+def strict_json(text: str) -> Any:
+    """`text` read as the JSON standard defines it: NaN, Infinity and -Infinity are refused."""
+
+    def refuse(name: str) -> None:
+        raise ValueError(f"{name} is not JSON")
+
+    return json.loads(text, parse_constant=refuse)
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['{"usage": {"prompt_tokens": NaN}}', "[Infinity]", '{"logprob": -Infinity}',
+     '{"n": 1e999}', "[-1E400]"],
+)
+def test_nan_or_infinity_in_a_server_answer_is_not_json(body: str) -> None:
+    """json.loads takes NaN, Infinity, -Infinity and turns 1e999 into an infinity; written back,
+    they made output that JSON readers refuse. A server's answer that holds one is not JSON."""
+    with pytest.raises(ValueError):
+        nsc.parse_json(body)
+    result = nsc.HttpResult(200, {"content-type": "application/json"}, body.encode())
+    assert result.json_body() is None
+    assert nsc.parse_json('{"a": 1.5e300, "b": -0.0, "c": 2}') == {"a": 1.5e300, "b": -0.0, "c": 2}
+
+
+def test_the_output_has_no_nan_or_infinity(capsys: pytest.CaptureFixture[str]) -> None:
+    """A number JSON has no form for, whatever its source, is written as text: stdout and the
+    files stay JSON that any reader takes."""
+    value = {"nan": float("nan"), "big": [float("inf"), -float("inf")], "ok": 1.5}
+    expected = {"nan": "nan", "big": ["inf", "-inf"], "ok": 1.5}
+    assert strict_json(nsc.Scrubber().dumps(value)) == expected
+    with pytest.raises(SystemExit):
+        nsc.emit(True, "passed", "report", value)
+    assert strict_json(capsys.readouterr().out)["facts"] == expected
+
+
 def test_parse_json_takes_json_up_to_the_depth_limit() -> None:
     limit = nsc.MAX_JSON_DEPTH
     assert depth_of(nsc.parse_json("[" * limit + "]" * limit)) == limit
@@ -780,6 +843,7 @@ def test_parse_json_takes_json_up_to_the_depth_limit() -> None:
         ("http://host:8000/v1/v1", "http://host:8000/v1"),
         ("http://host:8000//", "http://host:8000"),
         ("http://[::1]:8000/v1", "http://[::1]:8000"),
+        ("http://[fe80::1%25eth0]:8000/v1", "http://[fe80::1%25eth0]:8000"),  # an IPv6 zone
         ("http://localhost:8000/V1", "http://localhost:8000/V1"),
     ],
 )
@@ -793,7 +857,7 @@ def test_normalize_base_gives_the_base_the_scripts_append_v1_to(url: str, base: 
         "",
         "   ",
         "ftp://host/v1",
-        "file:///etc/passwd",
+        "file:///etc/hostname",
         "javascript:alert(1)",
         "host:8000",
         "127.0.0.1:8000",
@@ -807,6 +871,11 @@ def test_normalize_base_gives_the_base_the_scripts_append_v1_to(url: str, base: 
         "http://host:8000/#top",
         "http://ho st:8000",
         "http://host\n:8000",
+        # urllib decodes the host: these would reach the names 127.0.0.1.gw.example.com,
+        # gw.example.com. and ::1.gw.example.com; only an IPv6 zone keeps its %
+        "http://127.0.0.1%2Egw.example.com:8000",
+        "http://gw.example.com%2E/v1",
+        "http://[::1%2Egw.example.com]:8000",
     ],
 )
 def test_normalize_base_refuses_what_is_not_a_base_url(url: str) -> None:
@@ -866,6 +935,12 @@ def test_normalize_base_refuses_a_password_and_never_echoes_it(url: str) -> None
         ("http://127.0.0.08", False),  # not an address: 08 is no octal number
         ("http://127.1.example.com", False),
         ("http://0x7f.nim.example", False),
+        # the host as the connection reads it: urllib decodes it, and only IPv6 has a zone
+        ("http://127.0.0.1%2Egw.example.com:8000", False),
+        ("http://0.0.0.0%2Egw.example.com", False),
+        ("http://127.0.0.1%25lo:8000", False),
+        ("http://[::1%25lo]:8000", True),
+        ("http://[fe80::1%25eth0]:8000", False),
     ],
 )
 def test_is_loopback(url: str, loopback: bool) -> None:
@@ -909,13 +984,24 @@ def test_same_origin_compares_scheme_host_and_port() -> None:
     base = "http://Gateway.example.com/prefix"
     assert nsc.origin(base) == ("http", "gateway.example.com", 80)
     assert nsc.origin("https://[::1]/x") == ("https", "::1", 443)
-    for same in ("http://gateway.example.com:80/v1/health/ready", "HTTP://GATEWAY.example.com./x"):
+    for same in ("http://gateway.example.com:80/v1/health/ready", "HTTP://GATEWAY.example.com/x"):
         assert nsc.same_origin(same, base), same
     for other in ("https://gateway.example.com/prefix", "http://gateway.example.com:8001/prefix",
                   "http://10.0.0.7/prefix", "http://gateway.example.com.evil.invalid/prefix",
                   "http://gateway.example.com:bad/", "ftp://gateway.example.com/", "not a url"):
         assert not nsc.same_origin(other, base), other
     assert not nsc.same_origin("not a url", "not a url")
+
+
+def test_a_host_with_a_final_dot_is_another_origin() -> None:
+    """gw.example.com. is looked up as written; gw.example.com may get the resolver's search
+    domains first (ndots), so the two names can reach different servers. The host is compared
+    as written, and the key that goes to one never goes to the other."""
+    assert nsc.origin("HTTP://GATEWAY.example.com./x") == ("http", "gateway.example.com.", 80)
+    for dotted, plain in (("http://gw.example.com./v1/health/live", "http://gw.example.com"),
+                          ("https://gw.example.com.:8443/x", "https://gw.example.com:8443")):
+        assert not nsc.same_origin(dotted, plain) and not nsc.same_origin(plain, dotted)
+        assert nsc.same_origin(dotted, dotted.upper())  # case still does not count
 
 
 # --- TLS ----------------------------------------------------------------------------------------
@@ -985,22 +1071,22 @@ def test_a_client_key_is_loaded_with_no_passphrase_prompt(monkeypatch: pytest.Mo
 
 
 def test_open_url_always_hands_urllib_a_verifying_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    contexts: list[ssl.SSLContext | None] = []
-    real = urllib.request.HTTPSHandler
+    """The context that makes each TLS handshake verifies the chain and the host name, with the
+    system CA store and with --ca-file (here the server does not speak TLS, so it fails)."""
+    contexts: list[ssl.SSLContext] = []
+    real = ssl.SSLContext.wrap_socket
 
-    class Recording(real):  # type: ignore[valid-type,misc]
-        def __init__(self, *args: Any, context: ssl.SSLContext | None = None, **kw: Any) -> None:
-            contexts.append(context)
-            super().__init__(*args, context=context, **kw)
+    def recording(self: ssl.SSLContext, *args: Any, **kwargs: Any) -> ssl.SSLSocket:
+        contexts.append(self)
+        return real(self, *args, **kwargs)
 
-    monkeypatch.setattr(urllib.request, "HTTPSHandler", Recording)
-    https = closed_url().replace("http://", "https://")
-    for tls in (None, nsc.Tls(ca_file=system_ca_file())):
-        result = nsc.request_json("GET", f"{https}/v1/models", timeout=5, tls=tls)
-        assert result.status == 0
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", recording)
+    with plain_bytes_server(b"HTTP/1.0 400 Bad Request\r\n\r\n") as address:
+        for tls in (None, nsc.Tls(ca_file=system_ca_file())):
+            result = nsc.request_json("GET", f"https://{address}/v1/models", timeout=5, tls=tls)
+            assert (result.status, result.error_code) == (0, "tls_error"), result.error
     assert len(contexts) == 2
     for context in contexts:
-        assert context is not None
         assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
 
 
@@ -1128,6 +1214,101 @@ def test_a_json_answer_that_does_not_end_in_time_is_a_timeout() -> None:
     assert 900 <= result.elapsed_ms < 10_000
 
 
+@pytest.mark.parametrize("part", ["headers", "chunk size"])
+def test_an_answer_that_keeps_arriving_ends_at_the_deadline(part: str) -> None:
+    """A socket's timeout counts for one read. Headers, or the size line of a chunk, that come a
+    byte every 0.05 s never let it fire: the request took as long as the server kept sending
+    (here 5 s, then the answer ends). Each read now gets only the time left until the one
+    deadline of the request, so it ends then."""
+    if part == "headers":
+        head, drip = b"HTTP/1.1 200 OK\r\nX-Slow: ", b"a"
+        end = b"\r\nContent-Type: text/event-stream\r\nContent-Length: 2\r\n\r\n{}"
+    else:
+        head = (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n")
+        drip, end = b"0", b"2\r\n{}\r\n0\r\n\r\n"
+
+    def slow(handler: BaseHTTPRequestHandler, local: Local) -> None:
+        handler.wfile.write(head)
+        for _ in range(100):
+            if local.stop.wait(0.05):
+                return
+            handler.wfile.write(drip)
+        handler.wfile.write(end)
+
+    with serve(slow) as srv:
+        result = nsc.request_stream(f"{srv.url}/v1/chat/completions", {}, timeout=1.0)
+    # no answer when the headers never ended; else the answer, cut at the deadline
+    assert (result.status, result.error, result.body) == (
+        0 if part == "headers" else 200, "timeout", b"")
+    assert 900 <= result.elapsed_ms < 4000
+
+
+class NoAnswer:
+    """A socket whose connection gets no answer: connect waits for the socket's timeout, then
+    fails, as a host that drops the packets does."""
+
+    def __init__(self, *args: Any) -> None:
+        self.timeout: float | None = None
+
+    def settimeout(self, timeout: float | None) -> None:
+        self.timeout = timeout
+
+    def connect(self, where: Any) -> None:
+        time.sleep(self.timeout or 0)
+        raise TimeoutError("timed out")
+
+    def close(self) -> None:
+        pass
+
+
+class NoIpv6(socket.socket):
+    """A socket that cannot be made for IPv6, as on a machine with IPv6 turned off."""
+
+    def __init__(self, family: int = -1, *args: Any, **kwargs: Any) -> None:
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        super().__init__(family, *args, **kwargs)
+
+
+def tcp(family: int, *where: Any) -> tuple[Any, ...]:
+    """One address as socket.getaddrinfo gives it."""
+    return (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", where)
+
+
+def test_a_host_name_with_several_addresses_ends_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """socket.create_connection gives each address of a host name the whole timeout, so a name
+    with two addresses that did not answer took twice the request's timeout. Each address now
+    gets only the time left until the one deadline of the request."""
+    found = [tcp(socket.AF_INET, "192.0.2.1", 8000), tcp(socket.AF_INET, "192.0.2.2", 8000)]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: found)
+    monkeypatch.setattr(socket, "socket", NoAnswer)  # no packet leaves this machine
+    result = nsc.request_json("GET", "http://nim.test:8000/v1/models", timeout=1.0,
+                              loopback=True)
+    assert (result.status, result.error) == (0, "timeout")
+    assert 900 <= result.elapsed_ms < 1500  # about 2000 when each address got the whole second
+
+
+def test_an_address_that_fails_is_skipped_for_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As in socket.create_connection, an address whose socket cannot be made (IPv6 turned off)
+    or that refuses the connection is skipped, and the next address of the host answers."""
+    dead = int(closed_url().rsplit(":", 1)[1])
+    with serve(answer(200, {"data": []})) as srv:
+        live = int(srv.url.rsplit(":", 1)[1])
+        found = [tcp(socket.AF_INET6, "::1", live, 0, 0), tcp(socket.AF_INET, "127.0.0.1", dead),
+                 tcp(socket.AF_INET, "127.0.0.1", live)]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: found)
+        monkeypatch.setattr(socket, "socket", NoIpv6)
+        result = nsc.request_json("GET", f"http://nim.test:{live}/v1/models", timeout=5,
+                                  loopback=True)
+        monkeypatch.undo()
+    assert (result.status, result.error, len(srv.requests)) == (200, None, 1)
+
+
 @pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://127.0.0.1/x", "data:,hello"])
 def test_only_http_and_https_urls_are_opened(url: str) -> None:
     result = nsc.request_json("GET", url, timeout=5)
@@ -1171,7 +1352,7 @@ def test_a_redirect_is_never_followed(code: int) -> None:
 
 
 def test_a_redirect_to_another_scheme_is_refused_too() -> None:
-    with serve(redirect(302, "file:///etc/passwd")) as first:
+    with serve(redirect(302, "file:///etc/hostname")) as first:
         result = nsc.request_json("GET", f"{first.url}/v1/models", timeout=5)
     assert (result.status, result.error) == (302, "redirect_refused")
     assert result.body == b""
@@ -1300,6 +1481,41 @@ def test_a_stream_cut_in_the_middle_of_a_chunk_is_a_lost_connection() -> None:
     assert (result.status, result.error_code, result.body) == (200, "connection_lost", EVENT_1[:10])
 
 
+def test_a_body_shorter_than_its_content_length_is_a_lost_connection() -> None:
+    """http.client's read1 gives b"" with no error when the server closes before the
+    Content-Length it declared, so 7 of 20 bytes, here whole-looking JSON, passed for the whole
+    answer. That is connection_lost. With no Content-Length the close ends the body, and
+    [DONE] ends a stream on purpose though more bytes were declared."""
+
+    def answer_of(kind: str, length: str | None, data: bytes, hold: float = 0) -> Respond:
+        def respond(handler: BaseHTTPRequestHandler, local: Local) -> None:
+            handler.send_response(200)
+            handler.send_header("Content-Type", kind)
+            if length is not None:
+                handler.send_header("Content-Length", length)
+            handler.end_headers()
+            handler.wfile.write(data)  # then the server closes the connection (HTTP/1.0)
+            local.stop.wait(hold)
+
+        return respond
+
+    cut_short = answer_of("application/json", "20", b'{"a":1}')
+    with serve(cut_short) as srv:
+        results = [nsc.request_json("GET", f"{srv.url}/v1/models", timeout=5),
+                   nsc.request_stream(f"{srv.url}/v1/chat/completions", {}, timeout=5)]
+    for result in results:
+        assert (result.status, result.error_code, result.body) == (
+            200, "connection_lost", b'{"a":1}'), result.error
+        assert result.json_body() == {"a": 1}
+    with serve(answer_of("application/json", None, b'{"a":1}')) as srv:
+        whole = nsc.request_json("GET", f"{srv.url}/v1/models", timeout=5)
+    assert (whole.status, whole.error, whole.body) == (200, None, b'{"a":1}')
+    with serve(answer_of("text/event-stream", "1000", EVENT_1 + DONE, hold=10)) as srv:
+        done = nsc.request_stream(f"{srv.url}/v1/chat/completions", {}, timeout=10)
+    assert (done.status, done.error, done.body) == (200, None, EVENT_1 + DONE)
+    assert done.elapsed_ms < 3000
+
+
 def test_an_answer_that_ignores_stream_is_read_whole() -> None:
     completion = {"object": "chat.completion", "choices": [{"message": {"content": "hi"}}]}
     with serve(answer(200, completion)) as srv:
@@ -1360,6 +1576,89 @@ def test_a_sticky_folder_is_allowed(tmp_path: Path) -> None:
     sticky.mkdir()
     sticky.chmod(0o1777)
     assert nsc.ensure_private_dir(sticky / "run") == (sticky / "run").resolve()
+
+
+@posix_only
+def test_a_symlink_of_another_user_on_the_way_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another user's symbolic link in a sticky folder such as /tmp can point --out at a folder
+    of the user's own, and the files would go there; the old check followed it and looked only
+    at the folder it found. Each entry of the path as written is read with lstat: a link must
+    belong to the user or root. (The link is the user's own, reported as another user's.)"""
+    target = tmp_path / "mine"
+    target.mkdir(mode=0o700)
+    link = tmp_path / "out"
+    link.symlink_to(target)
+    real_lstat = os.lstat
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) != str(link):
+            return info
+        return os.stat_result((*info[:4], os.getuid() + 4242, *info[5:10]))
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    for check, folder in ((nsc.check_private, link), (nsc.ensure_private_dir, link),
+                          (nsc.ensure_private_dir, link / "run")):
+        with pytest.raises(nsc.ScriptError) as info:
+            check(folder)
+        assert (info.value.code, info.value.exit_code) == ("out_not_private", nsc.EXIT_INPUT)
+        assert f"{link} is a symbolic link of another user" in info.value.message
+    with pytest.raises(nsc.ScriptError):
+        nsc.write_json_file(link / "results.json", {"a": 1})
+    assert list(target.iterdir()) == []
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    assert nsc.ensure_private_dir(link / "run") == (target / "run").resolve()
+
+
+@posix_only
+def test_a_symlink_on_the_way_counts_the_folder_that_holds_it(tmp_path: Path) -> None:
+    """Whoever can write the folder that holds a link can replace the link: a link of the
+    user's own in a folder other users can write, with no sticky bit, is refused; in a sticky
+    folder (such as /tmp) it is followed."""
+    target = tmp_path / "mine"
+    target.mkdir(mode=0o700)
+    shared, sticky = tmp_path / "shared", tmp_path / "sticky"
+    for folder, mode_bits in ((shared, 0o777), (sticky, 0o1777)):
+        folder.mkdir()
+        folder.chmod(mode_bits)
+        (folder / "out").symlink_to(target)
+    with pytest.raises(nsc.ScriptError) as info:
+        nsc.ensure_private_dir(shared / "out")
+    assert info.value.code == "out_not_private"
+    assert f"{shared.resolve()} can be written by other users" in info.value.message
+    assert nsc.ensure_private_dir(sticky / "out") == target.resolve()
+    assert list(target.iterdir()) == []
+
+
+@posix_only
+def test_the_folder_written_in_is_the_one_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A link on the way can change after the check: the file goes to the folder the last check
+    resolved and passed, never to the one the link points to by the time of the write."""
+    first = tmp_path / "first"
+    first.mkdir(mode=0o700)
+    link = tmp_path / "out"
+    link.symlink_to(first)
+    checked: list[Path] = []
+    real = nsc.check_private
+
+    def check_then_move(path: Path) -> Path:
+        found = real(path)
+        checked.append(Path(path).resolve())  # the folder this check saw
+        moved = tmp_path / f"moved-{len(checked)}"
+        moved.mkdir(mode=0o700)
+        link.unlink()
+        link.symlink_to(moved)  # another process moves the link right after the check
+        return found
+
+    monkeypatch.setattr(nsc, "check_private", check_then_move)
+    nsc.write_json_file(link / "results.json", {"a": 1})
+    assert link.resolve() != checked[-1]
+    assert [path.name for path in checked[-1].iterdir()] == ["results.json"]
+    assert list(link.resolve().iterdir()) == []
 
 
 def fake_accounts(
@@ -1511,7 +1810,7 @@ def test_written_files_are_masked(tmp_path: Path, scrubber: nsc.Scrubber) -> Non
         ("meta/llama-3.1-8b-instruct", "meta-llama-3.1-8b-instruct"),
         ("openai/gpt-oss-20b", "openai-gpt-oss-20b"),
         ("Acme/Custom LLM 7B", "acme-custom-llm-7b"),
-        ("../../etc/passwd", "etc-passwd"),
+        ("../../etc/hostname", "etc-hostname"),
         ("...", "nim"),
         ("", "nim"),
         (None, "nim"),

@@ -36,7 +36,7 @@ report's structure.
 | rule | what the script does | source |
 |---|---|---|
 | URL | trims a trailing `/` and `/v1`, then appends `/v1/...`; the hosted base is `https://integrate.api.nvidia.com/v1` | https://docs.api.nvidia.com/nim/reference/llm-apis |
-| headers | `Content-Type: application/json` on every POST (vLLM answers another type with 400); `Accept: text/event-stream` for streams, else `application/json`; `Authorization: Bearer` only with `--api-key-env`, never sent on to a redirect | https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/utils/api_utils.py, https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/openai/chat_completion/api_router.py |
+| headers | `Content-Type: application/json` on every POST (vLLM answers another type with 400); `Accept: text/event-stream` for streams, else `application/json`; `Authorization: Bearer` only with `--api-key-env`, never sent on to a redirect, and over plain `http://` only to this machine unless `--allow-plain-http-key` (`key_over_plain_http`) | https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/utils/api_utils.py, https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/openai/chat_completion/api_router.py |
 | request id | `X-Request-Id: nsc-<run>-<check>-<n>`; NIM echoes it and passes it to the engine, so evidence matches server logs | https://docs.nvidia.com/nim/large-language-models/2.1.5/reference/logging-and-observability.html#x-request-id |
 | request fields | only `model`, `messages`, `max_tokens`, `temperature`, `top_p`, `top_k`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls` (only `true`, only in `tools_parallel`), `response_format`, `chat_template_kwargs` and `reasoning_effort` (both only from a documented switch). vLLM accepts unknown fields silently, so a wrong field gives a false result, not an error | https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/protocol.py |
 | routes | GET `/v1/health/live`, `/v1/health/ready`, `/health`, `/v1/models` (hosted, with a model id: `/v1/models/ID`), and on a self-hosted NIM `/v1/version` and `/v1/metadata`, which are recorded as evidence (`probe_version`, `probe_metadata`) and never judged; POST `/v1/chat/completions`. No route that changes state (LoRA load, `/sleep`, `/reset_*`, profiling) | https://docs.nvidia.com/nim/large-language-models/2.1.5/reference/api-reference.html#inference-endpoints |
@@ -74,7 +74,7 @@ report's structure.
 | `model_not_served` | 404 ``The model `X` does not exist.`` (https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/serving.py) |
 | `model_end_of_life` | hosted 410: the model "has reached its end of life" |
 | `http_error` | any other status than 200 |
-| `not_json` | a 200 that is not JSON, such as a proxy page, or JSON nested deeper than 64 levels (such an answer is kept as text, and never ends the run) |
+| `not_json` | a 200 that is not JSON, such as a proxy page, JSON nested deeper than 64 levels, or JSON with `NaN`, `Infinity` or a number too large for a float, which JSON does not have (such an answer is kept as text, and never ends the run) |
 | `bad_response_shape` | JSON that is not a chat completion as documented (no `choices[0].message`, no `usage`, a malformed tool call) |
 | `unexpected_finish_reason` | `finish_reason` is not `stop` where the check needs `stop` |
 
@@ -82,7 +82,7 @@ report's structure.
 
 | | |
 |---|---|
-| sends | `GET {health}/v1/health/live`, then `GET {health}/v1/health/ready`, with no body; `{health}` is `--health-url` when `NIM_HEALTH_PORT` moves the health routes, else the URL; the key goes with them only when `{health}` has the URL's scheme, host and port. `GET /health` when ready answers 404. `--wait-ready S` polls every 5 s; by default it probes once. `--wait-ready` with health left out of `--checks` is `bad_input`; on the hosted API it is not applied (a warning) |
+| sends | `GET {health}/v1/health/live`, then `GET {health}/v1/health/ready`, with no body; `{health}` is `--health-url` when `NIM_HEALTH_PORT` moves the health routes, else the URL; the key goes with them only when `{health}` has the URL's scheme, host and port. `GET /health` when ready answers 404. `--wait-ready S` polls every 5 s; by default it probes once. When the wait ends and health still fails with `not_ready` or `not_live`, no other check runs: the run ends as `checks_failed` (exit 4), health keeps its evidence, and the other checks are in `not_run` and a warning. `--wait-ready` with health left out of `--checks` is `bad_input`; on the hosted API it is not applied (a warning) |
 | pass | both answer 200, judged by status only (2.x and VLM 1.x bodies differ); or `/health` answers 200 when the NIM routes answer 404 (a warning: vLLM's own route says the engine is alive, not that the model is ready) |
 | not applicable | `hosted_no_health_route`: the hosted API answers 404 on the health routes (seen 2026-11-11). `health_route_not_served`: ready and `/health` both 404 on a user URL; a gateway may expose only the inference routes (a warning). `health_port_not_reached`: `NIM_HEALTH_PORT` moved the routes to a port the container does not publish or the port-forward does not reach; nothing is sent (a warning: pass `--health-url`). With `--wait-ready` that case stops the run instead (`health_port_not_reached`, exit 3), as the readiness it asks for cannot be read |
 
@@ -122,7 +122,8 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/resources/support-and-fa
 | `model_end_of_life` | hosted 410 |
 | `http_error`, `not_json`, `bad_response_shape` | the list cannot be read (also: no card has a text `id`; a card whose `id` is not text is left out with a warning); the other checks still run with the requested id |
 
-Errors that stop the run: `model_ambiguous` and `no_models` (exit 3, ask the user), `endpoint_unreachable` (exit 4). The served id is
+Errors that stop the run: `model_ambiguous` and `no_models` (exit 3, ask the user), `endpoint_unreachable` (exit 4). These write no
+results and no report, so the rerun can use the same `--out`. The served id is
 `NIM_SERVED_MODEL_NAME` when set; the docs say to read it, not assume it.
 
 Sources: https://docs.nvidia.com/nim/large-language-models/2.1.5/get-started/quickstart.html#find-the-model-name,
@@ -519,7 +520,7 @@ Plan reasons (`scripts/nsc_features.py`), given before any request:
 | `documented_by_agent` | test | `--documented FEATURE=URL`, for a model with no record or a silent one |
 | `hosted_no_health_route` | not_applicable | the hosted API has no health route |
 | `out_of_scope` | not_applicable | embedding, reranking, speech, document parsers, safety classifiers |
-| `no_capability_record` | not_applicable | no record matches the model and no `--documented` was given |
+| `no_capability_record` | not_applicable | no record matches the model and no `--documented` URL was given for the check's feature |
 | `not_documented` | not_applicable | no source documents it |
 | `not_documented_for_model` | not_applicable | a source says the model does not support it |
 | `not_a_reasoning_model` | not_applicable | the model does not reason |
@@ -537,14 +538,15 @@ Errors that stop a run (`errors[0].code`):
 
 | code | exit | when |
 |---|---|---|
-| `model_ambiguous` | 3 | no `--model` and several base models are served; ask which one |
+| `model_ambiguous` | 3 | no `--model` and several base models are served; ask which one, and test none when the user does not know |
 | `no_models` | 3 | `/v1/models` lists no model |
 | `health_port_not_reached` | 3 | `--wait-ready` with `NIM_HEALTH_PORT` on a port this run cannot reach; ask for `--health-url` |
-| `endpoint_unreachable` | 4 | `/v1/models` gets no answer, or the first chat request gets none (refused, reset): the run stops there (state `unreachable`); check the URL and the port |
-| `first_request_timeout` | 4 | the NIM answered `/v1/models`, but the first chat request got no complete answer within its budget: the run stops there (state `timeout`). The NIM is reachable but slow: the fix suggests a larger `--timeout`, the budget of every chat request, up to 3600 s |
+| `endpoint_unreachable` | 4 | `/v1/models` gets no answer, or the first chat request gets none (refused, reset): the run stops there (state `unreachable`); check the URL and the port. Not when the script's kubectl port-forward exited during that request: the next check restarts the forward, and its request counts as the first |
+| `first_request_timeout` | 4 | the NIM answered `/v1/models`, but the first chat request got no complete answer within its budget: the run stops there (state `timeout`), unless the port-forward exited during it, as for `endpoint_unreachable`. The NIM is reachable but slow: the fix suggests a larger `--timeout`, the budget of every chat request, up to 3600 s |
 | `port_forward_lost`, `pod_not_ready`, `kubectl_failed` | 4, 3, 4 | the port-forward stopped during the checks and cannot be restarted (`references/access.md`). The checks that ran keep `results.json`, `report.md` and their evidence; the others are listed in `not_run` and in a warning, and the message names the folder |
 | `concurrency_too_high` | 2 | `--concurrency` above 8, or above 4 on the hosted API |
-| `bad_input` | 2 | a bad flag or value, such as `--concurrency 0`, `--wait-ready` with health left out, `http://` to the hosted API, a `--api-key-env` variable that is not set, or a hosted run of chat checks with no key |
-| `checks_failed` | 4 | the run finished and at least one check failed (results in `facts.results`) |
+| `key_over_plain_http` | 2 | a key would go over plain `http://` to a host that is not this machine (not loopback), without `--allow-plain-http-key`: the run stops before any request and sends nothing (`references/access.md`). With the flag, only once the user agrees, the key is sent and the run keeps a warning in `facts.warnings`, also when it stops early |
+| `bad_input` | 2 | a bad flag or value, such as `--concurrency 0`, `--wait-ready` with health left out, `http://` to the hosted API, a `--api-key-env` variable that is not set, a key shorter than 6 characters (too short to be masked), or a hosted run of chat checks with no key |
+| `checks_failed` | 4 | the run finished and at least one check failed (results in `facts.results`); also when `--wait-ready` ends with health still `not_ready` or `not_live`, and then no other check ran (`not_run`) |
 | `interrupted` | 130 | Ctrl-C (SIGINT): one JSON object (state `interrupted`, next `ask_user`); the checks that ran keep `results.json`, `report.md` and their evidence, the rest are in `not_run` |
 | `internal_error` | 4 | an error no check expected (a bug, or an answer no parser handles): one JSON object, never a bare traceback (state `internal_error`); the checks that ran keep their files as above; the Python traceback is on stderr, masked |

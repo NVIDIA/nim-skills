@@ -25,7 +25,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 2. Test only with `scripts/nimsmoke.py`. Never send test requests by hand (curl, a script of your own): the script picks the documented features, sets the request budgets and keeps the evidence.
 3. Test only what the model is documented to support. A feature with no source is `not_applicable`, never `fail`, even when the user says anything that does not work should count as failed, or says they are sure it works. Never try a switch from another model family. Ask for a documentation link and rerun with `--documented`.
 4. Report each result exactly as the script gives it: status, reason, evidence file and sources. Never turn `not_applicable` into a fail or a fail into a pass, and never give a verdict the script did not give.
-5. Never put a key on a command line, in a file or in chat. The user exports it; you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it.
+5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it. Add `--allow-plain-http-key`, which sends the key unencrypted over plain `http://` to another host, only after the user agrees.
 6. Keep it a smoke check: the script's concurrency (4, at most 8; at most 4 on the hosted API). A load test, a latency or throughput number, or an accuracy score is `nim-benchmark`'s job; never send more load by any route.
 7. Never invent the endpoint, model id, kube context or namespace. Ask. Pass the user's context and namespace; the script adds them to every `kubectl` call.
 8. After one retry with the fix, stop and show the user the error and what you tried.
@@ -53,7 +53,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## Steps
 | step | command | on success | on failure |
 |---|---|---|---|
-| run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID`. Other codes: On failure |
+| run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. Other codes: On failure |
 | preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | show `facts.plan`, then run | as run |
 | report | Show `facts.results` as a table with five columns: check, result, reason, evidence file, sources (each result's `sources`: the docs that made the check apply, or not apply; passes too). Then each `not_applicable` with its reason, each `fail` with its `hint`, `facts.warnings` and the report path `facts.report` | done | - |
 | hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed | done | - |
@@ -86,7 +86,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but this deployment has it off), `parser_dropped_by_override` (a user `NIM_PASSTHROUGH_ARGS` replaced the image's value that enabled it), `not_enabled_in_deployment` (opt-in for this model; or nothing shows whether the image turns it on, and then a warning says so and names a deployment `NIM_PASSTHROUGH_ARGS` without parser flags as the likely cause when there is one: never call that case opt-in). The fix is a server argument from the hint, made with `nim-deploy`.
 
 ## On failure
-1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 ask the user, 4 the endpoint or a tool failed (or `checks_failed`), 5 refused, 130 interrupted. A run that stops early still writes the checks that ran: show `facts.report`.
+1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 ask the user, 4 the endpoint or a tool failed (or `checks_failed`), 5 refused, 130 interrupted. A run that stops early still writes the checks that ran: show `facts.report`. A stop while the script finds the model to test (`model_ambiguous`, `no_models`, or `endpoint_unreachable` on `/v1/models`) writes nothing and has no report.
 2. Act on the code:
 
 | code | do |
@@ -94,6 +94,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `endpoint_unreachable` | check the URL and port with the user; for Kubernetes, the script's port-forward |
 | `first_request_timeout` | the NIM answers, but slowly: ask whether it is still warming up, then rerun once with the `--timeout` from the fix |
 | `bad_input` for an unset key variable, or a check with `unauthorized` (401 or 403) | ask the user to export the variable (`--api-key-env NAME`, or `NVIDIA_API_KEY` on the hosted API), never to paste the key |
+| `key_over_plain_http` | nothing was sent: the key would cross the network unencrypted. Say so, offer the safer ways in the fix (an `https://` URL, or a run on the machine that serves the endpoint with a loopback URL), and add `--allow-plain-http-key` only when the user agrees |
 | `rbac_missing` | first confirm the context and namespace (a mistyped namespace looks the same); then relay the fix: a role that can read or port-forward, `--k8s svc/NAME`, or a `--url` |
 | `kubectl_failed` | kubectl cannot reach the cluster or get credentials (for example a missing `gke-gcloud-auth-plugin`); the user fixes that |
 | `pod_not_ready` | the NIM is still loading: rerun once with `--wait-ready S` from the fix |

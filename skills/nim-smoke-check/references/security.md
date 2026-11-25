@@ -18,14 +18,17 @@ the scripts changes where requests go or which programs run. The settings of Pyt
 | methods and routes | `GET` on `/v1/health/live`, `/v1/health/ready`, `/health`, `/v1/models`, `/v1/models/ID` (hosted), `/v1/version`, `/v1/metadata`; `POST` on `/v1/chat/completions` only |
 | request fields | the allow-list in `scripts/nsc_checks.py` (`REQUEST_FIELDS`); never `nvext`, `guided_*`, `chat_template` or `structured_outputs` |
 | redirects | never followed: a 3xx is reported as `redirect_refused`, and the host it names gets no request |
-| key | sent as `Authorization: Bearer`, added unredirected, only to the scheme, host and port of the user's URL: a `--health-url` (or a published `NIM_HEALTH_PORT`) on another host, port or scheme gets its health `GET`s without it; `http://integrate.api.nvidia.com` is refused (`bad_input`) before the key is read, and a key sent over plain `http://` to a host that is not this machine is named in `facts.warnings` |
+| key | sent as `Authorization: Bearer`, added unredirected, only to the scheme, host and port of the user's URL, with the host as written (`gw.example.com.`, with a final dot, is another host than `gw.example.com`): a `--health-url` (or a published `NIM_HEALTH_PORT`) on another host, port or scheme gets its health `GET`s without it; `http://integrate.api.nvidia.com`, in any spelling the name lookup reads as it, is refused (`bad_input`) before the key is read, and so is a host with a `%` (percent-encoding), which the connection would decode into another name; a key that would go over plain `http://` to a host that is not this machine (the name `localhost`, 127.x, `::1`, a port-forward, and `0.0.0.0` or `::`, which connect to it; not a `*.localhost` name or a host with a final dot, which the resolver may look up in DNS) stops the run before any request (`key_over_plain_http`, exit 2), unless the user agreed to `--allow-plain-http-key`, and then the warning is in `facts.warnings` however the run ends, and in `results.json` and `report.md` when it writes them |
 | other hosts | none: no telemetry, no update check, no download, no NGC or registry request |
 | the target URL | taken only from the command line, never from an environment variable |
 
 Every request goes through `nsc_common.open_url`: no redirect handler, TLS verification always
 on (the system CA store, or `--ca-file` alone), and no proxy for a loopback URL (also a 127.x
 address written in a short or numeric form, such as `127.1`). Each URL decides for itself: a
-`--health-url` on another host keeps the proxy settings even when `--url` is loopback.
+`--health-url` on another host keeps the proxy settings even when `--url` is loopback. One
+deadline, the request's timeout, covers connecting, the TLS handshake, sending and every read of
+the answer, so headers or a body that keep arriving slowly still end then (`timeout`). Only the
+name lookup has no limit of its own.
 
 ## Programs come from PATH
 
@@ -62,8 +65,9 @@ every request. Each script adds its own folder to `sys.path`.
 | `DOCKER_HOST` | `run` (`--docker`) | a remote daemon is refused (`docker_remote`): its port is not on this machine |
 | `HOME` | `run`, `report` | the default `--out` folder, `~/.cache/nim-smoke-check/`, and a path that starts with `~` |
 
-A key is registered with the masker as soon as it is read. It is masked in stdout, stderr (a
-traceback too) and every file, and so are:
+A key is registered with the masker as soon as it is read. A key shorter than 6 characters, too
+short to be masked, is `bad_input` before any request, and its value is not shown. A key is
+masked in stdout, stderr (a traceback too) and every file, and so are:
 
 - well-known token shapes (`nvapi-`, `hf_`, `glpat-`, `gh?_`, `sk-`, `AKIA`) and bearer tokens;
 - the value of a credential flag: `--api-key X`, `--hf-token=X`, and the item after the flag in
@@ -77,8 +81,9 @@ Known gap: a value of no known shape after a bare `key`, `auth` or `token` (a re
 switch's `key`, a log-probability's `token`) or after another name (`credentials:` starts
 kubectl's own errors) is masked only when it is the key the run read. A name given to an `-env`
 flag (`--api-key-env NAME`) is a variable name and stays readable. Text from the endpoint is
-masked before it is cut (an error message to 200 characters, an evidence field to 2,000), so a
-key the endpoint echoes is never kept in part.
+masked before it is cut (an error message to 200 characters, an evidence field to 2,000), and so
+is the output of `kubectl`, `docker` and a credential plugin (a message to 300 characters), so a
+key that any of them echoes is never kept in part.
 
 ## What Python and the programs read themselves
 
@@ -107,7 +112,10 @@ write without the sticky bit of `/tmp`, is refused (`out_not_private`, exit 2). 
 counts as other users unless the group is the user's private group: the primary group, named
 after the user, with no other member and no other account that has it as its primary group (of
 the accounts the system lists). So a `0775` folder under user private groups (umask `002`) is
-accepted, and one whose group is a shared `users` group is refused. Each file is
+accepted, and one whose group is a shared `users` group is refused. A symbolic link in the
+`--out` path as written must belong to the user or root (else `out_not_private`), and the folder
+that holds it, with the folders above, is checked like the others. The files go to the folder
+the check found, so a link changed after the check cannot move them. Each file is
 written to a new temporary file that then replaces the name, so a symlink planted there is
 replaced, never followed. `--dry-run` writes no file. `report DIR` only reads `DIR/results.json`
 (a regular file, not a symlink).
@@ -140,11 +148,16 @@ Only test code points the scripts at local fake servers and fake `kubectl` and `
 are opened only in `nsc_common.open_url`, programs start only in `nsc_access.run_tool`, and the
 environment variables read are the ones in the table above. At run time it checks that a
 redirect is not followed, that the key never reaches another host or any output (also when the
-endpoint echoes it across a cut), that a `--health-url` on another port gets no key, that
-`http://` to the hosted API is refused, that a key passed as a value or after a short form of a
-flag (`--api-key=KEY`) is refused, that `--out` refuses a shared folder, that JSON nested too
-deeply or a model id that is not text never ends a run, and that the scripts run under
-`python3 -I`.
+endpoint echoes it across a cut), that a `--health-url` on another port, or on the same host
+with a final dot, gets no key, that `http://` to the hosted API is refused, that a
+percent-encoded host is refused before any name is looked up, that a key over plain `http://` to
+another host (also one `--docker` gives, a `*.localhost` name or a host with a final dot) stops
+the run before any request unless `--allow-plain-http-key` is given, which keeps the warning
+however the run ends, that a key passed as a value or after a short form of a flag
+(`--api-key=KEY`) is refused, that a key too short to be masked is refused, that `--out` refuses
+a shared folder, that JSON nested too deeply or a model id that is not text never ends a run,
+and that the scripts run under `python3 -I`. It also checks that no case in `evals/evals.json`
+holds a key-shaped value.
 
 The tests write their runs under pytest's temporary folder. When that folder fails the
 `--out` check (a sandbox or a user namespace can show `/tmp` as owned by `nobody`),

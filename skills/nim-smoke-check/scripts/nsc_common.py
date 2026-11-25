@@ -10,9 +10,11 @@ Holds:
   - key handling: a key is read only from the environment variable the user names, and it is
     masked, with well-known token shapes, in everything the scripts print or save (SCRUBBER);
   - the base URL rules (normalize_base) and the one place a URL is opened (open_url): no redirect
-    is followed, a loopback URL never goes through a proxy, and TLS verification is always on;
+    is followed, a loopback URL never goes through a proxy, TLS verification is always on, and
+    one deadline ends the whole request;
   - request_json (one JSON answer) and request_stream (an event stream, read as it arrives);
-    parse_json reads a server's JSON and refuses one nested deeper than MAX_JSON_DEPTH levels;
+    parse_json reads a server's JSON and refuses one nested deeper than MAX_JSON_DEPTH levels
+    or holding NaN or Infinity;
   - private output folders and files (0700 folders, 0600 files, atomic writes).
 
 Stdlib only. Run directly, it prints a notice: it has no command of its own.
@@ -24,7 +26,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import http.client
+import io
 import ipaddress
 import json
 import math
@@ -39,7 +43,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -168,7 +172,9 @@ def _without_values(message: str) -> str:
 # --- keys and masking -----------------------------------------------------------------------
 
 MASK = "***"
-MIN_SECRET = 6  # shorter registered values are not masked (they would mask common words)
+# Shorter registered values are not masked (they would mask common words), so read_key refuses a
+# key that short: every key the scripts send is one they can mask.
+MIN_SECRET = 6
 # What --api-key-env takes: the name of a variable, never its value.
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 # A flag or a name that carries a credential ("tokens" and "tokenizer" are engine settings).
@@ -325,7 +331,8 @@ class Scrubber:
 
     def scrub_obj(self, obj: Any, depth: int = 0) -> Any:
         """A copy of a JSON-ready value with every string masked, dictionary keys included; a
-        list or object nested deeper than MAX_WALK_DEPTH levels becomes the text NESTED. The
+        list or object nested deeper than MAX_WALK_DEPTH levels becomes the text NESTED, and a
+        number JSON has no form for (NaN, an infinity) its text ("nan", "inf", "-inf"). The
         text or number of a field whose name holds a credential ({"x-api-key": X}) and the item
         after a credential flag in a list (["--api-key", X]) become MASK."""
         if isinstance(obj, (dict, list, tuple, set, frozenset)) and depth >= MAX_WALK_DEPTH:
@@ -346,6 +353,8 @@ class Scrubber:
             return self.scrub(obj)
         if isinstance(obj, Path):
             return self.scrub(str(obj))
+        if isinstance(obj, float) and not math.isfinite(obj):
+            return str(obj)  # json.dumps would write NaN or Infinity, which JSON readers refuse
         return obj
 
     def _field(self, name: Any, value: Any, depth: int) -> Any:
@@ -366,9 +375,10 @@ class Scrubber:
         )
 
     def dumps(self, obj: Any, **kwargs: Any) -> str:
-        """JSON of the masked value (a value JSON cannot hold is written as its str()). A text pass
-        then masks what only the serialized form shows; when that would break the JSON, the text
-        of the first pass is kept, so the result is always valid JSON."""
+        """JSON of the masked value (a value JSON cannot hold, NaN and the infinities too, is
+        written as its str()). A text pass then masks what only the serialized form shows; when
+        that would break the JSON, the text of the first pass is kept, so the result is always
+        valid JSON."""
         kwargs.setdefault("default", str)
         clean = json.dumps(self.scrub_obj(obj), **kwargs)
         masked = self.scrub(clean)
@@ -402,8 +412,9 @@ def check_env_name(value: str, flag: str = "--api-key-env") -> str:
 def read_key(name: str) -> str | None:
     """The value of the environment variable `name` (checked with check_env_name), without the
     surrounding white space, registered with SCRUBBER; None when it is unset or empty. A value
-    with a line break or another control character, which an HTTP header cannot carry, is
-    ScriptError bad_input (exit 2), and the value is not shown."""
+    with a line break or another control character, which an HTTP header cannot carry, or one
+    shorter than MIN_SECRET characters, which SCRUBBER cannot mask, is ScriptError bad_input
+    (exit 2), and the value is not shown."""
     check_env_name(name)
     raw = os.environ.get(name)
     if raw is None:
@@ -421,6 +432,14 @@ def read_key(name: str) -> str | None:
             f"Set {name} to the key alone, on one line",
             EXIT_INPUT,
         )
+    if len(value) < MIN_SECRET:
+        raise ScriptError(
+            "bad_input",
+            f"${name} holds a key shorter than {MIN_SECRET} characters, too short to be masked "
+            "in what the scripts print and save (the value is not shown)",
+            f"Set {name} to the whole key; an endpoint that needs no key needs no --api-key-env",
+            EXIT_INPUT,
+        )
     return value
 
 
@@ -436,10 +455,19 @@ def _bad_url(message: str, fix: str = BASE_URL_FIX) -> ScriptError:
     return ScriptError("bad_input", message, fix, EXIT_INPUT)
 
 
+def _ipv6_zone(host: str) -> bool:
+    """Whether `host` is an IPv6 address with a zone (fe80::1%eth0)."""
+    try:
+        return ipaddress.IPv6Address(host).scope_id is not None
+    except ValueError:
+        return False
+
+
 def normalize_base(url: str) -> str:
     """The base URL that the scripts append /v1/... to: http or https only, no user:pass@, no
-    query or fragment; the surrounding white space, the trailing "/" and one trailing "/v1" are
-    removed (https://integrate.api.nvidia.com/v1 -> https://integrate.api.nvidia.com).
+    query or fragment, no percent-encoded host (only an IPv6 zone, [fe80::1%25eth0]); the
+    surrounding white space, the trailing "/" and one trailing "/v1" are removed
+    (https://integrate.api.nvidia.com/v1 -> https://integrate.api.nvidia.com).
     ScriptError bad_input (exit 2) otherwise. An error never shows the URL as given, as it may
     hold a password; at most its scheme and host."""
     text = url.strip() if isinstance(url, str) else ""
@@ -467,6 +495,16 @@ def normalize_base(url: str) -> str:
         raise _bad_url(f"the URL has a bad port or host: {exc}") from exc
     if not host:
         raise _bad_url("the URL names no host")
+    # urllib.request decodes the host before it connects, so with a % the host checked here
+    # is not the one reached: 127.0.0.1%2Egw.example.com is the name 127.0.0.1.gw.example.com.
+    # Only an IPv6 address with a zone keeps its % once decoded ([fe80::1%25eth0]).
+    if "%" in host and not _ipv6_zone(urllib.parse.unquote(host)):
+        raise _bad_url(
+            "the host of the URL holds a % (percent-encoding), which the connection decodes "
+            "into another host name",
+            "Pass --url with the host written out, without percent-encoding, for example "
+            "http://127.0.0.1:8000 or https://gw.example.com",
+        )
     if parts.query or parts.fragment:
         where = f"{scheme}://{host}" + (f":{port}" if port else "")
         raise _bad_url(f"the URL of {where} has a query or a fragment (? or #)")
@@ -492,24 +530,33 @@ def _legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
         return None
 
 
+def connect_host(url: str) -> str:
+    """The host a request to `url` connects to, as urllib reads it: without brackets,
+    percent-decoded (urllib.request decodes the host, so 127.0.0.1%2Egw.example.com is the name
+    127.0.0.1.gw.example.com, not an address) and in lower case; "" when the URL has no host or
+    cannot be read."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return ""
+    return urllib.parse.unquote(host or "").lower()
+
+
 def is_loopback(url: str) -> bool:
     """Whether the URL's host is this machine, by name or address, without a DNS lookup:
     localhost (and *.localhost), 127.0.0.0/8, ::1 (also as ::ffff:127.x.x.x), and the unspecified
     0.0.0.0 and ::, which reach this host too; an IPv4 address also in the short, decimal, octal
-    or hex forms the connection accepts (127.1, 2130706433, 0x7f000001). A port-forward URL is
-    loopback."""
-    try:
-        host = urllib.parse.urlsplit(url).hostname
-    except ValueError:
-        return False
+    or hex forms the connection accepts (127.1, 2130706433, 0x7f000001). The host is read as the
+    connection reads it (connect_host), and only an IPv6 literal has a zone (::1%lo). A
+    port-forward URL is loopback."""
+    host = connect_host(url).rstrip(".")
     if not host:
         return False
-    host = host.rstrip(".").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return True
     address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
     try:
-        address = ipaddress.ip_address(host.split("%", 1)[0])
+        address = ipaddress.ip_address(host.split("%", 1)[0] if ":" in host else host)
     except ValueError:
         address = _legacy_ipv4(host)
         if address is None:
@@ -521,16 +568,18 @@ def is_loopback(url: str) -> bool:
 
 
 def origin(url: str) -> tuple[str, str, int] | None:
-    """The scheme, host and port of an http(s) URL: the scheme and host in lower case, the host
-    without a final dot, and the scheme's default port when none is written. None when the URL
-    cannot be read or is not http(s)."""
+    """The scheme, host and port of an http(s) URL: the scheme and host in lower case, and the
+    scheme's default port when none is written. None when the URL cannot be read or is not
+    http(s). The host is kept as written, final dot included: gw.example.com. is looked up as
+    it is, while gw.example.com may get the resolver's search domains first, so the two can
+    reach different servers and are two origins."""
     try:
         parts = urllib.parse.urlsplit(url)
         port = parts.port
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    host = (parts.hostname or "").rstrip(".")
+    host = parts.hostname or ""
     if scheme not in ("http", "https") or not host:
         return None
     return scheme, host, port if port is not None else (443 if scheme == "https" else 80)
@@ -629,25 +678,165 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+def _time_left(deadline: float) -> float:
+    """The seconds left until `deadline` (a time.monotonic() value); TimeoutError when none."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the request did not end in time")
+    return left
+
+
+class _InTime(io.RawIOBase):
+    """The socket reads of one answer, each given only the time left until `deadline`. A
+    socket's timeout counts for one read, so an answer that keeps arriving, a byte at a time,
+    never reaches it: this ends such an answer (its status line, headers or body) at the
+    deadline, with TimeoutError."""
+
+    def __init__(self, raw: Any, sock: Any, deadline: float) -> None:
+        super().__init__()
+        self._raw = raw  # the socket's own reader (socket.makefile)
+        self._sock = sock
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int | None:
+        self._sock.settimeout(_time_left(self._deadline))
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        if not self.closed:
+            self._raw.close()
+        super().close()
+
+
+class _Answer(http.client.HTTPResponse):
+    """An answer that reads its status line, headers and body through _InTime."""
+
+    def __init__(self, sock: Any, *args: Any, deadline: float, **kwargs: Any) -> None:
+        super().__init__(sock, *args, **kwargs)
+        self.fp = io.BufferedReader(_InTime(self.fp.detach(), sock, deadline))
+
+
+def _connect_in_time(
+    deadline: float,
+    address: tuple[str, int],
+    timeout: object = None,
+    source_address: tuple[str, int] | None = None,
+) -> socket.socket:
+    """socket.create_connection, but each address of the host gets only the time left until
+    `deadline` (`timeout` is not used). create_connection gives each address the whole timeout,
+    so a host name with several addresses that do not answer would take that long for each. As
+    in create_connection, an address that fails is skipped and the last failure is raised;
+    TimeoutError once no time is left."""
+    host, port = address
+    failure: OSError | None = None
+    for family, kind, proto, _, where in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        left = _time_left(deadline)
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(left)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(where)
+            return sock
+        except OSError as exc:  # TimeoutError too
+            if sock is not None:
+                sock.close()
+            failure = exc
+    raise failure or OSError(f"no address found for {host}")
+
+
+class _Connection(http.client.HTTPConnection):
+    """The connection of one request, which ends by its `deadline` (_connector sets it): each
+    address of the host gets only the time left (_connect_in_time), the socket then gets what
+    is left after the connection (for the TLS handshake of _TlsConnection and for sending the
+    request), and the answer is an _Answer."""
+
+    deadline: float
+
+    def connect(self) -> None:
+        self.timeout = _time_left(self.deadline)
+        # HTTPConnection.connect makes the TCP connection with self._create_connection
+        self._create_connection = functools.partial(_connect_in_time, self.deadline)
+        super().connect()
+        self.sock.settimeout(_time_left(self.deadline))
+
+
+class _TlsConnection(http.client.HTTPSConnection, _Connection):
+    """_Connection over TLS. HTTPSConnection.connect calls _Connection.connect (the next class
+    in this order) for the TCP connection, then makes the handshake, which Python bounds as a
+    whole by the socket's timeout."""
+
+
+def _connector(
+    kind: type[_Connection], deadline: float, **fixed: Any
+) -> Callable[..., _Connection]:
+    """What urllib's do_open calls to make the connection of one request: a `kind` connection
+    with the request's deadline, and `fixed` arguments (the TLS context)."""
+
+    def connect(host: str, **kwargs: Any) -> _Connection:
+        connection = kind(host, **fixed, **kwargs)
+        connection.deadline = deadline
+        connection.response_class = functools.partial(_Answer, deadline=deadline)
+        return connection
+
+    return connect
+
+
+class _HttpHandler(urllib.request.HTTPHandler):
+    """Opens an http URL with a _Connection that ends by `deadline`."""
+
+    def __init__(self, deadline: float) -> None:
+        super().__init__()
+        self.deadline = deadline
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(_connector(_Connection, self.deadline), req)
+
+
+class _HttpsHandler(urllib.request.HTTPSHandler):
+    """Opens an https URL with a _TlsConnection that ends by `deadline` and verifies with
+    `context`."""
+
+    def __init__(self, context: ssl.SSLContext, deadline: float) -> None:
+        super().__init__(context=context)
+        self.tls_context = context
+        self.deadline = deadline
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        connect = _connector(_TlsConnection, self.deadline, context=self.tls_context)
+        return self.do_open(connect, req)
+
+
 def open_url(
     request: urllib.request.Request,
     *,
     timeout: float,
     tls: Tls | None = None,
     loopback: bool = False,
+    deadline: float | None = None,
 ) -> Any:
     """Open `request`: the only place the scripts open a URL. http and https only (ValueError
     otherwise); no redirect is followed (a 3xx raises HTTPError); TLS is verified with `tls`
     (default: the system CA store). For a loopback URL (`loopback`, or a loopback host) the proxy
     settings of the environment are ignored, as a proxy cannot reach this machine's loopback;
-    other URLs use them, as urllib does."""
+    other URLs use them, as urllib does. `deadline` (a time.monotonic() value; default: `timeout`
+    seconds from now) ends the whole request: the TCP connection, the TLS handshake, the sending
+    and every read of the answer get only the time left, so an answer whose status line, headers
+    or body keep arriving slowly still ends then (TimeoutError). Only the name lookup has no
+    limit of its own: the system resolver's."""
     scheme = urllib.parse.urlsplit(request.full_url).scheme.lower()
     if scheme not in ("http", "https"):
         shown = scheme or "a URL with no scheme"
         raise ValueError(f"only http and https URLs are opened, not {shown}")
+    deadline = time.monotonic() + timeout if deadline is None else deadline
     handlers: list[urllib.request.BaseHandler] = [
         NoRedirect(),
-        urllib.request.HTTPSHandler(context=(tls or DEFAULT_TLS).context()),
+        _HttpHandler(deadline),
+        _HttpsHandler((tls or DEFAULT_TLS).context(), deadline),
     ]
     if loopback or is_loopback(request.full_url):
         handlers.append(urllib.request.ProxyHandler({}))
@@ -695,13 +884,27 @@ class HttpResult:
             return None
 
 
+def _no_constant(name: str) -> NoReturn:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _finite(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("a number in the JSON is too large for a float")
+    return number
+
+
 def parse_json(text: str | bytes, limit: int = MAX_JSON_DEPTH) -> Any:
     """`text` parsed as JSON, for text a server sent: ValueError when it is not JSON, or when its
     lists and objects nest deeper than `limit` levels. json.loads raises RecursionError on deep
     nesting, and the walkers that mask and cut a value recurse once a level: a broken or hostile
-    answer is then reported as not JSON, and never ends the run."""
+    answer is then reported as not JSON, and never ends the run. NaN, Infinity and -Infinity,
+    which json.loads takes but JSON does not have, and a number too large for a float (1e999)
+    are not JSON either, so no such value reaches the output, where JSON readers would refuse
+    it."""
     try:
-        value = json.loads(text)
+        value = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
     except RecursionError as exc:
         raise ValueError("the JSON is nested too deeply to read") from exc
     if not _within_depth(value, limit):
@@ -811,6 +1014,7 @@ def _exchange(
     if not (timeout > 0 and math.isfinite(timeout)):
         raise ValueError(f"the timeout must be a positive number of seconds, not {timeout}")
     started = time.monotonic()
+    deadline = started + timeout  # one deadline for connecting, the headers and the body
     sent_id: str | None = None
     try:
         request = urllib.request.Request(url, data=data, method=method)
@@ -826,7 +1030,9 @@ def _exchange(
             else:
                 request.add_header(name, value)
         sent_id = request.get_header("X-request-id")
-        response = open_url(request, timeout=timeout, tls=tls, loopback=loopback)
+        response = open_url(
+            request, timeout=timeout, tls=tls, loopback=loopback, deadline=deadline
+        )
     except urllib.error.HTTPError as exc:  # an answer: 3xx, 4xx or 5xx
         response = exc
     except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError is an OSError
@@ -839,9 +1045,7 @@ def _exchange(
         received = _lower_headers(response.headers)
         body, ttfb, failure = b"", None, None
         if stream is not None:
-            body, ttfb, failure = _read_body(
-                stream, started, started + timeout, max_bytes, until_done
-            )
+            body, ttfb, failure = _read_body(stream, started, deadline, max_bytes, until_done)
     finally:
         with contextlib.suppress(Exception):
             response.close()
@@ -859,7 +1063,8 @@ def _read_body(
 ) -> tuple[bytes, float | None, str | None]:
     """Read `stream` as it arrives (read1: what one read returns) until it ends, the deadline
     passes, more than `max_bytes` arrive, or (`until_done`) a `data: [DONE]` line arrives.
-    Returns (the body cut to max_bytes, ms to the first body byte, the error or None)."""
+    Returns (the body cut to max_bytes, ms to the first body byte, the error or None). An end
+    before the Content-Length the answer declared is connection_lost (_cut_short)."""
     read = getattr(stream, "read1", None) or stream.read
     chunks: list[bytes] = []
     size = 0
@@ -867,14 +1072,12 @@ def _read_body(
     failure: str | None = None
     pending = b""  # the unfinished last line, for until_done
     while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if time.monotonic() >= deadline:
             failure = ERR_TIMEOUT
             break
-        _set_read_timeout(stream, remaining)
         try:
             chunk = read(min(READ_CHUNK, max_bytes + 1 - size))
-        except TimeoutError:  # socket.timeout too
+        except TimeoutError:  # socket.timeout too; each socket read gets only the time left
             failure = ERR_TIMEOUT
             break
         except http.client.IncompleteRead as exc:
@@ -888,6 +1091,8 @@ def _read_body(
                 ttfb = _ms_since(started)
             chunks.append(chunk)
             size += len(chunk)
+        elif not failure:
+            failure = _cut_short(stream)
         if failure or not chunk:
             break
         if size > max_bytes:
@@ -910,13 +1115,14 @@ def _done_seen(pending: bytes, chunk: bytes) -> tuple[bool, bytes]:
     return False, (b"\x00" if len(rest) > 64 else rest)
 
 
-def _set_read_timeout(stream: Any, seconds: float) -> None:
-    """Bound the next read to the time left (best effort: the socket under an http.client
-    response), so a server that goes quiet cannot hold a request past its deadline."""
-    sock = getattr(getattr(getattr(stream, "fp", None), "raw", None), "_sock", None)
-    if sock is not None:
-        with contextlib.suppress(OSError, ValueError):
-            sock.settimeout(max(seconds, 0.001))
+def _cut_short(stream: Any) -> str | None:
+    """connection_lost when `stream` ended before the Content-Length it declared (http.client's
+    read1 then returns b"" with no error, and `length` keeps the bytes still owed); None when it
+    ended where it should, or declared no length (the close ends such a body)."""
+    left = getattr(stream, "length", None)
+    if isinstance(left, int) and left > 0:
+        return f"{ERR_LOST}: the connection closed {left} bytes before the end of the body"
+    return None
 
 
 def _lower_headers(message: Any) -> dict[str, str]:
@@ -988,17 +1194,39 @@ def private_group(gid: int) -> bool:
     )
 
 
-def check_private(path: Path) -> None:
-    """Raise ScriptError out_not_private (exit 2) when another user could change a file written
-    in the existing folder `path`: it, or a folder above it, belongs to another user (root
-    aside), or other users can write in it (others, or a group that is not the user's private
-    group: private_group) and it has no sticky bit. A sticky folder such as /tmp lets no one
-    replace another user's file. No check on a system without POSIX owners."""
+def check_private(path: Path) -> Path:
+    """The existing folder `path` with its symbolic links followed: the folder to write in,
+    which this checks. Raise ScriptError out_not_private (exit 2) when another user could
+    change the files written in it, or choose where they go:
+      - an entry of `path` as written (read with lstat, not followed) is a symbolic link of
+        another user (root aside);
+      - a folder on the way belongs to another user (root aside), or other users can write in
+        it (others, or a group that is not the user's private group: private_group) and it has
+        no sticky bit. The folders on the way are the folder found, each folder that holds a
+        link of `path`, and the folders above them. A sticky folder such as /tmp lets no one
+        replace another user's entry.
+    No check on a system without POSIX owners."""
+    asked = Path(path).expanduser().absolute()
+    resolved = asked.resolve()
     if not hasattr(os, "getuid"):
-        return
+        return resolved
     uid = os.getuid()
-    resolved = Path(path).expanduser().resolve()
-    for part in (resolved, *resolved.parents):
+    folders = dict.fromkeys((resolved, *resolved.parents))
+    for part in (asked, *asked.parents):
+        info = os.lstat(part)
+        if not stat.S_ISLNK(info.st_mode):
+            continue
+        if info.st_uid not in (uid, 0):
+            raise ScriptError(
+                "out_not_private",
+                f"{part} is a symbolic link of another user, who could choose where the files "
+                f"of {path} go",
+                PRIVATE_FIX,
+                EXIT_INPUT,
+            )
+        holder = part.parent.resolve()  # who can write here can replace the link
+        folders.update(dict.fromkeys((holder, *holder.parents)))
+    for part in folders:
         info = part.stat()
         mode = info.st_mode
         shared = mode & stat.S_IWOTH or (mode & stat.S_IWGRP and not private_group(info.st_gid))
@@ -1014,13 +1242,15 @@ def check_private(path: Path) -> None:
             PRIVATE_FIX,
             EXIT_INPUT,
         )
+    return resolved
 
 
 def ensure_private_dir(path: Path) -> Path:
     """The folder `path` (a leading ~ is the home folder), created when missing, and returned
-    resolved. The nearest existing folder is checked before anything is created in it, and every
-    folder created gets mode 0700. ScriptError out_not_private (check_private), or bad_input when
-    a part is not a folder or cannot be created (both exit 2)."""
+    resolved: the folder check_private checked last, so a link changed after that check cannot
+    move the files. The nearest existing folder is checked before anything is created in it, and
+    every folder created gets mode 0700. ScriptError out_not_private (check_private), or
+    bad_input when a part is not a folder or cannot be created (both exit 2)."""
     folder = Path(path).expanduser().absolute()
     missing: list[Path] = []
     probe = folder
@@ -1050,8 +1280,7 @@ def ensure_private_dir(path: Path) -> Path:
         raise ScriptError(
             "bad_input", f"{folder} is not a folder", "Pass --out a folder path", EXIT_INPUT
         )
-    check_private(folder)
-    return folder.resolve()
+    return check_private(folder)
 
 
 def _write_private(path: Path, text: str) -> None:
