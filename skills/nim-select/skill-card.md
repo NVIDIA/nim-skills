@@ -7,9 +7,9 @@ This skill is ready for commercial/non-commercial use. <br>
 NVIDIA <br>
 
 ### License/Terms of Use: <br>
-CC-BY-4.0 AND Apache 2.0 <br>
+CC-BY-4.0 AND Apache-2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill to check, from script output rather than memory, whether an NVIDIA NIM fits a GPU host or Kubernetes cluster before pulling it, to list the NIMs that fit their GPUs, and to pick a pinned NGC or China NIM distributor image, tag and profile to hand off to deployment. <br>
+Developers and engineers use this skill to check, before pulling an image, whether an NVIDIA NIM fits a GPU host or Kubernetes cluster, to list the models that fit their GPUs, and to choose the NGC or China NIM distributor image, pinned tag and profile to hand off to deployment or tuning. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -33,10 +33,10 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [Analysis, Shell commands] <br>
-**Output Format:** [Markdown with inline bash code blocks, based on the scripts' JSON output] <br>
+**Output Type(s):** [Analysis, Shell commands, Configuration instructions] <br>
+**Output Format:** [Markdown with inline bash code blocks, based on JSON script output] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Read-only: never pulls, runs or deploys anything; hands off a pinned image, tag and profile only after the user confirms] <br>
+**Other Properties Related to Output:** [Read-only: never pulls, runs, deploys or logs in to a registry; pins a fixed version tag and hands off the confirmed image, profile and GPUs to nim-deploy or nim-tune.] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -45,7 +45,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-35 evaluation tasks (35 positive), 1 attempt per task, each attempt in its own isolated sandbox pod (environment `k8s-sandbox`); each task was also attempted without the skill as a baseline. <br>
+35 evaluation tasks (35 positive), 1 attempt per task, run in the `k8s-sandbox` environment with each task attempt in its own isolated sandbox pod (evaluator version `1.6.10`, evaluation date 2026-11-25). Baseline is the same task attempted without the target skill. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -75,12 +75,12 @@ One or more required evaluation tiers did not complete, so this benchmark is not
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 87.7% — baseline ran, but no comparable score was available; uplift unavailable | 86.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 97.1% → 98.6% (+1.5 points) | 80.0% → 95.7% (+15.7 points) |
-| Correctness | 34.3% → 90.9% (+56.6 points) | 31.4% → 90.3% (+58.9 points) |
-| Discoverability | 92.1% — baseline ran, but no comparable score was available; uplift unavailable | 90.8% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 17.5% → 62.9% (+45.4 points) | 18.6% → 67.6% (+49.0 points) |
-| Efficiency | 94.3% — baseline ran, but no comparable score was available; uplift unavailable | 87.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 88.5% — baseline ran, but no comparable score was available; uplift unavailable | 86.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 92.9% → 98.6% (+5.7 points) | 85.7% → 95.7% (+10.0 points) |
+| Correctness | 33.7% → 91.4% (+57.7 points) | 31.4% → 89.1% (+57.7 points) |
+| Discoverability | 92.2% — baseline ran, but no comparable score was available; uplift unavailable | 91.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 19.0% → 65.7% (+46.7 points) | 17.8% → 66.6% (+48.8 points) |
+| Efficiency | 94.7% — baseline ran, but no comparable score was available; uplift unavailable | 88.1% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -95,9 +95,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.9% → 91.2% (-6.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.9% → 91.3% (-6.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 82.6% → 89.1% (+6.5 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 82.6% → 89.2% (+6.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 
