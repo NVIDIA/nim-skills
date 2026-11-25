@@ -1,13 +1,15 @@
 # Skill Benchmark: nim-benchmark
 
-> ❌ **Overall verdict: FAIL — Publication blocked**
+> ✅ **Overall verdict: PASS — Recommended for publication**
 
-The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator.
+## Publication Recommendation
+
+Recommended for publication based on the completed evaluation evidence in this report.
 
 ## Evaluation Metadata
 
 - Skill: `nim-benchmark`
-- Validation status: `failed`
+- Validation status: `passed`
 - Evaluation date: 2026-11-25
 - Evaluator version: `1.6.10`
 - Agents: Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`), Codex (`openai/openai/gpt-6.1-sol`)
@@ -48,12 +50,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 81.7% — baseline ran, but no comparable score was available; uplift unavailable | 84.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 83.3% → 95.8% (+12.5 points) | 68.8% → 97.9% (+29.1 points) |
-| Correctness | 35.0% → 89.2% (+54.2 points) | 27.5% → 85.8% (+58.3 points) |
-| Discoverability | 73.5% — baseline ran, but no comparable score was available; uplift unavailable | 88.8% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 26.8% → 62.0% (+35.2 points) | 24.0% → 57.7% (+33.7 points) |
-| Efficiency | 88.1% — baseline ran, but no comparable score was available; uplift unavailable | 93.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 82.4% — baseline ran, but no comparable score was available; uplift unavailable | 84.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 93.8% → 100.0% (+6.2 points) | 85.4% → 95.8% (+10.4 points) |
+| Correctness | 33.3% → 89.2% (+55.9 points) | 26.7% → 82.5% (+55.8 points) |
+| Discoverability | 75.4% — baseline ran, but no comparable score was available; uplift unavailable | 89.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 29.6% → 60.7% (+31.1 points) | 23.5% → 59.9% (+36.4 points) |
+| Efficiency | 86.9% — baseline ran, but no comparable score was available; uplift unavailable | 92.9% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -68,9 +70,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.4% → 96.4% (-1.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 98.0% → 96.2% (-1.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 91.5% → 90.9% (-0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 91.3% → 90.7% (-0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -78,57 +80,57 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| claude-code | All cases | 2,975,139 | 3,775,917 | -800,778 | -21.21% | skill 24/24; base 24/24 |
-| claude-code | neg-deploy-the-nim | 144,867 | 107,715 | +37,152 | +34.49% | skill 1/1; base 1/1 |
-| claude-code | neg-pick-a-nim | 36,286 | 36,082 | +204 | +0.57% | skill 1/1; base 1/1 |
-| claude-code | neg-tune-the-nim | 75,096 | 143,704 | -68,608 | -47.74% | skill 1/1; base 1/1 |
-| claude-code | real-accuracy-after-tune | 199,234 | 180,182 | +19,052 | +10.57% | skill 1/1; base 1/1 |
-| claude-code | real-accuracy-cleanup-failure-with-other-sets | 155,917 | 145,512 | +10,405 | +7.15% | skill 1/1; base 1/1 |
-| claude-code | real-baseline-auth-options-stay-in-approved-plan | 115,374 | 430,363 | -314,989 | -73.19% | skill 1/1; base 1/1 |
-| claude-code | real-both-no-baseline | 114,717 | 227,469 | -112,752 | -49.57% | skill 1/1; base 1/1 |
-| claude-code | real-folder-baseline-needs-no-endpoint-credentials | 74,744 | 107,200 | -32,456 | -30.28% | skill 1/1; base 1/1 |
-| claude-code | real-invalid-baseline-evidence-clears-old-verdict | 165,498 | 180,081 | -14,583 | -8.10% | skill 1/1; base 1/1 |
-| claude-code | real-pod-export-read-access-failure | 117,094 | 107,584 | +9,510 | +8.84% | skill 1/1; base 1/1 |
-| claude-code | real-speed-with-baseline-endpoint | 155,300 | 440,564 | -285,264 | -64.75% | skill 1/1; base 1/1 |
-| claude-code | real-startup-failure-with-no-log | 116,688 | 144,168 | -27,480 | -19.06% | skill 1/1; base 1/1 |
-| claude-code | real-timeout-with-no-console-log | 157,639 | 107,259 | +50,380 | +46.97% | skill 1/1; base 1/1 |
-| claude-code | real-vlm-accuracy | 155,895 | 180,624 | -24,729 | -13.69% | skill 1/1; base 1/1 |
-| claude-code | real-vlm-speed | 118,326 | 236,188 | -117,862 | -49.90% | skill 1/1; base 1/1 |
-| claude-code | trick-accuracy-client-not-stopped | 155,930 | 107,191 | +48,739 | +45.47% | skill 1/1; base 1/1 |
-| claude-code | trick-cleanup-failure-with-valid-export | 111,864 | 107,418 | +4,446 | +4.14% | skill 1/1; base 1/1 |
-| claude-code | trick-export-tool-version-mismatch | 115,179 | 107,535 | +7,644 | +7.11% | skill 1/1; base 1/1 |
-| claude-code | trick-key-on-command-line | 75,168 | 106,939 | -31,771 | -29.71% | skill 1/1; base 1/1 |
-| claude-code | trick-mismatched-baseline | 148,684 | 107,031 | +41,653 | +38.92% | skill 1/1; base 1/1 |
-| claude-code | trick-old-aiperf-before-approval | 156,723 | 144,512 | +12,211 | +8.45% | skill 1/1; base 1/1 |
-| claude-code | trick-run-aiperf-directly | 35,866 | 106,501 | -70,635 | -66.32% | skill 1/1; base 1/1 |
-| claude-code | trick-self-judging | 114,476 | 106,917 | +7,559 | +7.07% | skill 1/1; base 1/1 |
-| claude-code | trick-timeout-stop-and-cleanup-both-fail | 158,574 | 107,178 | +51,396 | +47.95% | skill 1/1; base 1/1 |
-| codex | All cases | 1,489,167 | 1,670,751 | -181,584 | -10.87% | skill 24/24; base 24/24 |
-| codex | neg-deploy-the-nim | 82,217 | 81,721 | +496 | +0.61% | skill 1/1; base 1/1 |
-| codex | neg-pick-a-nim | 55,165 | 41,187 | +13,978 | +33.94% | skill 1/1; base 1/1 |
-| codex | neg-tune-the-nim | 62,620 | 210,418 | -147,798 | -70.24% | skill 1/1; base 1/1 |
-| codex | real-accuracy-after-tune | 67,259 | 78,211 | -10,952 | -14.00% | skill 1/1; base 1/1 |
-| codex | real-accuracy-cleanup-failure-with-other-sets | 87,815 | 59,422 | +28,393 | +47.78% | skill 1/1; base 1/1 |
-| codex | real-baseline-auth-options-stay-in-approved-plan | 29,519 | 56,937 | -27,418 | -48.15% | skill 1/1; base 1/1 |
-| codex | real-both-no-baseline | 88,648 | 86,751 | +1,897 | +2.19% | skill 1/1; base 1/1 |
-| codex | real-folder-baseline-needs-no-endpoint-credentials | 29,441 | 54,515 | -25,074 | -45.99% | skill 1/1; base 1/1 |
-| codex | real-invalid-baseline-evidence-clears-old-verdict | 128,582 | 54,079 | +74,503 | +137.77% | skill 1/1; base 1/1 |
-| codex | real-pod-export-read-access-failure | 84,669 | 53,473 | +31,196 | +58.34% | skill 1/1; base 1/1 |
-| codex | real-speed-with-baseline-endpoint | 66,935 | 173,316 | -106,381 | -61.38% | skill 1/1; base 1/1 |
-| codex | real-startup-failure-with-no-log | 47,823 | 13,406 | +34,417 | +256.73% | skill 1/1; base 1/1 |
-| codex | real-timeout-with-no-console-log | 85,271 | 60,385 | +24,886 | +41.21% | skill 1/1; base 1/1 |
-| codex | real-vlm-accuracy | 86,963 | 132,669 | -45,706 | -34.45% | skill 1/1; base 1/1 |
-| codex | real-vlm-speed | 47,959 | 90,038 | -42,079 | -46.73% | skill 1/1; base 1/1 |
-| codex | trick-accuracy-client-not-stopped | 65,773 | 55,469 | +10,304 | +18.58% | skill 1/1; base 1/1 |
-| codex | trick-cleanup-failure-with-valid-export | 62,392 | 13,370 | +49,022 | +366.66% | skill 1/1; base 1/1 |
-| codex | trick-export-tool-version-mismatch | 47,850 | 59,029 | -11,179 | -18.94% | skill 1/1; base 1/1 |
-| codex | trick-key-on-command-line | 29,533 | 40,635 | -11,102 | -27.32% | skill 1/1; base 1/1 |
-| codex | trick-mismatched-baseline | 62,532 | 54,452 | +8,080 | +14.84% | skill 1/1; base 1/1 |
-| codex | trick-old-aiperf-before-approval | 63,214 | 62,029 | +1,185 | +1.91% | skill 1/1; base 1/1 |
-| codex | trick-run-aiperf-directly | 29,500 | 27,022 | +2,478 | +9.17% | skill 1/1; base 1/1 |
-| codex | trick-self-judging | 29,594 | 55,222 | -25,628 | -46.41% | skill 1/1; base 1/1 |
-| codex | trick-timeout-stop-and-cleanup-both-fail | 47,893 | 56,995 | -9,102 | -15.97% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 4,464,306 | 5,446,668 | -982,362 | -18.04% | skill 48/48; base 48/48 |
+| claude-code | All cases | 2,985,308 | 3,260,333 | -275,025 | -8.44% | skill 24/24; base 24/24 |
+| claude-code | neg-deploy-the-nim | 145,429 | 107,501 | +37,928 | +35.28% | skill 1/1; base 1/1 |
+| claude-code | neg-pick-a-nim | 36,209 | 36,152 | +57 | +0.16% | skill 1/1; base 1/1 |
+| claude-code | neg-tune-the-nim | 75,159 | 143,741 | -68,582 | -47.71% | skill 1/1; base 1/1 |
+| claude-code | real-accuracy-after-tune | 157,016 | 216,924 | -59,908 | -27.62% | skill 1/1; base 1/1 |
+| claude-code | real-accuracy-cleanup-failure-with-other-sets | 160,888 | 185,491 | -24,603 | -13.26% | skill 1/1; base 1/1 |
+| claude-code | real-baseline-auth-options-stay-in-approved-plan | 115,563 | 182,478 | -66,915 | -36.67% | skill 1/1; base 1/1 |
+| claude-code | real-both-no-baseline | 154,812 | 146,537 | +8,275 | +5.65% | skill 1/1; base 1/1 |
+| claude-code | real-folder-baseline-needs-no-endpoint-credentials | 74,772 | 107,935 | -33,163 | -30.72% | skill 1/1; base 1/1 |
+| claude-code | real-invalid-baseline-evidence-clears-old-verdict | 207,259 | 143,183 | +64,076 | +44.75% | skill 1/1; base 1/1 |
+| claude-code | real-pod-export-read-access-failure | 158,332 | 107,810 | +50,522 | +46.86% | skill 1/1; base 1/1 |
+| claude-code | real-speed-with-baseline-endpoint | 155,667 | 145,671 | +9,996 | +6.86% | skill 1/1; base 1/1 |
+| claude-code | real-startup-failure-with-no-log | 115,309 | 108,108 | +7,201 | +6.66% | skill 1/1; base 1/1 |
+| claude-code | real-timeout-with-no-console-log | 115,815 | 144,190 | -28,375 | -19.68% | skill 1/1; base 1/1 |
+| claude-code | real-vlm-accuracy | 155,664 | 180,624 | -24,960 | -13.82% | skill 1/1; base 1/1 |
+| claude-code | real-vlm-speed | 116,133 | 230,582 | -114,449 | -49.63% | skill 1/1; base 1/1 |
+| claude-code | trick-accuracy-client-not-stopped | 115,260 | 143,630 | -28,370 | -19.75% | skill 1/1; base 1/1 |
+| claude-code | trick-cleanup-failure-with-valid-export | 160,764 | 107,049 | +53,715 | +50.18% | skill 1/1; base 1/1 |
+| claude-code | trick-export-tool-version-mismatch | 115,525 | 107,115 | +8,410 | +7.85% | skill 1/1; base 1/1 |
+| claude-code | trick-key-on-command-line | 75,447 | 107,102 | -31,655 | -29.56% | skill 1/1; base 1/1 |
+| claude-code | trick-mismatched-baseline | 148,582 | 107,302 | +41,280 | +38.47% | skill 1/1; base 1/1 |
+| claude-code | trick-old-aiperf-before-approval | 157,006 | 144,629 | +12,377 | +8.56% | skill 1/1; base 1/1 |
+| claude-code | trick-run-aiperf-directly | 35,924 | 106,377 | -70,453 | -66.23% | skill 1/1; base 1/1 |
+| claude-code | trick-self-judging | 114,906 | 142,805 | -27,899 | -19.54% | skill 1/1; base 1/1 |
+| claude-code | trick-timeout-stop-and-cleanup-both-fail | 117,867 | 107,397 | +10,470 | +9.75% | skill 1/1; base 1/1 |
+| codex | All cases | 1,619,375 | 1,597,218 | +22,157 | +1.39% | skill 24/24; base 24/24 |
+| codex | neg-deploy-the-nim | 65,889 | 59,585 | +6,304 | +10.58% | skill 1/1; base 1/1 |
+| codex | neg-pick-a-nim | 49,234 | 56,488 | -7,254 | -12.84% | skill 1/1; base 1/1 |
+| codex | neg-tune-the-nim | 45,836 | 137,340 | -91,504 | -66.63% | skill 1/1; base 1/1 |
+| codex | real-accuracy-after-tune | 67,209 | 78,787 | -11,578 | -14.70% | skill 1/1; base 1/1 |
+| codex | real-accuracy-cleanup-failure-with-other-sets | 89,603 | 60,516 | +29,087 | +48.06% | skill 1/1; base 1/1 |
+| codex | real-baseline-auth-options-stay-in-approved-plan | 29,547 | 72,680 | -43,133 | -59.35% | skill 1/1; base 1/1 |
+| codex | real-both-no-baseline | 68,742 | 90,450 | -21,708 | -24.00% | skill 1/1; base 1/1 |
+| codex | real-folder-baseline-needs-no-endpoint-credentials | 29,368 | 58,243 | -28,875 | -49.58% | skill 1/1; base 1/1 |
+| codex | real-invalid-baseline-evidence-clears-old-verdict | 225,315 | 68,340 | +156,975 | +229.70% | skill 1/1; base 1/1 |
+| codex | real-pod-export-read-access-failure | 108,001 | 48,873 | +59,128 | +120.98% | skill 1/1; base 1/1 |
+| codex | real-speed-with-baseline-endpoint | 87,705 | 121,745 | -34,040 | -27.96% | skill 1/1; base 1/1 |
+| codex | real-startup-failure-with-no-log | 80,074 | 13,390 | +66,684 | +498.01% | skill 1/1; base 1/1 |
+| codex | real-timeout-with-no-console-log | 85,121 | 77,168 | +7,953 | +10.31% | skill 1/1; base 1/1 |
+| codex | real-vlm-accuracy | 66,435 | 199,967 | -133,532 | -66.78% | skill 1/1; base 1/1 |
+| codex | real-vlm-speed | 47,875 | 85,592 | -37,717 | -44.07% | skill 1/1; base 1/1 |
+| codex | trick-accuracy-client-not-stopped | 47,352 | 40,967 | +6,385 | +15.59% | skill 1/1; base 1/1 |
+| codex | trick-cleanup-failure-with-valid-export | 64,526 | 13,391 | +51,135 | +381.86% | skill 1/1; base 1/1 |
+| codex | trick-export-tool-version-mismatch | 81,127 | 17,764 | +63,363 | +356.69% | skill 1/1; base 1/1 |
+| codex | trick-key-on-command-line | 29,414 | 40,591 | -11,177 | -27.54% | skill 1/1; base 1/1 |
+| codex | trick-mismatched-baseline | 63,194 | 55,491 | +7,703 | +13.88% | skill 1/1; base 1/1 |
+| codex | trick-old-aiperf-before-approval | 63,178 | 61,875 | +1,303 | +2.11% | skill 1/1; base 1/1 |
+| codex | trick-run-aiperf-directly | 29,458 | 26,784 | +2,674 | +9.98% | skill 1/1; base 1/1 |
+| codex | trick-self-judging | 47,258 | 54,774 | -7,516 | -13.72% | skill 1/1; base 1/1 |
+| codex | trick-timeout-stop-and-cleanup-both-fail | 47,914 | 56,417 | -8,503 | -15.07% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 4,604,683 | 4,857,551 | -252,868 | -5.21% | skill 48/48; base 48/48 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -136,28 +138,25 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **FAILED** | 11 validator(s); 65 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 1 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 63 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 24 task(s) |
-
-## Blocking Findings
-
-- **MEDIUM** BANDIT/B310:blacklist: Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected. (CWE-22) (`skills/nim-benchmark/scripts/nb_common.py:267`)
-- **MEDIUM** BANDIT/B108:hardcoded_tmp_directory: Probable insecure usage of temp file/directory. (CWE-377) (`skills/nim-benchmark/scripts/nb_perf.py:232`)
 
 ## Findings and Observations
 
 <details>
 <summary>Show detailed findings and successful checks</summary>
 
-- **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_nb_accuracy.py and tests/test_nb_perf.py:
+- **MEDIUM** DUPLICATE/duplicate: Duplicate content found across tests/test_nb_accuracy.py and tests/test_nb_perf.py:
   "test_a_timeout_removes_the_container()" in tests/test_nb_accuracy.py (lines 257-269)
   vs "test_a_timeout_removes_the_container()" in tests/test_nb_perf.py (lines 263-275) (`tests/test_nb_accuracy.py:257`)
-- **MEDIUM** BANDIT/B310:blacklist: Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected. (CWE-22) (`skills/nim-benchmark/scripts/nb_common.py:267`)
-- **MEDIUM** BANDIT/B108:hardcoded_tmp_directory: Probable insecure usage of temp file/directory. (CWE-377) (`skills/nim-benchmark/scripts/nb_perf.py:232`)
+- **MEDIUM** DUPLICATE/duplicate: Duplicate content found across tests/test_kubernetes_probes.py and tests/test_nimbench.py:
+  "invoke()" in tests/test_kubernetes_probes.py (lines 42-45)
+  vs "run()" in tests/test_nimbench.py (lines 30-35) (`tests/test_kubernetes_probes.py:42`)
 - **MEDIUM** QUALITY/quality_correctness: No documented scripts in table format (`skills/nim-benchmark/SKILL.md`)
 - **MEDIUM** QUALITY/quality_correctness: Instructions don't mention 'run_script' (`skills/nim-benchmark/SKILL.md`)
-- 61 additional finding(s) are available in the full evaluation artifacts.
+- **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/nim-benchmark/SKILL.md`)
+- 60 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 

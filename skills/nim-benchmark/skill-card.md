@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 CC-BY-4.0 AND Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill to benchmark a running NVIDIA NIM endpoint, measuring latency and throughput with AIPerf and test-set accuracy with NeMo Gym, optionally comparing against a baseline endpoint or earlier run. <br>
+Developers and engineers use this skill to benchmark a running NVIDIA NIM endpoint, measuring its latency and throughput with AIPerf and its accuracy with NeMo Gym, optionally against a baseline, after approving a dry-run plan. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -32,9 +32,9 @@ Mitigation: Review and scan skill before deployment. <br>
 
 ## Skill Output: <br>
 **Output Type(s):** [Shell commands, Files, Analysis] <br>
-**Output Format:** [JSON from scripts; Markdown report (report.md) with manifest.json, compare.json and per-run result folders] <br>
+**Output Format:** [JSON from each script, plus a run folder with manifest.json, compare.json and a Markdown report (report.md)] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Every score is reported with its 95% range; the report contains numbers only, no prompts or answers.] <br>
+**Other Properties Related to Output:** [Reports contain numbers only (no prompts or answers); every score carries a 95% range.] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -43,7 +43,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-24 evaluation tasks (24 positive), 1 attempt per task, run in the `k8s-sandbox` environment (each task attempt in its own isolated sandbox pod); evaluator version `1.6.10`, evaluation date 2026-11-25. <br>
+24 evaluation tasks (24 positive), 1 attempt per task, each attempt in its own isolated sandbox pod (`k8s-sandbox` environment); dataset snapshot `skill-evaluator-dataset-snapshot/1`. Each task was also attempted without the skill as a baseline. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -65,20 +65,22 @@ Underlying evaluation signals used in this run: <br>
 
 
 ## Evaluation Results: <br>
-> ❌ **Overall verdict: FAIL — Publication blocked**
+> ✅ **Overall verdict: PASS — Recommended for publication**
 
-The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator.
+### Publication Recommendation
+
+Recommended for publication based on the completed evaluation evidence in this report.
 
 ### Results at a Glance
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 81.7% — baseline ran, but no comparable score was available; uplift unavailable | 84.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 83.3% → 95.8% (+12.5 points) | 68.8% → 97.9% (+29.1 points) |
-| Correctness | 35.0% → 89.2% (+54.2 points) | 27.5% → 85.8% (+58.3 points) |
-| Discoverability | 73.5% — baseline ran, but no comparable score was available; uplift unavailable | 88.8% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 26.8% → 62.0% (+35.2 points) | 24.0% → 57.7% (+33.7 points) |
-| Efficiency | 88.1% — baseline ran, but no comparable score was available; uplift unavailable | 93.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 82.4% — baseline ran, but no comparable score was available; uplift unavailable | 84.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 93.8% → 100.0% (+6.2 points) | 85.4% → 95.8% (+10.4 points) |
+| Correctness | 33.3% → 89.2% (+55.9 points) | 26.7% → 82.5% (+55.8 points) |
+| Discoverability | 75.4% — baseline ran, but no comparable score was available; uplift unavailable | 89.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 29.6% → 60.7% (+31.1 points) | 23.5% → 59.9% (+36.4 points) |
+| Efficiency | 86.9% — baseline ran, but no comparable score was available; uplift unavailable | 92.9% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -93,16 +95,16 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.4% → 96.4% (-1.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 98.0% → 96.2% (-1.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 91.5% → 90.9% (-0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 91.3% → 90.7% (-0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **FAILED** | 11 validator(s); 65 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 1 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 63 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 24 task(s) |
 
 ## Skill Version(s): <br>
