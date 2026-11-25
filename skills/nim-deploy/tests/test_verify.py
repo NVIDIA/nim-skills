@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import nd_common as nd
@@ -81,8 +82,13 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, 
     return code, payload
 
 
-@pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://user:pw-in-url@x/v1/models"])
-def test_get_json_checks_only_http_and_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+@pytest.mark.parametrize("kind", ["file", "ftp-with-userinfo"])
+def test_get_json_checks_only_http_and_https(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    url = {"file": "file:///etc/hostname", "ftp-with-userinfo": f"ftp://u:{password}@x/v1/models"}[
+        kind
+    ]
+
     def never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("urlopen must not be called for a non-http(s) URL")
 
@@ -90,7 +96,12 @@ def test_get_json_checks_only_http_and_https(monkeypatch: pytest.MonkeyPatch, ur
     status, body, detail = verify.get_json(url)
     assert (status, body) == (0, None)
     assert "only http and https" in detail
-    assert "pw-in-url" not in detail and url not in detail
+    assert password not in detail and url not in detail
+
+
+def test_get_json_reports_a_malformed_url_instead_of_raising() -> None:
+    status, body, detail = verify.get_json("http://[::1")  # unclosed IPv6 bracket
+    assert (status, body) == (0, None) and detail
 
 
 def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture[str]) -> None:

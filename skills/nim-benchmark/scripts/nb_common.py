@@ -214,6 +214,10 @@ def get_json(
     pod: tuple[str, str] | None = None,
 ) -> Any:
     """GET a URL and parse the JSON reply. The key is read from the named variable."""
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        # Only the scheme is named: a URL can carry credentials, and this text may be logged.
+        raise ValueError(f"only http and https endpoints are read, got scheme {scheme!r}")
     if pod:
         _pod_names(pod)
         # Read credentials where AIPerf runs. Only the variable name crosses the command line.
@@ -260,16 +264,12 @@ except Exception as exc:
         if done.returncode:
             raise subprocess.CalledProcessError(done.returncode, done.args)
         return json.loads(done.stdout)
-    scheme = urllib.parse.urlsplit(url).scheme
-    if scheme not in ("http", "https"):
-        # Only the scheme is named: a URL can carry credentials, and this text may be logged.
-        raise ValueError(f"only http and https endpoints are read, got scheme {scheme!r}")
     request = urllib.request.Request(url)
     SCRUBBER.add_env(key_env)
     if key_env and os.environ.get(key_env):
         # unredirected: urllib never copies it to a redirect target (another origin, or http)
         request.add_unredirected_header("Authorization", f"Bearer {os.environ[key_env]}")
-    # The scheme check above keeps file: and custom schemes away from urlopen.
+    # The scheme check at the top keeps file: and custom schemes away from urlopen.
     with urllib.request.urlopen(request, timeout=timeout) as reply:  # nosec B310
         return json.loads(reply.read().decode())
 

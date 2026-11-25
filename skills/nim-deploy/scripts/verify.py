@@ -83,7 +83,10 @@ def get_json(
     url: str, body: dict[str, Any] | None = None, timeout: float = 10
 ) -> tuple[int, Any, str]:
     """(status, parsed JSON or None, error text). Status 0 means the endpoint was unreachable."""
-    scheme = urllib.parse.urlsplit(url).scheme
+    try:
+        scheme = urllib.parse.urlsplit(url).scheme
+    except ValueError as exc:  # for example an unclosed IPv6 bracket
+        return 0, None, str(exc)[:300]
     if scheme not in ("http", "https"):
         # Only the scheme is named: a URL can carry credentials, and this text may be logged.
         return 0, None, f"only http and https endpoints are checked, got scheme {scheme!r}"

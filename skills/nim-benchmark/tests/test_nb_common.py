@@ -11,6 +11,7 @@ import sys
 import time
 import urllib.error
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import pytest
@@ -69,17 +70,26 @@ def test_get_json_registers_the_named_key_with_the_scrubber(
     assert "bearer-from-get-json-1" not in nb_common.SCRUBBER.scrub("bearer-from-get-json-1")
 
 
-@pytest.mark.parametrize(
-    "url", ["file:///etc/hostname", "ftp://user:pw-in-url@x/v1/models", "x/v1/models"]
-)
-def test_get_json_reads_only_http_and_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+@pytest.mark.parametrize("kind", ["file", "ftp-with-userinfo", "no-scheme"])
+def test_get_json_reads_only_http_and_https(
+    monkeypatch: pytest.MonkeyPatch, kind: str, pod: tuple[str, str] | None
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    url = {
+        "file": "file:///etc/hostname",
+        "ftp-with-userinfo": f"ftp://user:{password}@x/v1/models",
+        "no-scheme": "x/v1/models",
+    }[kind]
+
     def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("urlopen must not be called for a non-http(s) URL")
+        raise AssertionError("nothing may run for a non-http(s) URL, in a pod or locally")
 
     monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
     with pytest.raises(ValueError, match="only http and https") as raised:
-        nb_common.get_json(url)
-    assert "pw-in-url" not in str(raised.value) and url not in str(raised.value)
+        nb_common.get_json(url, pod=pod)
+    assert password not in str(raised.value) and url not in str(raised.value)
 
 
 def is_running(pid: int) -> bool:
