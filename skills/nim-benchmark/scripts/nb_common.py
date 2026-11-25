@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, NoReturn
@@ -259,12 +260,17 @@ except Exception as exc:
         if done.returncode:
             raise subprocess.CalledProcessError(done.returncode, done.args)
         return json.loads(done.stdout)
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        # Only the scheme is named: a URL can carry credentials, and this text may be logged.
+        raise ValueError(f"only http and https endpoints are read, got scheme {scheme!r}")
     request = urllib.request.Request(url)
     SCRUBBER.add_env(key_env)
     if key_env and os.environ.get(key_env):
         # unredirected: urllib never copies it to a redirect target (another origin, or http)
         request.add_unredirected_header("Authorization", f"Bearer {os.environ[key_env]}")
-    with urllib.request.urlopen(request, timeout=timeout) as reply:
+    # The scheme check above keeps file: and custom schemes away from urlopen.
+    with urllib.request.urlopen(request, timeout=timeout) as reply:  # nosec B310
         return json.loads(reply.read().decode())
 
 

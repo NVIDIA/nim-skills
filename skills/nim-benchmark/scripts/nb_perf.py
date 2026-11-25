@@ -229,7 +229,8 @@ def artifact_dir_for(plan: dict[str, Any], out: Path, rel: str) -> str:
         return f"/out/{rel}"
     if target == "kubernetes":
         tag = nb_common.sha256_text(str(out.resolve()))[:12]
-        return f"/tmp/nim-benchmark/{tag}/{rel}"
+        # A path inside the client pod, not on this machine; the hash keeps runs apart.
+        return f"/tmp/nim-benchmark/{tag}/{rel}"  # nosec B108
     return rel  # local: relative to the run folder, which is the working directory
 
 

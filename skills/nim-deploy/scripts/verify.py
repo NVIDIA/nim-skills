@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, NoReturn
@@ -82,12 +83,17 @@ def get_json(
     url: str, body: dict[str, Any] | None = None, timeout: float = 10
 ) -> tuple[int, Any, str]:
     """(status, parsed JSON or None, error text). Status 0 means the endpoint was unreachable."""
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        # Only the scheme is named: a URL can carry credentials, and this text may be logged.
+        return 0, None, f"only http and https endpoints are checked, got scheme {scheme!r}"
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(
         url, data=data, headers={"Content-Type": "application/json"} if data else {}
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        # The scheme check above keeps file: and custom schemes away from urlopen.
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
             raw = response.read().decode(errors="replace")
             return response.status, json.loads(raw) if raw.strip() else None, ""
     except urllib.error.HTTPError as exc:

@@ -69,6 +69,19 @@ def test_get_json_registers_the_named_key_with_the_scrubber(
     assert "bearer-from-get-json-1" not in nb_common.SCRUBBER.scrub("bearer-from-get-json-1")
 
 
+@pytest.mark.parametrize(
+    "url", ["file:///etc/hostname", "ftp://user:pw-in-url@x/v1/models", "x/v1/models"]
+)
+def test_get_json_reads_only_http_and_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("urlopen must not be called for a non-http(s) URL")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    with pytest.raises(ValueError, match="only http and https") as raised:
+        nb_common.get_json(url)
+    assert "pw-in-url" not in str(raised.value) and url not in str(raised.value)
+
+
 def is_running(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()

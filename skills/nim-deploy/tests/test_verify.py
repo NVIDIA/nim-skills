@@ -81,6 +81,18 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, 
     return code, payload
 
 
+@pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://user:pw-in-url@x/v1/models"])
+def test_get_json_checks_only_http_and_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("urlopen must not be called for a non-http(s) URL")
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", never)
+    status, body, detail = verify.get_json(url)
+    assert (status, body) == (0, None)
+    assert "only http and https" in detail
+    assert "pw-in-url" not in detail and url not in detail
+
+
 def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture[str]) -> None:
     routes = {
         "/v1/health/ready": [(503, {}), (503, {}), (200, {"status": "ready"})],

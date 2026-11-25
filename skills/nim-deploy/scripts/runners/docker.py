@@ -286,7 +286,9 @@ def port_free(port: Any) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("0.0.0.0", int(port)))
+            # All interfaces on purpose: docker run -p PORT:... publishes on every address,
+            # so a listener on any of them would conflict. The socket never accepts.
+            sock.bind(("0.0.0.0", int(port)))  # nosec B104
         return True
     except OSError:
         return False
