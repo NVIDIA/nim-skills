@@ -42,6 +42,107 @@ def check_golden(name: str, text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "renderer", [render_k8s.render_helm, render_k8s.render_operator]
+)
+def test_gpu_product_placement_is_rendered(renderer: Any) -> None:
+    selector = {"nvidia.com/gpu.product": "NVIDIA-GB300", "kubernetes.io/arch": "arm64"}
+    result = renderer({**BASE, "node_selector": selector})
+    spec = result[0] if isinstance(result, tuple) else result[-1]["spec"]
+    assert spec["nodeSelector"] == selector
+
+
+def test_cache_and_service_use_the_same_gpu_placement() -> None:
+    selector = {"nvidia.com/gpu.product": "NVIDIA-GB300"}
+    cache, service = render_k8s.render_operator({**BASE, "node_selector": selector})
+    assert cache["spec"]["nodeSelector"] == service["spec"]["nodeSelector"] == selector
+
+
+@pytest.mark.parametrize("renderer", [render_k8s.render_helm, render_k8s.render_operator])
+def test_selector_json_is_rendered(renderer: Any) -> None:
+    result = renderer({**BASE, "node_selector": '{"nvidia.com/gpu.product":"NVIDIA-GB300"}'})
+    spec = result[0] if isinstance(result, tuple) else result[-1]["spec"]
+    assert spec["nodeSelector"] == {"nvidia.com/gpu.product": "NVIDIA-GB300"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        "[]",
+        "null",
+        None,
+        "{bad",
+        {"gpu": 1},
+    ],
+)
+@pytest.mark.parametrize("renderer", [render_k8s.render_helm, render_k8s.render_operator])
+def test_invalid_selector_is_refused(value: Any, renderer: Any) -> None:
+    with pytest.raises(nd.RenderError, match="node_selector"):
+        renderer({**BASE, "node_selector": value})
+
+
+def test_any_label_is_a_valid_selector() -> None:
+    selector = {"cloud.example/accelerator": "a100", "pool": "gpu"}
+    values, _ = render_k8s.render_helm({**BASE, "node_selector": selector})
+    assert values["nodeSelector"] == selector
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"pool": "a "},
+        {"bad/key/extra": "a"},
+        {"Bad.Example/pool": "a"},
+        {"pool": "a,b"},
+        {"a" * 64: "x"},
+        {"pool": "a" * 64},
+        {"pool": "-bad"},
+    ],
+)
+def test_review_invalid_kubernetes_labels_are_rejected(
+    selector: dict[str, str],
+) -> None:
+    with pytest.raises(nd.RenderError, match="node_selector"):
+        render_k8s.render_helm({**BASE, "node_selector": selector})
+
+
+def test_hostname_fallback_is_node_affinity_in_helm() -> None:
+    values, _ = render_k8s.render_helm({**BASE, "node_hostnames": ["n1", "n2"]})
+    term = values["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert term["nodeSelectorTerms"][0]["matchExpressions"] == [
+        {"key": "kubernetes.io/hostname", "operator": "In", "values": ["n1", "n2"]}
+    ]
+    assert "nodeSelector" not in values
+
+
+def test_operator_takes_one_hostname_as_a_selector_and_refuses_several() -> None:
+    cache, service = render_k8s.render_operator({**BASE, "node_hostnames": ["n1"]})
+    expected = {"kubernetes.io/hostname": "n1"}
+    assert cache["spec"]["nodeSelector"] == service["spec"]["nodeSelector"] == expected
+    with pytest.raises(nd.RenderError, match="label selector"):
+        render_k8s.render_operator({**BASE, "node_hostnames": ["n1", "n2"]})
+
+
+@pytest.mark.parametrize("renderer", [render_k8s.render_helm, render_k8s.render_operator])
+def test_selector_and_hostnames_together_are_refused(renderer: Any) -> None:
+    with pytest.raises(nd.RenderError, match="not both"):
+        renderer({**BASE, "node_selector": {"a": "b"}, "node_hostnames": ["n1"]})
+
+
+@pytest.mark.parametrize("value", [[], "[]", "{bad", [""], [1], "null"])
+def test_invalid_hostnames_are_refused(value: Any) -> None:
+    with pytest.raises(nd.RenderError, match="node_hostnames"):
+        render_k8s.render_helm({**BASE, "node_hostnames": value})
+
+
+@pytest.mark.parametrize("renderer", [render_k8s.render_helm, render_k8s.render_operator])
+def test_placement_none_renders_no_placement(renderer: Any) -> None:
+    result = renderer({**BASE, "placement": "none", "node_selector": {"a": "b"}})
+    spec = result[0] if isinstance(result, tuple) else result[-1]["spec"]
+    assert "nodeSelector" not in spec and "affinity" not in spec
+
+
+@pytest.mark.parametrize(
     ("case", "extra"),
     [
         ("basic", {}),

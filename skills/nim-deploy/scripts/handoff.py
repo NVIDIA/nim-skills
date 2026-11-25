@@ -392,6 +392,66 @@ def disagreements(select: HandoffFile, tune: HandoffFile) -> list[str]:
     return found
 
 
+def map_placement(
+    plan: Plan, handoff: dict[str, Any], environment: dict[str, Any], user: dict[str, Any]
+) -> None:
+    """Take the placement nim-select worked out for the selected GPU from this cluster's
+    inspection ({selector | hostnames, nodes_matched, source}); without it, ask the user."""
+    product = handoff.get("gpu_name")
+    same_cluster = environment.get("target") == "k8s" and (
+        not user.get("context") or user["context"] == environment.get("context")
+    )
+    groups = [
+            group
+            for group in environment.get("groups") or []
+            if same_cluster
+            and isinstance(group, dict)
+            and isinstance(product, str)
+            and product
+            and group.get("name") == product
+            and ("gpu_memory_mib" not in handoff
+                 or group.get("memory_mib") == handoff["gpu_memory_mib"])
+    ]
+    # Older select files have no memory identity. Never guess between same-name groups.
+    if groups and all(group.get("unified_memory") is True for group in groups):
+        # The saved capacity is shared node memory, not a dedicated-GPU memory label.
+        plan.values.pop("placement_gpu_memory_mib", None)
+    found = groups[0].get("placement") if len(groups) == 1 else None
+    if not isinstance(found, dict):
+        found = None
+    if found and found.get("selector"):
+        plan.put("node_selector", found["selector"], "select")
+    elif found and found.get("hostnames"):
+        plan.put("node_hostnames", found["hostnames"], "select")
+        plan.record["warnings"].append(
+            "No node label selects only the selected GPU, so the pod is pinned to its nodes by "
+            "kubernetes.io/hostname; this breaks when those nodes are replaced."
+        )
+    else:
+        plan.record["pending"].append(
+            {
+                "key": "placement",
+                "question": "nim-select found no placement for the selected GPU on this cluster. "
+                "Which node labels select its nodes (set node_selector as a JSON object, checked "
+                "with kubectl get nodes -l), or which kubernetes.io/hostname label values "
+                "(node_hostnames as a JSON list, not node names), "
+                "or should it deploy without placement (placement=none)?",
+            }
+        )
+        return
+    if not isinstance(found.get("nodes_matched"), list):
+        raise HandoffError(
+            "handoff_invalid",
+            "Selected GPU group placement.nodes_matched must be a list",
+            SELECT_FIX,
+        )
+    plan.put("placement_nodes", found["nodes_matched"], "select")
+    plan.put("placement_source", str(found.get("source")), "select")
+    plan.record["warnings"].append(
+        "GPU placement does not confirm free GPU capacity; the pod may remain Pending."
+    )
+
+
 def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any]) -> None:
     handoff, environment = select.data["handoff"], select.data["environment_summary"]
     plan.put("image", str(handoff["image"]), "select")
@@ -399,9 +459,14 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
     ids = handoff.get("gpu_ids")
     if plan.target in K8S_TARGETS:
         plan.put("gpus", str(handoff["gpu_count"]), "select")
+        if handoff.get("gpu_name"):
+            plan.put("placement_gpu_name", handoff["gpu_name"], "select")
+        if handoff.get("gpu_memory_mib") is not None:
+            plan.put("placement_gpu_memory_mib", handoff["gpu_memory_mib"], "select")
         for key in ("context", "namespace"):
             if environment.get("target") == "k8s" and environment.get(key):
                 plan.put(key, str(environment[key]), "select")
+        map_placement(plan, handoff, environment, user)
     elif ids:
         joined = ",".join(str(i) for i in ids)
         plan.put("gpus", joined if runner == "nimcli" else f"device={joined}", "select")

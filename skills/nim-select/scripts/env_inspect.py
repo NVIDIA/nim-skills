@@ -71,6 +71,15 @@ _SHARED = "nvidia.com/gpu.shared"
 _MIG_PREFIX = "nvidia.com/mig-"
 _PRODUCT = "nvidia.com/gpu.product"
 _GPU_MEMORY = "nvidia.com/gpu.memory"
+_HOSTNAME = "kubernetes.io/hostname"
+# Labels that change over a node's life (health state, timestamps, kernel, driver and CUDA
+# versions, GPU Feature Discovery facts): a pod pinned to one could not reschedule after it moves.
+_VOLATILE_LABEL = re.compile(
+    r"timestamp|nvsentinel|[-.]state$|^feature\.node\.kubernetes\.io/kernel-"
+    r"|^nvidia\.com/(cuda\.|gpu\.driver\.|gfd\.)",
+    re.I,
+)
+_POOL_LABEL = re.compile(r"(?:^|[/.-])(?:instance-type|node-?pool|pool)$", re.I)
 _QUOTA_GPU = "requests.nvidia.com/gpu"
 
 
@@ -717,6 +726,61 @@ def parse_quota(document: Mapping[str, Any]) -> tuple[dict[str, int] | None, boo
     return best, scoped
 
 
+def _node_labels(node: Mapping[str, Any]) -> dict[str, str]:
+    return {str(k): str(v) for k, v in (node.get("metadata", {}).get("labels") or {}).items()}
+
+
+def find_placement(
+    members: list[tuple[str, dict[str, str]]],
+    others: list[tuple[str, dict[str, str]]],
+    cluster: list[tuple[str, dict[str, str]]],
+) -> dict[str, Any]:
+    """How to keep a pod on the nodes of one GPU type. MEMBERS are the nodes of that type, OTHERS
+    every GPU node of another or unknown type, including ineligible nodes; CLUSTER every node.
+
+    Automatic keys have a placement contract: gpu.product, instance-type, node-pool or pool.
+    A key must have one common value and match no other GPU type. Arbitrary labels can change
+    during rollouts and are not inferred as placement. Without a suitable key, use the actual
+    kubernetes.io/hostname label values, never assume they equal metadata.name. Missing or
+    ambiguous hostname labels leave placement unavailable. Replacing nodes can break the pin.
+    """
+    common = dict(members[0][1])
+    for _, labels in members[1:]:
+        common = {k: v for k, v in common.items() if labels.get(k) == v}
+    common.pop(_HOSTNAME, None)
+    unique = sorted(
+        (
+            (k, v)
+            for k, v in common.items()
+            if (k == _PRODUCT or _POOL_LABEL.search(k))
+            and not _VOLATILE_LABEL.search(k) and not any(o.get(k) == v for _, o in others)
+        ),
+        key=lambda kv: (
+            kv[0] != _PRODUCT,
+            kv[0] != "node.kubernetes.io/instance-type",
+            not _POOL_LABEL.search(kv[0]),
+            kv,
+        ),
+    )
+    if unique:
+        key, value = unique[0]
+        matched = sorted(name for name, labels in cluster if labels.get(key) == value)
+        return {"selector": {key: value}, "nodes_matched": matched, "source": "node-labels"}
+    hostnames = sorted({labels.get(_HOSTNAME, "") for _, labels in members})
+    if not all(hostnames) or any(labels.get(_HOSTNAME) in hostnames for _, labels in others):
+        return {"selector": None, "nodes_matched": [], "source": "unavailable"}
+    matched = sorted({
+        name for name, labels in [*cluster, *members]
+        if labels.get(_HOSTNAME) in hostnames
+    })
+    return {
+        "selector": None,
+        "hostnames": hostnames,
+        "nodes_matched": matched,
+        "source": "hostname-fallback",
+    }
+
+
 def inspect_k8s(
     context: str | None,
     namespace: str | None,
@@ -785,12 +849,29 @@ def inspect_k8s(
     # CPU architectures. A cluster can mix Grace (arm64) and x86 GPU nodes, so the cluster-wide
     # values say nothing about one group.
     group_nodes: dict[tuple[Any, ...], tuple[list[Any], list[Any], list[Any], set[str | None]]] = {}
+    cluster: list[tuple[str, dict[str, str]]] = []
+    typed: dict[tuple[Any, Any], list[tuple[str, dict[str, str]]]] = {}
+    all_typed: dict[tuple[Any, Any], list[tuple[str, dict[str, str]]]] = {}
     for node in nodes.get("items") or []:
         if not isinstance(node, dict):
             continue
-        labels = {str(k): str(v) for k, v in (node.get("metadata", {}).get("labels") or {}).items()}
+        labels = _node_labels(node)
+        name = str(node.get("metadata", {}).get("name") or "")
+        if name:
+            cluster.append((name, labels))
         allocatable = node.get("status", {}).get("allocatable") or {}
-        if not _gpu_signal(labels, allocatable):
+        product = labels.get(_PRODUCT, "").strip() or None
+        ids = sorted(table.get(normalise_product(product), [])) if product else []
+        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_GPUS
+        # A unified-memory GPU gets its node's memory below; its label neither counts nor splits
+        # its nodes into groups.
+        memory = _int_label(labels, _GPU_MEMORY) if product and not unified else None
+        gpu_signal = _gpu_signal(labels, allocatable)
+        if name and (product or gpu_signal):
+            # Eligibility can change. Exclude other/unknown GPU types even while cordoned,
+            # unhealthy, partitioned or missing an advertised whole-GPU count.
+            all_typed.setdefault((product, memory), []).append((name, labels))
+        if not gpu_signal:
             continue
         ready = _ready(node)
         if (node.get("spec") or {}).get("unschedulable") or ready == "False":
@@ -808,12 +889,6 @@ def inspect_k8s(
             continue
         if _mig_resource(allocatable):
             counts["mig_mixed"] += 1  # whole GPUs next to MIG slices: the slices are not counted
-        product = labels.get(_PRODUCT, "").strip() or None
-        ids = sorted(table.get(normalise_product(product), [])) if product else []
-        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_GPUS
-        # A unified-memory GPU gets its node's memory below; its label neither counts nor splits
-        # its nodes into groups.
-        memory = _int_label(labels, _GPU_MEMORY) if product and not unified else None
         major = _int_label(labels, "nvidia.com/gpu.compute.major")
         minor = _int_label(labels, "nvidia.com/gpu.compute.minor")
         cc = f"{major}.{minor}" if major is not None and minor is not None else None
@@ -828,6 +903,8 @@ def inspect_k8s(
         drivers.append(driver)
         if product is None:
             no_labels += 1
+        elif name:
+            typed.setdefault((product, memory), []).append((name, labels))
         # Nodes that differ only in allocatable CPUs or memory (often by a few MB) are one group;
         # it records the largest of each (below).
         key = (product, memory, cc, count, driver)
@@ -916,6 +993,13 @@ def inspect_k8s(
             pool = _minimum(own_mib)
             group.update(memory_mib=pool, memory_gb=gb(pool))
     group_list = list(groups.values())
+    for group in group_list:
+        type_key = (group["name"], None if group["unified_memory"] else group["memory_mib"])
+        members = typed.get(type_key)
+        if not members:
+            continue
+        others = [n for key, nodes_ in all_typed.items() if key != type_key for n in nodes_]
+        group["placement"] = find_placement(members, others, cluster)
     inferred = sorted({g["name"] for g in group_list if g["pci_source"] == "product-table"})
     if inferred:
         conditions.append(

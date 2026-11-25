@@ -24,6 +24,8 @@ Repository `https://helm.ngc.nvidia.com/nim`, chart `nim/nim-llm`. The renderer 
 | `model.ngcAPISecret` | `ngc_secret` |
 | `imagePullSecrets` | `pull_secret` |
 | `resources.limits.nvidia.com/gpu` | `gpus` (a count, not `all`) |
+| `nodeSelector` | `node_selector`: node labels that select the GPU's nodes (nim-select's inspection of the cluster, or labels the user verified) |
+| `affinity` | `node_hostnames`: actual `kubernetes.io/hostname` label values, which can differ from node names; fallback when no placement key qualifies |
 | `persistence` (`enabled`, `size`, `storageClass`) | `cache_size`, `storage_class` |
 | `model.name` | `served_model_name`, else `model` |
 | `model.modelPath`, `model.hfTokenSecret` | `model_path`, `hf_token_secret` (model-free) |

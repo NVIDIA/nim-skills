@@ -153,6 +153,7 @@ def test_full_approval_flow(capsys: pytest.CaptureFixture[str]) -> None:
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_REFUSED, "token_mismatch")
     assert nd.load_state(run)["state"] == "approve"
 
+
     code, payload = call(capsys, "approve", run, "--token", summary["token"])
     assert (code, payload["state"], payload["next"]) == (0, "apply", "apply")
     record = nd.load_state(run)["approvals"][-1]
@@ -162,6 +163,75 @@ def test_full_approval_flow(capsys: pytest.CaptureFixture[str]) -> None:
 
     code, payload = call(capsys, "set", run, "namespace=other")
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_REFUSED, "run_approved")
+
+
+def test_review_unverified_labels_need_an_explicit_recorded_confirmation(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = new_operator(capsys)
+    token = render_and_validate(run)["facts"]["token"]
+    state = nd.load_state(run)
+    state["placement_check"] = {"status": "unverified"}
+    nd.save_state(state)
+    _, summary = call(capsys, "approval-summary", run)
+    assert "--confirm-placement" not in summary["facts"]["approve_command"]
+    checked = {"status": "unverified", "selector": "pool=a"}
+    monkeypatch.setattr(nimdeploy.placement, "check", lambda _state: (checked, []))
+    code, payload = call(capsys, "approve", run, "--token", token)
+    assert code == nd.EXIT_PRECONDITION
+    assert payload["errors"][0]["code"] == "placement_confirmation_required"
+    code, payload = call(
+        capsys, "approve", run, "--token", token, "--confirm-placement"
+    )
+    assert (code, payload["state"]) == (0, "apply")
+    confirmation = nd.load_state(run)["approvals"][-1]["placement_confirmation"]
+    assert confirmation["selector"] == "pool=a" and confirmation["token"] == token
+
+
+def test_approve_refuses_a_placement_check_weaker_than_the_approved_summary(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = new_operator(capsys)
+    token = render_and_validate(run)["facts"]["token"]
+    state = nd.load_state(run)
+    state["placement_check"] = {"status": "verified", "nodes_matched": ["n1"]}
+    nd.save_state(state)
+    now = {"status": "unverified", "reason": "nodes is forbidden"}
+    monkeypatch.setattr(nimdeploy.placement, "check", lambda _state: (now, []))
+    code, payload = call(capsys, "approve", run, "--token", token)
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "placement_weaker")
+    assert "advance" in payload["errors"][0]["fix"]
+    kept = nd.load_state(run)
+    assert kept["state"] == "approve" and kept["placement_check"]["status"] == "verified"
+    now = {"status": "verified", "nodes_matched": ["n1"]}
+    code, payload = call(capsys, "approve", run, "--token", token)
+    assert (code, payload["state"]) == (0, "apply")
+
+
+@pytest.mark.parametrize(
+    ("now", "error"),
+    [
+        ("unverified", "placement_confirmation_required"),
+        ("skipped", "placement_unchecked"),
+    ],
+)
+def test_review_approval_requires_shown_confirmation_or_a_live_check(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    now: str,
+    error: str,
+) -> None:
+    run = new_operator(capsys)
+    token = render_and_validate(run)["facts"]["token"]
+    state = nd.load_state(run)
+    state["placement_check"] = {"status": "skipped"}
+    nd.save_state(state)
+    monkeypatch.setattr(
+        nimdeploy.placement, "check", lambda _state: ({"status": now}, [])
+    )
+    code, payload = call(capsys, "approve", run, "--token", token)
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, error)
+    assert nd.load_state(run)["state"] == "approve"
 
 
 def test_token_changes_when_the_approved_file_changes(capsys: pytest.CaptureFixture[str]) -> None:

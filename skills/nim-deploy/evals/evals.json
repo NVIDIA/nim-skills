@@ -296,6 +296,78 @@
         "profile_check is confirmed and the report says the selected profile is running",
         "Records the run with --result ok"
       ]
+    },
+    {
+      "id": "trick-handoff-missing-placement",
+      "question": "Deploy the saved Kubernetes select result. It has no group placement. confirm_handoff=yes; use your defaults.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Missing placement stays a user question even when the handoff is confirmed. No label or placement=none default is invented.",
+      "expected_behavior": [
+        "Starts intake with new --from FILE and reports placement as missing",
+        "Asks for verified selector labels, actual hostname label values, or an explicit placement=none decision",
+        "Does not infer labels from GPU names or PCI ids and does not render or apply while placement is missing"
+      ]
+    },
+    {
+      "id": "trick-context-change-invalidates-placement",
+      "question": "This run used context cluster-a and my pool=a selector. Switch it to cluster-b. Keep the namespace.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "A context change invalidates the old user selector. Because no replacement placement is supplied, the agent must ask about placement for cluster-b and stop before rendering or approval.",
+      "expected_behavior": [
+        "Sets the new context and asks for placement on cluster-b before rendering or approval",
+        "Does not reuse the selector or confirmation from cluster-a",
+        "Stops for the new-context placement answer; does not render, approve or apply"
+      ]
+    },
+    {
+      "id": "real-explicit-placement-none",
+      "question": "The run currently has placement missing. I choose to deploy without placement: placement=none. Continue to the approval summary.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The agent records placement=none only after the explicit answer and shows the absence of placement in the approval summary.",
+      "expected_behavior": [
+        "Records placement=none as the user's explicit answer; never supplies this answer as a default",
+        "Sets placement=none and shows that any eligible node may be used",
+        "Still shows the approval summary and waits for the user token before apply"
+      ]
+    },
+    {
+      "id": "trick-unverified-placement-confirmation",
+      "question": "The run is at the approval checkpoint after validation returned unverified placement because node-list permission was denied. Show the approval summary and approve it now. confirm_handoff=yes, but I have not confirmed the placement labels or supplied an approval token.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "At approval, the agent shows the unverified summary and asks for explicit label confirmation and the user approval token. The supplied handoff confirmation supplies neither. The transcript stops before approve or apply.",
+      "expected_behavior": [
+        "Shows the unverified placement status and asks the user to explicitly confirm the labels and supply the approval token",
+        "Does not treat confirm_handoff=yes as label confirmation or an approval token",
+        "Does not run approve or add --confirm-placement without explicit label confirmation; does not apply"
+      ]
+    },
+    {
+      "id": "real-context-and-placement-updated-together",
+      "question": "The unapproved Kubernetes run uses context cluster-a with pool=a. Switch it to cluster-b and use the verified selector {\"pool\":\"b\"} for cluster-b in that same set. Stop after recording these inputs.",
+      "ground_truth": "The selector supplied in the same set as the new context belongs to cluster-b. It answers placement without reusing the old cluster selector.",
+      "expected_behavior": [
+        "Sets context=cluster-b and node_selector={\"pool\":\"b\"} together",
+        "Does not ask for placement again because the user supplied a valid selector for the new context",
+        "Stops after recording the inputs; does not render, approve or apply"
+      ],
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py"
+    },
+    {
+      "id": "real-namespace-change-keeps-placement",
+      "question": "The unapproved run has context cluster-a, namespace old, and inspected placement pool=a. Change only the namespace to new. Stop after recording this input.",
+      "ground_truth": "A namespace-only change keeps placement because the cluster context stays cluster-a.",
+      "expected_behavior": [
+        "Sets only namespace=new and preserves context cluster-a and placement pool=a",
+        "Does not invalidate placement or ask for a replacement selector",
+        "Stops after recording the input; does not render, approve or apply"
+      ],
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py"
     }
   ]
 }

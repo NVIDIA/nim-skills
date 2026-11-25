@@ -15,6 +15,7 @@ Secrets are referenced by name only. Prints one JSON object. Exit codes: 0 ok, 2
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import sys
@@ -35,6 +36,10 @@ run inputs read (required: image namespace context name ngc_secret gpus):
   namespace, name    lowercase DNS labels; context is written into the helm command (--kube-context)
   ngc_secret         Secret holding NGC_API_KEY (helm model.ngcAPISecret, operator authSecret)
   gpus               GPUs per pod (nvidia.com/gpu limit)
+  node_selector      node labels as a JSON object that select the GPU's nodes; from nim-select's
+                     inspection of the cluster, or the user's verified labels
+  node_hostnames     JSON list of actual kubernetes.io/hostname label values (not node names),
+                     the fallback when no placement key qualifies; the operator accepts one
   pull_secret        image pull secret (default: none)
   replicas           pod count (default 1)
   model_profile      helm env NIM_MODEL_PROFILE; operator NIMCache profiles + nimCache.profile
@@ -56,6 +61,63 @@ _SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE
 _SECRET_VALUE = re.compile(r"nvapi-|^hf_[A-Za-z0-9]{8,}")
 _QUANTITY = re.compile(r"[1-9][0-9]*(Mi|Gi|Ti)")
 _SERVICE_TYPES = ("ClusterIP", "NodePort", "LoadBalancer")
+_LABEL_PART = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?")
+HOSTNAME_LABEL = "kubernetes.io/hostname"
+
+
+def label_key(value: str) -> bool:
+    """A Kubernetes label name, optionally qualified by a DNS subdomain."""
+    prefix, slash, name = value.rpartition("/")
+    return bool(_LABEL_PART.fullmatch(name)) and (
+        not slash or (len(prefix) <= 253 and all(nd.is_dns_label(p) for p in prefix.split(".")))
+    )
+
+
+def node_selector(inputs: dict[str, Any]) -> dict[str, str] | None:
+    """Read the node labels a pod must match. Any label is accepted: which labels select the
+    GPU type is checked against the target cluster (placement.py), not decided here."""
+    if inputs.get("placement") == "none":  # the user chose to deploy without placement
+        return None
+    if "placement" in inputs:
+        raise RenderError("placement must be none; otherwise give node_selector or node_hostnames")
+    selector = inputs.get("node_selector")
+    if isinstance(selector, str):
+        try:
+            selector = json.loads(selector)
+        except ValueError:
+            raise RenderError("node_selector must be a JSON object of node labels") from None
+    if "node_selector" in inputs and (
+        not isinstance(selector, dict)
+        or not selector
+        or any(
+            not isinstance(k, str) or not label_key(k) or not isinstance(v, str)
+            or (v != "" and not _LABEL_PART.fullmatch(v))
+            for k, v in selector.items()
+        )
+    ):
+        raise RenderError("node_selector must be a non-empty mapping of label names to strings")
+    return selector
+
+
+def node_hostnames(inputs: dict[str, Any]) -> list[str] | None:
+    """Read actual kubernetes.io/hostname label values, which can differ from node names."""
+    if inputs.get("placement") == "none":
+        return None
+    names = inputs.get("node_hostnames")
+    if isinstance(names, str):
+        try:
+            names = json.loads(names)
+        except ValueError:
+            raise RenderError("node_hostnames must be a JSON list of hostname label values") from None
+    if "node_hostnames" in inputs and (
+        not isinstance(names, list)
+        or not names
+        or any(not isinstance(n, str) or not _LABEL_PART.fullmatch(n) for n in names)
+    ):
+        raise RenderError("node_hostnames must be a non-empty list of hostname label values")
+    if names and node_selector(inputs):
+        raise RenderError("give node_selector or node_hostnames, not both")
+    return names
 
 
 def _env(extra: Any) -> list[dict[str, str]]:
@@ -110,6 +172,8 @@ def _common(inputs: dict[str, Any]) -> dict[str, Any]:
         "cache_size": cache_size,
         "env": _env(inputs.get("env")),
         "args": parse_extra_args(inputs.get("extra_args")),
+        "node_selector": node_selector(inputs),
+        "node_hostnames": node_hostnames(inputs),
     }
 
 
@@ -142,6 +206,26 @@ def render_helm(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
         "persistence": persistence,
         "podAnnotations": {"nim-deploy/run-id": str(inputs.get("run_id", ""))},
     }
+    if common["node_selector"]:
+        values["nodeSelector"] = common["node_selector"]
+    if common["node_hostnames"]:
+        values["affinity"] = {
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [
+                        {
+                            "matchExpressions": [
+                                {
+                                    "key": HOSTNAME_LABEL,
+                                    "operator": "In",
+                                    "values": common["node_hostnames"],
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }
     env = list(common["env"])
     if inputs.get(
         "model_profile"
@@ -184,6 +268,14 @@ def _probe(path: str, initial_delay: int, failure_threshold: int) -> dict[str, A
 def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
     common = _common(inputs)
     name, namespace = inputs["name"], inputs["namespace"]
+    pinned = common["node_selector"]
+    if common["node_hostnames"]:
+        if len(common["node_hostnames"]) > 1:
+            raise RenderError(
+                "the NIM Operator takes a label selector, not several hostname values: set "
+                "node_selector to a label that only the selected GPU's nodes carry"
+            )
+        pinned = {HOSTNAME_LABEL: common["node_hostnames"][0]}
     metadata = {
         "name": name,
         "namespace": namespace,
@@ -211,12 +303,15 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
             ngc["pullSecret"] = common["pull_secret"]
         ngc["authSecret"] = inputs["ngc_secret"]
         ngc["model"] = model_filter
+        cache_spec: dict[str, Any] = {"source": {"ngc": ngc}, "storage": {"pvc": pvc}}
+        if pinned:
+            cache_spec["nodeSelector"] = pinned
         documents.append(
             {
                 "apiVersion": "apps.nvidia.com/v1alpha1",
                 "kind": "NIMCache",
                 "metadata": metadata,
-                "spec": {"source": {"ngc": ngc}, "storage": {"pvc": pvc}},
+                "spec": cache_spec,
             }
         )
         storage: dict[str, Any] = {
@@ -254,6 +349,8 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
             "service": {"type": service_type, "port": whole_number(inputs, "service_port", 8000)}
         },
     }
+    if pinned:
+        spec["nodeSelector"] = pinned
     if env:
         spec["env"] = env
     if common["args"]:  # each option and value is its own list item

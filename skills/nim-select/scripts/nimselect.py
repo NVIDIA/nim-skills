@@ -1201,7 +1201,10 @@ def environment_summary(env: dict[str, Any]) -> dict[str, Any]:
         "idle",
         "idle_indices",
         "memory_gb",
+        "memory_mib",
+        "unified_memory",
         "compute_capability",
+        "placement",
     )
     return {
         "target": env.get("target"),
@@ -1375,7 +1378,8 @@ def handoff_gpus(group: dict[str, Any], count: int, env: dict[str, Any]) -> dict
     `gpu_ids` and as `gpus` in Docker's device form (`device=3`: a bare `3` reads as a count).
     Kubernetes: the scheduler picks the GPUs, so `gpus` is the count and `gpu_ids` None."""
     if env.get("target") == "k8s":
-        return {"gpus": count, "gpu_ids": None, "gpu_count": count}
+        return {"gpus": count, "gpu_ids": None, "gpu_count": count,
+                "gpu_memory_mib": group.get("memory_mib")}
     idle = group.get("idle_indices")
     if idle is None and group.get("idle") == group.get("count"):
         idle = group.get("indices")  # an environment saved without idle_indices, every GPU idle

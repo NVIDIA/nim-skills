@@ -78,7 +78,8 @@ def test_offline_pass_moves_to_approve_with_a_summary(
     code, payload = run_validate(capsys, "--offline")
     assert (code, payload["state"], payload["next"]) == (0, "approve", "ask_user")
     assert payload["facts"]["token"] and payload["facts"]["apply_command"]
-    assert payload["facts"]["checks"] == {"live": "skipped"}
+    expected = {"live": "skipped"} if target == "docker" else {"live": "skipped", "placement": "none"}
+    assert payload["facts"]["checks"] == expected
 
 
 def test_a_hand_edited_file_is_drift_and_goes_back_to_render(
