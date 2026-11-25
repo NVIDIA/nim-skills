@@ -328,14 +328,17 @@ def placement_summary(state: dict[str, Any]) -> dict[str, Any]:
         "found_by": inputs.get("placement_source"),
         "verification": status,
         "nodes_matched": check.get("nodes_matched"),
+        "gpu_name": inputs.get("placement_gpu_name"),
+        "gpu_memory_mib": inputs.get("placement_gpu_memory_mib"),
     }
     notes = {
         "none": "The user chose to deploy without placement: any node may be used.",
         "unverified": "The nodes could not be listed on this cluster, so the labels are "
         "UNVERIFIED: ask the user to confirm them before approving.",
-        "skipped": "The selector was not checked on a cluster (offline or unreachable).",
-        "nodes_only": "The selector matches nodes, but nothing records that they have the "
-        "selected GPU.",
+        "skipped": "The selector was not checked (offline or kubectl unavailable); approval "
+        "requires a live check.",
+        "nodes_only": "The selector matches nodes, but the recorded identity or current GPU "
+        "labels do not establish the selected GPU configuration.",
     }
     summary["note"] = notes.get(status)
     return summary
@@ -391,7 +394,9 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         ],
         "apply_command": rollback_command(state) if rolling_back else apply_command(state),
         "token": token,
-        "approve_command": script(f"nimdeploy.py approve {state['run_id']} --token {token}"),
+        "approve_command": script(f"nimdeploy.py approve {state['run_id']} --token {token}")
+        + (" --confirm-placement" if not rolling_back
+           and (state.get("placement_check") or {}).get("status") == "unverified" else ""),
         "instruction": instruction(state, rolling_back),
         "apply_note": APPLY_NOTE,
     }

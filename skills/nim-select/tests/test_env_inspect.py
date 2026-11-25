@@ -1302,3 +1302,63 @@ def test_stable_pool_labels_beat_other_labels_and_the_product_label_beats_both()
     with_product = [node("a1", **labels, **{"nvidia.com/gpu.product": "GB300"})]
     placement = ei.find_placement(with_product, others, [*with_product, *others])
     assert placement["selector"] == {"nvidia.com/gpu.product": "GB300"}
+
+
+def test_review_rollout_labels_are_not_placement_contracts() -> None:
+    members = [node("a1", **{"gpu.example.com/rollout": "r1"})]
+    placement = ei.find_placement(members, [], members)
+    assert placement["source"] == "hostname-fallback"
+
+
+def test_review_hostname_fallback_uses_label_values_not_node_names() -> None:
+    members = [("node-a1", {"kubernetes.io/hostname": "worker-a"})]
+    placement = ei.find_placement(members, [], members)
+    assert placement["hostnames"] == ["worker-a"]
+    assert placement["nodes_matched"] == ["node-a1"]
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    ["cordoned", "not-ready", "partitioned", "unknown-type", "zero-capacity"],
+)
+def test_review_excluded_or_unknown_gpu_nodes_cannot_share_a_selector(
+    excluded: str,
+) -> None:
+    base = json.loads(text("kubectl-nodes-h100nvl.json"))["items"][0]
+    a = node_like(base, "a", "NVIDIA-H100-NVL", "amd64", "256", memory_mib="80000")
+    b = node_like(base, "b", "NVIDIA-H100-NVL", "amd64", "256", memory_mib="40000")
+    c = node_like(base, "c", "OTHER-GPU", "amd64", "256")
+    for n, pool in ((a, "p"), (b, "q"), (c, "p")):
+        n["metadata"]["labels"] = {
+            k: v
+            for k, v in n["metadata"]["labels"].items()
+            if k.startswith("nvidia.com/") or k == "kubernetes.io/hostname"
+        }
+        n["metadata"]["labels"]["pool"] = pool
+    if excluded == "cordoned":
+        c["spec"] = {"unschedulable": True}
+    elif excluded == "not-ready":
+        c["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
+    elif excluded == "partitioned":
+        c["metadata"]["labels"]["nvidia.com/gpu.sharing-strategy"] = "time-slicing"
+    elif excluded == "unknown-type":
+        c["metadata"]["labels"].pop("nvidia.com/gpu.product")
+    else:
+        c["metadata"]["labels"] = {
+            k: v
+            for k, v in c["metadata"]["labels"].items()
+            if k
+            in (
+                "nvidia.com/gpu.product",
+                "nvidia.com/gpu.memory",
+                "pool",
+                "kubernetes.io/hostname",
+            )
+        }
+        c["status"]["allocatable"]["nvidia.com/gpu"] = "0"
+    env = ei.inspect_k8s(
+        "ctx", "ns1", FakeRunner(nodes=json.dumps({"items": [a, b, c]})), tools=K8S
+    )
+    group = next(g for g in env["groups"] if g["memory_mib"] == 80000)
+    assert group["placement"]["source"] == "hostname-fallback"
+    assert group["placement"]["nodes_matched"] == ["a"]

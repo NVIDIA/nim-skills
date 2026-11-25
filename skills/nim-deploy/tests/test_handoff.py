@@ -160,6 +160,56 @@ def test_a_user_selector_replaces_the_select_placement_and_its_node_list(
     assert "placement_nodes" not in inputs
 
 
+def test_review_same_name_gpu_groups_match_selected_memory(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    data = k8s_select()
+    group = data["environment_summary"]["groups"][-1]
+    group["memory_mib"] = 80000
+    other = copy.deepcopy(group)
+    other["memory_mib"] = 40000
+    other["placement"]["selector"] = {"pool": "wrong"}
+    data["environment_summary"]["groups"].insert(0, other)
+    data["handoff"]["gpu_memory_mib"] = 80000
+    _, payload = new_k8s(capsys, tmp_path, data)
+    assert payload["facts"]["inputs"]["node_selector"] == LABEL_PLACEMENT["selector"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "node_selector={}",
+        "node_selector=[]",
+        "node_hostnames=[]",
+        "node_hostnames={}",
+        "placement=yes",
+        'node_selector={"pool":"bad value"}',
+    ],
+)
+def test_review_invalid_placement_keeps_question_open(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, answer: str
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select(None))
+    _, payload = call(capsys, nimdeploy, "set", payload["facts"]["run_id"], answer)
+    assert "placement" in payload["facts"]["missing"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ['node_selector={"pool":"a"}', 'node_hostnames=["worker-a"]', "placement=none"],
+)
+@pytest.mark.parametrize("same_command", [False, True])
+def test_review_context_change_invalidates_old_user_placement(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, answer: str, same_command: bool
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select())
+    run = payload["facts"]["run_id"]
+    call(capsys, nimdeploy, "set", run, answer)
+    values = ["context=another", *([answer] if same_command else [])]
+    _, payload = call(capsys, nimdeploy, "set", run, *values)
+    assert ("placement" in payload["facts"]["missing"]) is not same_command
+
+
 def tune_data(**change: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "apiVersion": "nim-tune/v1",

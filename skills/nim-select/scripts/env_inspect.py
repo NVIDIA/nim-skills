@@ -79,7 +79,7 @@ _VOLATILE_LABEL = re.compile(
     r"|^nvidia\.com/(cuda\.|gpu\.driver\.|gfd\.)",
     re.I,
 )
-_POOL_LABEL = re.compile(r"instance-type|node-?pool", re.I)
+_POOL_LABEL = re.compile(r"(?:^|[/.-])(?:instance-type|node-?pool|pool)$", re.I)
 _QUOTA_GPU = "requests.nvidia.com/gpu"
 
 
@@ -736,14 +736,14 @@ def find_placement(
     cluster: list[tuple[str, dict[str, str]]],
 ) -> dict[str, Any]:
     """How to keep a pod on the nodes of one GPU type. MEMBERS are the nodes of that type, OTHERS
-    the schedulable GPU nodes of every other type, CLUSTER every node (name, labels).
+    every GPU node of another or unknown type, including ineligible nodes; CLUSTER every node.
 
-    Any label that every member carries with one value, and no other GPU node carries with that
-    value, selects exactly this GPU type, unless it changes over a node's life (_VOLATILE_LABEL).
-    Preference: nvidia.com/gpu.product, then instance-type and node-pool keys, then any other
-    stable key. Without such a label the nodes are named by kubernetes.io/hostname, which breaks
-    when they are replaced."""
-    names = sorted(name for name, _ in members)
+    Automatic keys have a placement contract: gpu.product, instance-type, node-pool or pool.
+    A key must have one common value and match no other GPU type. Arbitrary labels can change
+    during rollouts and are not inferred as placement. Without a suitable key, use the actual
+    kubernetes.io/hostname label values, never assume they equal metadata.name. Missing or
+    ambiguous hostname labels leave placement unavailable. Replacing nodes can break the pin.
+    """
     common = dict(members[0][1])
     for _, labels in members[1:]:
         common = {k: v for k, v in common.items() if labels.get(k) == v}
@@ -752,7 +752,8 @@ def find_placement(
         (
             (k, v)
             for k, v in common.items()
-            if not _VOLATILE_LABEL.search(k) and not any(o.get(k) == v for _, o in others)
+            if (k == _PRODUCT or _POOL_LABEL.search(k))
+            and not _VOLATILE_LABEL.search(k) and not any(o.get(k) == v for _, o in others)
         ),
         key=lambda kv: (
             kv[0] != _PRODUCT,
@@ -765,10 +766,17 @@ def find_placement(
         key, value = unique[0]
         matched = sorted(name for name, labels in cluster if labels.get(key) == value)
         return {"selector": {key: value}, "nodes_matched": matched, "source": "node-labels"}
+    hostnames = sorted({labels.get(_HOSTNAME, "") for _, labels in members})
+    if not all(hostnames) or any(labels.get(_HOSTNAME) in hostnames for _, labels in others):
+        return {"selector": None, "nodes_matched": [], "source": "unavailable"}
+    matched = sorted({
+        name for name, labels in [*cluster, *members]
+        if labels.get(_HOSTNAME) in hostnames
+    })
     return {
         "selector": None,
-        "hostnames": names,
-        "nodes_matched": names,
+        "hostnames": hostnames,
+        "nodes_matched": matched,
         "source": "hostname-fallback",
     }
 
@@ -843,6 +851,7 @@ def inspect_k8s(
     group_nodes: dict[tuple[Any, ...], tuple[list[Any], list[Any], list[Any], set[str | None]]] = {}
     cluster: list[tuple[str, dict[str, str]]] = []
     typed: dict[tuple[Any, Any], list[tuple[str, dict[str, str]]]] = {}
+    all_typed: dict[tuple[Any, Any], list[tuple[str, dict[str, str]]]] = {}
     for node in nodes.get("items") or []:
         if not isinstance(node, dict):
             continue
@@ -851,7 +860,18 @@ def inspect_k8s(
         if name:
             cluster.append((name, labels))
         allocatable = node.get("status", {}).get("allocatable") or {}
-        if not _gpu_signal(labels, allocatable):
+        product = labels.get(_PRODUCT, "").strip() or None
+        ids = sorted(table.get(normalise_product(product), [])) if product else []
+        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_GPUS
+        # A unified-memory GPU gets its node's memory below; its label neither counts nor splits
+        # its nodes into groups.
+        memory = _int_label(labels, _GPU_MEMORY) if product and not unified else None
+        gpu_signal = _gpu_signal(labels, allocatable)
+        if name and (product or gpu_signal):
+            # Eligibility can change. Exclude other/unknown GPU types even while cordoned,
+            # unhealthy, partitioned or missing an advertised whole-GPU count.
+            all_typed.setdefault((product, memory), []).append((name, labels))
+        if not gpu_signal:
             continue
         ready = _ready(node)
         if (node.get("spec") or {}).get("unschedulable") or ready == "False":
@@ -869,12 +889,6 @@ def inspect_k8s(
             continue
         if _mig_resource(allocatable):
             counts["mig_mixed"] += 1  # whole GPUs next to MIG slices: the slices are not counted
-        product = labels.get(_PRODUCT, "").strip() or None
-        ids = sorted(table.get(normalise_product(product), [])) if product else []
-        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_GPUS
-        # A unified-memory GPU gets its node's memory below; its label neither counts nor splits
-        # its nodes into groups.
-        memory = _int_label(labels, _GPU_MEMORY) if product and not unified else None
         major = _int_label(labels, "nvidia.com/gpu.compute.major")
         minor = _int_label(labels, "nvidia.com/gpu.compute.minor")
         cc = f"{major}.{minor}" if major is not None and minor is not None else None
@@ -984,7 +998,7 @@ def inspect_k8s(
         members = typed.get(type_key)
         if not members:
             continue
-        others = [n for key, nodes_ in typed.items() if key != type_key for n in nodes_]
+        others = [n for key, nodes_ in all_typed.items() if key != type_key for n in nodes_]
         group["placement"] = find_placement(members, others, cluster)
     inferred = sorted({g["name"] for g in group_list if g["pci_source"] == "product-table"})
     if inferred:

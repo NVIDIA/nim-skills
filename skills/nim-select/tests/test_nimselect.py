@@ -1834,6 +1834,14 @@ def test_handoff_on_kubernetes_is_a_gpu_count(tmp_path: Path) -> None:
     assert (handoff["cpu"], handoff["memory"], handoff["placement"]) == (None, None, None)
 
 
+def test_review_kubernetes_handoff_identifies_selected_gpu_memory(
+    tmp_path: Path,
+) -> None:
+    env_file = inspect_k8s_file(tmp_path)
+    payload = fit_profiles(tmp_path, env_file, profile("tp2", tp=2))
+    assert payload["facts"]["handoff"]["gpu_memory_mib"] == payload["facts"]["group"]["memory_mib"]
+
+
 def two_node_fit(
     tmp_path: Path,
     needs: dict[str, Any],

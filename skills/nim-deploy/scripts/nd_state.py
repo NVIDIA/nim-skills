@@ -301,6 +301,23 @@ def missing_inputs(state: dict[str, Any]) -> list[str]:
 PLACEMENT_ANSWER = ("placement", "node_selector", "node_hostnames")
 
 
+def placement_answered(state: dict[str, Any]) -> bool:
+    # Imported at use time: render_k8s itself imports the shared state helpers.
+    import render_k8s
+
+    answer = {
+        key: entry.get("value")
+        for key in PLACEMENT_ANSWER
+        if (entry := state.get("inputs", {}).get(key) or {}).get("source") == "user"
+    }
+    try:
+        selector = render_k8s.node_selector(answer)
+        hostnames = render_k8s.node_hostnames(answer)
+        return answer.get("placement") == "none" or bool(selector or hostnames)
+    except ValueError:
+        return False
+
+
 def handoff_pending(state: dict[str, Any]) -> list[dict[str, str]]:
     """Questions raised by `new --from` files (scripts/handoff.py) that the user has not answered:
     HANDOFF_CONFIRM needs a yes; any other key needs a value the user gave."""
@@ -313,16 +330,15 @@ def handoff_pending(state: dict[str, Any]) -> list[dict[str, str]]:
             except ValueError:
                 answered = False
         elif item["key"] == PLACEMENT_ANSWER[0]:
-            answered = any(
-                (state.get("inputs", {}).get(key) or {}).get("source") == "user"
-                and (state.get("inputs", {}).get(key) or {}).get("value") not in (None, "")
-                for key in PLACEMENT_ANSWER
-            )
+            answered = placement_answered(state)
         else:
             answered = entry.get("source") == "user" and entry.get("value") not in (None, "")
         if not answered:
             open_items.append(item)
-    return open_items + overridden_pending(state)
+    return open_items + [
+        item for item in overridden_pending(state)
+        if item["key"] not in {pending["key"] for pending in open_items}
+    ]
 
 
 def gpu_count(state: dict[str, Any]) -> int | None:
@@ -345,11 +361,11 @@ def overridden_pending(state: dict[str, Any]) -> list[dict[str, str]]:
     inputs = state.get("inputs", {})
     found = []
     placed = any(given.get(key) for key in ("node_selector", "node_hostnames"))
-    if state["target"] in ("helm", "nim-operator") and placed:
-        scope_changed = (
+    if state["target"] in ("helm", "nim-operator") and (placed or state.get("placement_pending")):
+        scope_changed = state.get("placement_pending") or (
             given.get("context") and input_value(state, "context") != given["context"]["value"]
         )
-        by_user = any((inputs.get(key) or {}).get("source") == "user" for key in PLACEMENT_ANSWER)
+        by_user = placement_answered(state)
         if scope_changed and not by_user:
             found.append(
                 {

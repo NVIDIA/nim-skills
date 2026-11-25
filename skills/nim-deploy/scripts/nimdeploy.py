@@ -93,7 +93,13 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
     old_image = nd.input_value(state, "image")
-    if source == "user" and any(key in values for key in nd.PLACEMENT_ANSWER):
+    context_changed = (
+        source == "user" and "context" in values
+        and nd.input_value(state, "context") not in (None, values["context"])
+    )
+    if context_changed and any(key in state.get("inputs", {}) for key in nd.PLACEMENT_ANSWER):
+        state["placement_pending"] = True
+    if source == "user" and (context_changed or any(key in values for key in nd.PLACEMENT_ANSWER)):
         # the user's placement replaces nim-select's, with the node list it was worked out from
         for stale in (
             "placement",
@@ -392,6 +398,7 @@ def cmd_approve(args: argparse.Namespace) -> None:
         fix = f"Run {show}, show it to the user and use the token they send"
         message = "token does not match the current artifacts, context and namespace"
         refuse(state["state"], "token_mismatch", message, fix, nd.EXIT_REFUSED)
+    placement_confirmation = None
     if state["state"] != "rollback" and state["target"] in ("helm", "nim-operator"):
         # the second look, right before apply: the cluster may have changed since validate
         shown = (state.get("placement_check") or {}).get("status")
@@ -414,6 +421,28 @@ def cmd_approve(args: argparse.Namespace) -> None:
                 found[0]["fix"],
                 nd.EXIT_PRECONDITION,
             )
+        if checked["status"] == "skipped" or (
+            checked["status"] == "unverified"
+            and (shown != "unverified" or not args.confirm_placement)
+        ):
+            code = (
+                "placement_unchecked" if checked["status"] == "skipped"
+                else "placement_confirmation_required"
+            )
+            refuse(
+                state["state"], code,
+                "Placement must be checked and its current status shown before approval",
+                f"Run {ne.script(f'nimdeploy.py advance {args.run} --to render')}, render and "
+                "validate on the target cluster, then show the new approval summary. "
+                "If unverified, ask the user to confirm the labels, then approve with their "
+                "token and --confirm-placement",
+                nd.EXIT_PRECONDITION,
+            )
+        if checked["status"] == "unverified":
+            placement_confirmation = {
+                "selector": checked.get("selector"), "token": args.token,
+                "context": nd.input_value(state, "context"),
+            }
         state["placement_check"] = checked
         nd.save_state(state)
     now = nd.utc_now()
@@ -429,6 +458,8 @@ def cmd_approve(args: argparse.Namespace) -> None:
         "artifacts": artifacts,
         "expires_at": (now + nd.APPROVAL_TTL).isoformat(),
     }
+    if placement_confirmation is not None:
+        record["placement_confirmation"] = {**placement_confirmation, "at": now.isoformat()}
     state["approvals"].append(record)
     if state["state"] == "rollback":  # the user renewed the approval; the run stays in rollback
         nd.save_state(state)
@@ -537,6 +568,8 @@ def build_parser() -> argparse.ArgumentParser:
     approve = sub.add_parser("approve", help="record the user's approval token and move to 'apply'")
     approve.add_argument("run")
     approve.add_argument("--token", required=True)
+    approve.add_argument("--confirm-placement", action="store_true",
+                         help="record the user's explicit confirmation of shown unverified labels")
     approve.set_defaults(func=cmd_approve)
     record = sub.add_parser("record", help="append the outcome to runs.jsonl and finish the run")
     record.add_argument("run")

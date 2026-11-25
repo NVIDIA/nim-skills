@@ -61,15 +61,21 @@ def list_nodes(argv: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _failed(result: dict[str, Any], message: str) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    return {**result, "status": "failed", "reason": message}, [
+        nd.error("placement_check_failed", message, "Check the context and the cluster, then validate again")
+    ]
+
+
 def check(
     state: dict[str, Any], offline: bool = False, lister: Any = list_nodes
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """Return (result, errors). result["status"] is one of:
     none        the run has no placement (the user chose to deploy without)
-    verified    the selector matches only nodes of the selected GPU
-    nodes_only  it matches nodes, but no nim-select node list says they have the selected GPU
+    verified    the current GPU product and memory labels match the selected configuration
+    nodes_only  nodes match, but the recorded identity or current labels cannot verify the GPU
     unverified  the nodes could not be listed (no permission); the user must confirm the labels
-    skipped     not checked (offline, no kubectl, cluster unreachable)
+    skipped     not checked (offline or no kubectl); cannot authorize approval
     failed      the selector matches no node, or nodes outside the selected GPU's, or kubectl
                 failed for another reason
     """
@@ -91,28 +97,28 @@ def check(
     try:
         proc = lister(argv)
     except subprocess.TimeoutExpired:
-        return result, []
+        return _failed(result, "kubectl node query timed out")
+    except OSError as exc:
+        return _failed(result, f"kubectl node query failed: {exc}")
     output = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-5:])
     if proc.returncode != 0:
-        if NO_CLUSTER.search(output):
-            return result, []
         if DENIED.search(output):
             # Without permission to list nodes the labels cannot be checked: say so, do not guess.
             return {**result, "status": "unverified", "reason": output}, []
         message = f"kubectl could not list the nodes of context {context}: {output}"
-        return {**result, "status": "failed", "reason": message}, [
-            nd.error(
-                "placement_check_failed",
-                message,
-                "Check the context and the cluster, then validate again",
-            )
-        ]
+        return _failed(result, message)
     try:
-        names = sorted(
-            str(item["metadata"]["name"]) for item in json.loads(proc.stdout).get("items") or []
-        )
+        items = json.loads(proc.stdout)["items"]
+        if not isinstance(items, list):
+            raise ValueError("items must be a list")
+        names = [item["metadata"]["name"] for item in items]
+        if any(not isinstance(name, str) or not name.strip() for name in names):
+            raise ValueError("node name must be a non-empty string")
+        if any(not isinstance(item["metadata"].get("labels", {}), dict) for item in items):
+            raise ValueError("node labels must be a mapping")
+        names.sort()
     except (ValueError, KeyError, TypeError, AttributeError):
-        return {**result, "status": "unverified", "reason": "kubectl returned unreadable JSON"}, []
+        return _failed(result, "kubectl returned unreadable node JSON")
     result["nodes_matched"] = names
     fix = (
         "Inspect this cluster again with nim-select, or ask the user for labels that select "
@@ -131,7 +137,27 @@ def check(
             return {**result, "status": "failed", "reason": message}, [
                 nd.error("placement_other_nodes", message, fix)
             ]
-        result["status"] = "verified"
-    else:
-        result["status"] = "nodes_only"
+    gpu = inputs.get("placement_gpu_name")
+    memory = inputs.get("placement_gpu_memory_mib")
+    verified = (
+        isinstance(gpu, str) and bool(gpu) and isinstance(memory, int)
+        and not isinstance(memory, bool) and memory > 0
+    )
+    different = []
+    for item in items:
+        labels = item["metadata"].get("labels", {})
+        product = labels.get("nvidia.com/gpu.product")
+        raw_memory = str(labels.get("nvidia.com/gpu.memory", ""))
+        current_memory = int(raw_memory) if raw_memory.isascii() and raw_memory.isdigit() else None
+        if (gpu and product and product != gpu) or (
+            memory is not None and current_memory is not None and current_memory != memory
+        ):
+            different.append(item["metadata"]["name"])
+        verified = verified and product == gpu and current_memory == memory
+    if different:
+        message = f"{selector} matches nodes with a different GPU configuration: {different}"
+        return {**result, "status": "failed", "reason": message}, [
+            nd.error("placement_other_nodes", message, fix)
+        ]
+    result["status"] = "verified" if verified else "nodes_only"
     return result, []

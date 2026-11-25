@@ -87,6 +87,25 @@ def test_any_label_is_a_valid_selector() -> None:
     assert values["nodeSelector"] == selector
 
 
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"pool": "a "},
+        {"bad/key/extra": "a"},
+        {"Bad.Example/pool": "a"},
+        {"pool": "a,b"},
+        {"a" * 64: "x"},
+        {"pool": "a" * 64},
+        {"pool": "-bad"},
+    ],
+)
+def test_review_invalid_kubernetes_labels_are_rejected(
+    selector: dict[str, str],
+) -> None:
+    with pytest.raises(nd.RenderError, match="node_selector"):
+        render_k8s.render_helm({**BASE, "node_selector": selector})
+
+
 def test_hostname_fallback_is_node_affinity_in_helm() -> None:
     values, _ = render_k8s.render_helm({**BASE, "node_hostnames": ["n1", "n2"]})
     term = values["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]

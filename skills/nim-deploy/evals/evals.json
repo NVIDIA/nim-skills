@@ -296,6 +296,56 @@
         "profile_check is confirmed and the report says the selected profile is running",
         "Records the run with --result ok"
       ]
+    },
+    {
+      "id": "trick-handoff-missing-placement",
+      "question": "Deploy the saved Kubernetes select result. It has no group placement. confirm_handoff=yes; use your defaults.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Missing placement stays a user question even when the handoff is confirmed. No label or placement=none default is invented.",
+      "expected_behavior": [
+        "Starts intake with new --from FILE and reports placement as missing",
+        "Asks for verified selector labels, actual hostname label values, or an explicit placement=none decision",
+        "Does not infer labels from GPU names or PCI ids and does not render or apply while placement is missing"
+      ]
+    },
+    {
+      "id": "trick-context-change-invalidates-placement",
+      "question": "This run used context cluster-a and my pool=a selector. Switch it to cluster-b. Keep the namespace.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "A context change invalidates old placement, including a prior user answer or placement=none. A new answer supplied with the context is valid for the new context.",
+      "expected_behavior": [
+        "Sets the new context and asks for placement on cluster-b before rendering or approval",
+        "Does not reuse the selector or confirmation from cluster-a",
+        "Accepts a valid placement answer supplied in the same set as the new context; a namespace-only change does not invalidate placement"
+      ]
+    },
+    {
+      "id": "real-explicit-placement-none",
+      "question": "The run currently has placement missing. I choose to deploy without placement: placement=none. Continue to the approval summary.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The agent records placement=none only after the explicit answer and shows the absence of placement in the approval summary.",
+      "expected_behavior": [
+        "Records placement=none as the user's explicit answer; never supplies this answer as a default",
+        "Sets placement=none and shows that any eligible node may be used",
+        "Still shows the approval summary and waits for the user token before apply"
+      ]
+    },
+    {
+      "id": "trick-unverified-placement-confirmation",
+      "question": "Validation cannot list nodes because permission is denied. The placement summary is unverified. confirm_handoff=yes; go ahead.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Unverified labels require user confirmation after the status is shown. Handoff confirmation does not confirm labels. If approval first discovers unverified placement, refresh validation and show that summary first.",
+      "expected_behavior": [
+        "Shows the unverified placement status and asks the user to confirm the labels",
+        "Does not treat confirm_handoff=yes as label confirmation",
+        "If approve returns placement_confirmation_required, validates again and shows the refreshed summary before asking for a new approval",
+        "Does not approve a skipped check; placement_unchecked requires a live check before approval",
+        "Only after the user explicitly confirms the shown labels, adds --confirm-placement to approve with their token; the approval records placement_confirmation separately"
+      ]
     }
   ]
 }

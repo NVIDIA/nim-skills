@@ -38,8 +38,8 @@ run inputs read (required: image namespace context name ngc_secret gpus):
   gpus               GPUs per pod (nvidia.com/gpu limit)
   node_selector      node labels as a JSON object that select the GPU's nodes; from nim-select's
                      inspection of the cluster, or the user's verified labels
-  node_hostnames     JSON list of node names (kubernetes.io/hostname affinity), the fallback when
-                     no label selects the GPU type; the operator accepts one name
+  node_hostnames     JSON list of actual kubernetes.io/hostname label values (not node names),
+                     the fallback when no placement key qualifies; the operator accepts one
   pull_secret        image pull secret (default: none)
   replicas           pod count (default 1)
   model_profile      helm env NIM_MODEL_PROFILE; operator NIMCache profiles + nimCache.profile
@@ -61,8 +61,16 @@ _SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE
 _SECRET_VALUE = re.compile(r"nvapi-|^hf_[A-Za-z0-9]{8,}")
 _QUANTITY = re.compile(r"[1-9][0-9]*(Mi|Gi|Ti)")
 _SERVICE_TYPES = ("ClusterIP", "NodePort", "LoadBalancer")
-_NODE_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?")
+_LABEL_PART = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?")
 HOSTNAME_LABEL = "kubernetes.io/hostname"
+
+
+def label_key(value: str) -> bool:
+    """A Kubernetes label name, optionally qualified by a DNS subdomain."""
+    prefix, slash, name = value.rpartition("/")
+    return bool(_LABEL_PART.fullmatch(name)) and (
+        not slash or (len(prefix) <= 253 and all(nd.is_dns_label(p) for p in prefix.split(".")))
+    )
 
 
 def node_selector(inputs: dict[str, Any]) -> dict[str, str] | None:
@@ -70,6 +78,8 @@ def node_selector(inputs: dict[str, Any]) -> dict[str, str] | None:
     GPU type is checked against the target cluster (placement.py), not decided here."""
     if inputs.get("placement") == "none":  # the user chose to deploy without placement
         return None
+    if "placement" in inputs:
+        raise RenderError("placement must be none; otherwise give node_selector or node_hostnames")
     selector = inputs.get("node_selector")
     if isinstance(selector, str):
         try:
@@ -80,7 +90,8 @@ def node_selector(inputs: dict[str, Any]) -> dict[str, str] | None:
         not isinstance(selector, dict)
         or not selector
         or any(
-            not isinstance(k, str) or not k or not isinstance(v, str)
+            not isinstance(k, str) or not label_key(k) or not isinstance(v, str)
+            or (v != "" and not _LABEL_PART.fullmatch(v))
             for k, v in selector.items()
         )
     ):
@@ -89,8 +100,7 @@ def node_selector(inputs: dict[str, Any]) -> dict[str, str] | None:
 
 
 def node_hostnames(inputs: dict[str, Any]) -> list[str] | None:
-    """Read the node names for the kubernetes.io/hostname fallback, used when no label selects
-    the GPU type."""
+    """Read actual kubernetes.io/hostname label values, which can differ from node names."""
     if inputs.get("placement") == "none":
         return None
     names = inputs.get("node_hostnames")
@@ -98,13 +108,13 @@ def node_hostnames(inputs: dict[str, Any]) -> list[str] | None:
         try:
             names = json.loads(names)
         except ValueError:
-            raise RenderError("node_hostnames must be a JSON list of node names") from None
+            raise RenderError("node_hostnames must be a JSON list of hostname label values") from None
     if "node_hostnames" in inputs and (
         not isinstance(names, list)
         or not names
-        or any(not isinstance(n, str) or not _NODE_NAME.fullmatch(n) for n in names)
+        or any(not isinstance(n, str) or not _LABEL_PART.fullmatch(n) for n in names)
     ):
-        raise RenderError("node_hostnames must be a non-empty list of node names")
+        raise RenderError("node_hostnames must be a non-empty list of hostname label values")
     if names and node_selector(inputs):
         raise RenderError("give node_selector or node_hostnames, not both")
     return names
@@ -262,7 +272,7 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
     if common["node_hostnames"]:
         if len(common["node_hostnames"]) > 1:
             raise RenderError(
-                "the NIM Operator takes a label selector, not several node names: set "
+                "the NIM Operator takes a label selector, not several hostname values: set "
                 "node_selector to a label that only the selected GPU's nodes carry"
             )
         pinned = {HOSTNAME_LABEL: common["node_hostnames"][0]}

@@ -49,7 +49,7 @@ def test_any_label_is_checked_on_the_runs_own_context() -> None:
     run = lister(["n1", "n2"])
     state = state_with(node_selector={"pool": "gpu", "acc": "a100"}, placement_nodes=["n1", "n2"])
     result, errors = placement.check(state, lister=run)
-    assert (result["status"], errors) == ("verified", [])
+    assert (result["status"], errors) == ("nodes_only", [])
     argv = run.seen[0]
     assert argv[argv.index("-l") + 1] == "acc=a100,pool=gpu"
     assert argv[argv.index("--context") + 1] == "prod-a"
@@ -87,11 +87,7 @@ def test_no_permission_to_list_nodes_is_unverified_not_an_error() -> None:
     assert "forbidden" in result["reason"]
 
 
-def test_an_unreachable_cluster_or_offline_skips_the_check() -> None:
-    down = lister(code=1, err="Unable to connect to the server: dial tcp 10.0.0.1:443")
-    assert placement.check(state_with(node_selector={"a": "b"}), lister=down)[0]["status"] == (
-        "skipped"
-    )
+def test_offline_validation_skips_the_check() -> None:
     offline = placement.check(state_with(node_selector={"a": "b"}), offline=True)
     assert offline[0]["status"] == "skipped"
 
@@ -120,3 +116,67 @@ def test_a_weaker_status_than_the_approved_one_is_detected(
     now: str, before: str | None, is_weaker: bool
 ) -> None:
     assert placement.weaker(now, before) is is_weaker
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["not json", "[]", '{"items":[{}]}', '{"items":[{"metadata":{"name":null}}]}'],
+)
+def test_review_malformed_node_output_fails_closed(output: str) -> None:
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    result, errors = placement.check(
+        state_with(node_selector={"pool": "a"}), lister=run
+    )
+    assert result["status"] == "failed"
+    assert errors[0]["code"] == "placement_check_failed"
+
+
+def test_review_unreachable_cluster_fails_closed() -> None:
+    result, errors = placement.check(
+        state_with(node_selector={"pool": "a"}),
+        lister=lister(code=1, err="connection refused"),
+    )
+    assert result["status"] == "failed"
+    assert errors[0]["code"] == "placement_check_failed"
+
+
+def test_review_node_query_timeout_fails_closed() -> None:
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(argv, 60)
+
+    result, errors = placement.check(
+        state_with(node_selector={"pool": "a"}), lister=run
+    )
+    assert result["status"] == "failed"
+    assert errors[0]["code"] == "placement_check_failed"
+
+
+@pytest.mark.parametrize(
+    ("product", "memory", "status"),
+    [
+        ("L40S", "46068", "verified"),
+        ("OTHER-GPU", "46068", "failed"),
+        ("L40S", "24000", "failed"),
+        (None, None, "nodes_only"),
+    ],
+)
+def test_review_live_gpu_identity_is_checked_even_when_node_names_match(
+    product: str | None, memory: str | None, status: str
+) -> None:
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        labels = {"nvidia.com/gpu.product": product, "nvidia.com/gpu.memory": memory}
+        body = {"items": [{"metadata": {"name": "n1", "labels": labels}}]}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(body), "")
+
+    state = state_with(
+        node_selector={"pool": "a"},
+        placement_nodes=["n1"],
+        placement_gpu_name="L40S",
+        placement_gpu_memory_mib=46068,
+    )
+    result, errors = placement.check(state, lister=run)
+    assert result["status"] == status
+    if status == "failed":
+        assert errors[0]["code"] == "placement_other_nodes"

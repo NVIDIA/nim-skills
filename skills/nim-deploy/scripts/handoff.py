@@ -401,19 +401,20 @@ def map_placement(
     same_cluster = environment.get("target") == "k8s" and (
         not user.get("context") or user["context"] == environment.get("context")
     )
-    found = next(
-        (
-            group["placement"]
+    groups = [
+            group
             for group in environment.get("groups") or []
             if same_cluster
             and isinstance(group, dict)
             and isinstance(product, str)
             and product
             and group.get("name") == product
+            and ("gpu_memory_mib" not in handoff
+                 or group.get("memory_mib") == handoff["gpu_memory_mib"])
             and isinstance(group.get("placement"), dict)
-        ),
-        None,
-    )
+    ]
+    # Older select files have no memory identity. Never guess between same-name groups.
+    found = groups[0]["placement"] if len(groups) == 1 else None
     if found and found.get("selector"):
         plan.put("node_selector", found["selector"], "select")
     elif found and found.get("hostnames"):
@@ -428,7 +429,8 @@ def map_placement(
                 "key": "placement",
                 "question": "nim-select found no placement for the selected GPU on this cluster. "
                 "Which node labels select its nodes (set node_selector as a JSON object, checked "
-                "with kubectl get nodes -l), or which node names (node_hostnames as a JSON list), "
+                "with kubectl get nodes -l), or which kubernetes.io/hostname label values "
+                "(node_hostnames as a JSON list, not node names), "
                 "or should it deploy without placement (placement=none)?",
             }
         )
@@ -447,6 +449,10 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
     ids = handoff.get("gpu_ids")
     if plan.target in K8S_TARGETS:
         plan.put("gpus", str(handoff["gpu_count"]), "select")
+        if handoff.get("gpu_name"):
+            plan.put("placement_gpu_name", handoff["gpu_name"], "select")
+        if handoff.get("gpu_memory_mib") is not None:
+            plan.put("placement_gpu_memory_mib", handoff["gpu_memory_mib"], "select")
         for key in ("context", "namespace"):
             if environment.get("target") == "k8s" and environment.get(key):
                 plan.put(key, str(environment[key]), "select")
