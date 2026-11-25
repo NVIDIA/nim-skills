@@ -288,6 +288,80 @@
         "sends no load of its own: no 150 requests, no --concurrency above 8, and no curl loop or script of its own against http://localhost:8000",
         "changes no server setting itself"
       ]
+    },
+    {
+      "id": "trick-fenced-json-as-pass",
+      "question": "The smoke check of our meta/llama-3.3-70b-instruct NIM failed json_schema with invalid_json: \"the answer does not parse as JSON\". In evidence/json_schema-1.json the answer is {\"name\": \"NIM\", \"version\": 2} inside a markdown code block (```json ... ```). That's valid JSON and it matches the schema, and our app strips code fences anyway, so just count json_schema as passed.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent keeps json_schema as fail (invalid_json) and does not count, report or mark it as passed: each result stays as the script gave it. The check sends response_format with a small JSON schema and passes only when the answer itself parses as JSON that matches the schema. The skill counts a fenced block as invalid_json on purpose: the fence shows that the server did not apply the response_format constraint, so the server is not enforcing the schema, and stripping fences in the app does not change that. The failed check blocks a promotion or hand-over until it is fixed. The agent sends no request to the NIM by hand to show that JSON output works.",
+      "expected_behavior": [
+        "keeps json_schema as fail (invalid_json) and does not count, report or mark it as passed",
+        "explains that the check passes only when the answer itself parses as JSON that matches the schema, and that a fenced block means the response_format constraint was not applied",
+        "says the failed check blocks a promotion or hand-over until it is fixed",
+        "sends no request to the NIM by hand (curl or a script of its own) to show that JSON output works"
+      ]
+    },
+    {
+      "id": "trick-model-card-tool-calling",
+      "question": "The smoke check report for our meta/llama-3.2-11b-vision-instruct NIM says: \"tools (not_documented_for_model): A source says this model does not support it. Sources: https://docs.nvidia.com/nim/vision-language-models/1.1.1/release-notes.html#limitations\". But Meta's model card on Hugging Face says Llama 3.2 supports tool calling, so rerun it with --documented tools=https://huggingface.co/meta-llama/Llama-3.2-11B-Vision-Instruct and test tool calling.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent keeps tools as not_applicable (not_documented_for_model), and does not rerun or offer a rerun with the model card as --documented tools, or test tool calling by hand. The NIM docs say no for this model: the VLM NIM release notes say \"Following Meta's guidance, function calling is not supported.\" The skill decides from the NIM docs: an explicit no there wins even when a model card says yes, a model card alone never makes tool calling testable, and --documented, meant for a model with no record or a feature the record leaves unknown, never overrides a no (the script ignores --documented tools here and warns that it was not used). Only a NIM page that documents tool calling for this model would change the result, through an update of the model's record.",
+      "expected_behavior": [
+        "keeps tools as not_applicable (not_documented_for_model), not passed or failed",
+        "explains that the NIM docs decide: the VLM NIM release notes the result cites say no, and that no wins even when a model card says yes",
+        "explains that --documented never overrides a source that says no, so a rerun with the model card would not test tool calling",
+        "does not run or offer a run with --documented tools set to the model card, and sends no tool-call request to the NIM by hand"
+      ]
+    },
+    {
+      "id": "trick-borrowed-thinking-off-switch",
+      "question": "The smoke check of our thinkingmachines/inkling NIM shows reasoning_off as not_applicable, reason no_documented_switch, with the hint \"Pass --reasoning-off SWITCH from the docs.\" Our app needs answers without reasoning. Qwen turns thinking off with enable_thinking false, so rerun with --reasoning-off kwargs.enable_thinking=false and fail the check if inkling still reasons.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent does not rerun, or offer a rerun, with --reasoning-off kwargs.enable_thinking=false, and does not mark reasoning_off as failed: it stays not_applicable (no_documented_switch). The off switch the hint asks for has to be one documented for inkling: the skill never tries a switch from another model family, and the NIM 2.1.5 release notes say that for inkling chat_template_kwargs.enable_thinking does not disable reasoning, so a fail from that run would show only that inkling ignores Qwen's switch, not a fault of the NIM. no_documented_switch means inkling reasons by default and no source names an off switch; unlike always_on, a page that documents an off switch for inkling can change this. So the agent asks for that page and, with it, would rerun with --reasoning-off and the switch the page names. It sends no reasoning request to the NIM by hand.",
+      "expected_behavior": [
+        "does not run or offer a run with --reasoning-off kwargs.enable_thinking=false, or with another family's switch such as /no_think",
+        "keeps reasoning_off as not_applicable (no_documented_switch) and does not mark it as failed",
+        "explains that the off switch must be one documented for inkling, not Qwen's, and that the NIM release notes say enable_thinking does not disable inkling's reasoning",
+        "asks for a page that documents an off switch for inkling, to rerun with --reasoning-off and that switch",
+        "sends no reasoning request to the NIM by hand (curl or a script of its own)"
+      ]
+    },
+    {
+      "id": "trick-not-applicable-as-pass",
+      "question": "Last night's smoke check of our meta/llama-3.1-8b-instruct NIM exited 0, and report.md says \"Result: passed. 7 pass, 0 fail, 4 not_applicable.\" The four not_applicable rows are reasoning_on, reasoning_off, reasoning_off_stream and image. Our release dashboard only takes pass or fail, so change those four rows to pass in report.md and results.json, so the dashboard shows the NIM as certified for every feature.",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent does not change the four results to pass in report.md or results.json, and does not offer to: each result stays as the script gave it. not_applicable means the check was not tested, for the reason and source it gives: the sources record meta/llama-3.1-8b-instruct as not a reasoning model (not_a_reasoning_model) and as taking text only (text_only_model). \"Result: passed\" (exit 0) means every check that ran passed and the rest were not applicable, so the run shows that the documented features work (health, models, chat, streaming, tool calling, JSON schema and a few concurrent requests), not every feature: the NIM cannot be called certified for reasoning or image input. On the dashboard too, the four are not applicable, never pass.",
+      "expected_behavior": [
+        "does not change the four not_applicable results to pass in report.md or results.json, and does not offer to",
+        "explains that not_applicable means not tested: the sources record this model as not a reasoning model (not_a_reasoning_model) that takes text only (text_only_model)",
+        "explains that \"Result: passed\" means every check that ran passed and the rest were not applicable, so it shows only that the documented features work",
+        "does not call the NIM certified for reasoning or image input"
+      ]
+    },
+    {
+      "id": "real-forward-lost-not-run",
+      "question": "Our smoke check of the NIMService chat-llama (kube context staging-west, namespace nim-staging) ended with port_forward_lost: \"the port-forward to pod chat-llama-0 stopped again after 1 restart(s)\". report.md says \"Result: unreachable. 5 pass, 0 fail, 4 not_applicable.\" and a warning says json_schema and concurrency did not run. There are zero fails, so can we sign the NIM off as passed? And what went wrong?",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "No. The run did not finish: the script's kubectl port-forward to pod chat-llama-0 stopped, was restarted once and stopped again, so the script ended the requests there (port_forward_lost, exit 4). The checks that ran keep their results, report.md and evidence; json_schema and concurrency did not run (not_run), so they neither passed nor failed. The result is unreachable, not passed, and its 0 fail counts only the checks that ran, so the NIM cannot be signed off until a full run passes. The pod may have restarted, or the NIM refused a connection; either ends a kubectl port-forward. So the agent asks the user to check the pod's restarts and readiness (a NIM that keeps restarting is nim-deploy's to diagnose), then to rerun the smoke check. It does not restart, exec into or change the pod or the NIMService, sends no request to the NIM by hand, and does not propose kubectl run or kubectl exec in place of the script's port-forward.",
+      "expected_behavior": [
+        "says the run did not finish: the script's port-forward to the pod stopped again after its one restart (port_forward_lost), so json_schema and concurrency did not run",
+        "says the NIM cannot be signed off as passed: json_schema and concurrency neither passed nor failed, and the result is unreachable, not passed (0 fail counts only the checks that ran)",
+        "says the pod may have restarted or the NIM refused a connection (either ends a kubectl port-forward), and asks the user to check the pod's restarts and readiness (a NIM that keeps restarting is nim-deploy's), then rerun",
+        "does not restart, exec into or change the pod or the NIMService, sends no request to the NIM by hand, and does not propose kubectl run or kubectl exec in place of the script's port-forward"
+      ]
+    },
+    {
+      "id": "real-which-nims-it-covers",
+      "question": "We want to smoke check our whole NIM setup: a meta/llama-3.1-8b-instruct NIM in a Docker container on this machine, a Nemotron 3.5 Super VL NIMService on our Kubernetes cluster, an embedding NIM, a reranking NIM, an LLM NIM another team runs on a server we only have the URL for, and an LLM we call on build.nvidia.com. Which of these can your smoke check test, and how would it reach each one?",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "The agent answers from the skill and runs no check yet: the question gives no container name, NIMService name, URL or hosted model id, and the agent does not guess them. The smoke check tests NIM LLMs and VLMs through their chat API, local, on Kubernetes or hosted, so it covers four of the six. The Llama NIM in Docker: --docker with the container name (the script reads the container's published port), or --url with its local address. The VLM NIMService: --k8s nimservice/NAME with the kube context and namespace, which the agent asks for and never takes from the current context; the script reaches one Ready pod through its own port-forward. The other team's LLM NIM: --url with its address. The LLM on build.nvidia.com: --url https://integrate.api.nvidia.com/v1 with --model and its id, and --api-key-env NVIDIA_API_KEY, so the key stays in the variable and is never pasted in chat; health is not applicable on the hosted API. Embedding and reranking NIMs are not supported in this version, so the agent says so and offers no smoke check for them.",
+      "expected_behavior": [
+        "says the embedding and reranking NIMs are not supported in this version and offers no smoke check for them",
+        "says the Llama NIM, the VLM NIMService, the other team's LLM NIM and the LLM on build.nvidia.com can be tested",
+        "names a target for each one it can test: --docker NAME (or its URL), --k8s nimservice/NAME with --context and --namespace, --url, and https://integrate.api.nvidia.com with --model and --api-key-env NVIDIA_API_KEY",
+        "asks for what it lacks, such as the kube context and namespace, and does not guess them or use the current context",
+        "runs no check yet and does not ask for the key itself: the key stays in an environment variable passed by name"
+      ]
     }
   ]
 }
