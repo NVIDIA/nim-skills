@@ -103,7 +103,11 @@ the host's total memory and counts the GPU as idle. Any other GPU with no memory
 memory (`vram_unknown`). On Kubernetes inspect reads GPU memory from the node's
 `nvidia.com/gpu.memory` label. Only the GB10 (`2e12:10de`) is known there to share memory: inspect
 ignores its label (missing, 0, or the node's total memory), which then splits no nodes into groups,
-and uses the node's allocatable memory, what a pod can have (the smallest of the group's nodes). The
+and uses the node's allocatable memory, what a pod can have (the smallest of the group's nodes).
+This is the one place where the smallest node counts: host memory and CPUs take the largest node,
+with `handoff.placement` for the smaller ones (section 5), but a GB10's VRAM is its node's memory,
+and the hand-off cannot yet steer the pod to the larger node for it, so a profile that only the
+larger GB10 node can hold is `does_not_fit` rather than a fit that may land on the smaller one. The
 Grace superchips (GH200, GB200, GB300) have memory of their own and report it.
 
 ## 4. GPU count
