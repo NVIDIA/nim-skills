@@ -452,11 +452,9 @@ def trimmed(key: str, status: int, body: dict[str, Any]) -> dict[str, Any]:
 
 class NgcCache:
     """NGC answers kept between list runs (ngc_api.AnswerCache), in ~/.cache/nim-select/
-    ngc-cache.json: read only when ns.read_private_json accepts the file (this user's, not
-    writable by others, no symlink, in a private folder), written with ns.write_json_file (a
-    private folder, mode 0600, a new file that replaces the old one). Only answers `cacheable`
-    accepts are kept; an entry of the wrong shape, with an unknown status or past its lifetime is
-    dropped. Thread-safe."""
+    ngc-cache.json: read only when ns.read_private_json accepts the file, written with
+    ns.write_json_file. Only answers `cacheable` accepts are kept, and an entry `_valid` refuses
+    is dropped (the policy: references/list-mode.md, The cache). Thread-safe."""
 
     def __init__(self, path: Path | None, now: Callable[[], float] = time.time) -> None:
         self.path = path

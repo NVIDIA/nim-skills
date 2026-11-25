@@ -152,12 +152,14 @@ repository records, image lists, the catalog and 401, 403 or 404 answers for 1 h
 429. It keeps only answers their reader accepts: a 200 in another shape (a catalog page with no
 results list, metadata with no profiles list) is an error (`ngc_bad_response`), never kept, so the
 next list asks again; a 401, 403 or 404 is kept only with NGC's error envelope. CND answers are not
-kept. The file is written private (folder `0700`, file `0600`) and read back only when it is this
-user's regular file that no one else can write, not a symlink, in a private folder
-(`references/security.md`); otherwise the list runs without it and `facts.cache.problem` says why.
-`facts.cache` also counts `hits`, `misses`, `dropped` (entries of the wrong shape or past their
-lifetime) and says whether it was `saved`. `--no-cache` neither reads nor writes it: use it only
-when the user wants answers fresher than an hour, such as a NIM published minutes ago.
+kept. The file is written private (folder `0700`, file `0600`), as a new file that replaces the old
+one, and read back only when it is this user's regular file that no one else can write, not a
+symlink, in a private folder (`references/security.md`, Files); otherwise, or when it is not a
+nim-select cache, the list runs without it and `facts.cache.problem` says why. `facts.cache` also
+counts `hits`, `misses`, `dropped` (entries of the wrong shape, with a status the cache does not
+keep, or past their lifetime) and says whether it was `saved`. `--no-cache` neither reads nor
+writes it: use it only when the user wants answers fresher than an hour, such as a NIM published
+minutes ago.
 
 ## Time and failures
 The whole list stops after 120 s, the catalog read included, and keeps the rows read; each NGC
