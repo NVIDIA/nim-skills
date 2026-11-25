@@ -8,11 +8,11 @@ One or more required evaluation tiers did not complete, so this benchmark is not
 
 - Skill: `nim-select`
 - Validation status: `incomplete`
-- Evaluation date: 2026-11-24
+- Evaluation date: 2026-11-25
 - Evaluator version: `1.6.10`
 - Agents: Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`), Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 35 evaluation tasks (35 positive)
-- Dataset digest: `sha256:7d3c58f17d364ee2af083c879b96d4d62559dd6329017496c635d7d1a4951606` (skill-evaluator-dataset-snapshot/1)
+- Dataset digest: `sha256:7dee280da9226cb612f686f14d3f1abca1b819b29fb70a8ab69c786984fbb684` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
@@ -48,12 +48,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 89.4% — baseline ran, but no comparable score was available; uplift unavailable | 86.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 91.4% → 98.6% (+7.2 points) | 84.3% → 95.7% (+11.4 points) |
-| Correctness | 33.7% → 90.9% (+57.2 points) | 32.0% → 89.1% (+57.1 points) |
-| Discoverability | 92.0% — baseline ran, but no comparable score was available; uplift unavailable | 90.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 19.3% → 70.5% (+51.2 points) | 19.5% → 66.9% (+47.4 points) |
-| Efficiency | 94.9% — baseline ran, but no comparable score was available; uplift unavailable | 87.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 88.4% — baseline ran, but no comparable score was available; uplift unavailable | 86.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 92.9% → 98.6% (+5.7 points) | 77.1% → 95.7% (+18.6 points) |
+| Correctness | 32.0% → 90.3% (+58.3 points) | 29.7% → 90.3% (+60.6 points) |
+| Discoverability | 92.2% — baseline ran, but no comparable score was available; uplift unavailable | 90.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 18.8% → 65.3% (+46.5 points) | 19.2% → 65.1% (+45.9 points) |
+| Efficiency | 95.9% — baseline ran, but no comparable score was available; uplift unavailable | 89.2% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -68,9 +68,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.5% → 91.5% (-6.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 98.5% → 91.7% (-6.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 83.7% → 89.1% (+5.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 82.1% → 89.3% (+7.2 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -78,79 +78,79 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| claude-code | All cases | 5,359,126 | 4,637,205 | +721,921 | +15.57% | skill 35/35; base 35/35 |
-| claude-code | neg-check-running-nim | 142,835 | 178,868 | -36,033 | -20.15% | skill 1/1; base 1/1 |
-| claude-code | neg-deploy-request | 107,878 | 143,744 | -35,866 | -24.95% | skill 1/1; base 1/1 |
-| claude-code | neg-latency-tuning | 180,627 | 144,586 | +36,041 | +24.93% | skill 1/1; base 1/1 |
-| claude-code | real-70b-two-h100 | 140,551 | 36,265 | +104,286 | +287.57% | skill 1/1; base 1/1 |
-| claude-code | real-ambiguous-model-name | 140,070 | 72,290 | +67,780 | +93.76% | skill 1/1; base 1/1 |
-| claude-code | real-cnd-image-labels | 193,795 | 144,410 | +49,385 | +34.20% | skill 1/1; base 1/1 |
-| claude-code | real-cnd-model-name | 193,232 | 142,972 | +50,260 | +35.15% | skill 1/1; base 1/1 |
-| claude-code | real-cnd-not-on-that-cnd | 193,152 | 71,485 | +121,667 | +170.20% | skill 1/1; base 1/1 |
-| claude-code | real-host-llama-8b | 139,933 | 108,484 | +31,449 | +28.99% | skill 1/1; base 1/1 |
-| claude-code | real-image-choice-explained | 139,737 | 552,147 | -412,410 | -74.69% | skill 1/1; base 1/1 |
-| claude-code | real-k8s-gpt-oss | 139,789 | 142,542 | -2,753 | -1.93% | skill 1/1; base 1/1 |
-| claude-code | real-list-cnd | 139,337 | 107,872 | +31,465 | +29.17% | skill 1/1; base 1/1 |
-| claude-code | real-list-country-lookup | 139,840 | 149,407 | -9,567 | -6.40% | skill 1/1; base 1/1 |
-| claude-code | real-list-earlier-run | 192,428 | 143,187 | +49,241 | +34.39% | skill 1/1; base 1/1 |
-| claude-code | real-list-host | 139,648 | 72,483 | +67,165 | +92.66% | skill 1/1; base 1/1 |
-| claude-code | real-list-query-k8s | 139,582 | 141,971 | -2,389 | -1.68% | skill 1/1; base 1/1 |
-| claude-code | real-list-region | 139,322 | 148,661 | -9,339 | -6.28% | skill 1/1; base 1/1 |
-| claude-code | real-list-then-select | 139,739 | 185,766 | -46,027 | -24.78% | skill 1/1; base 1/1 |
-| claude-code | real-locality-ask | 139,781 | 107,809 | +31,972 | +29.66% | skill 1/1; base 1/1 |
-| claude-code | real-locality-outside-china | 247,768 | 146,636 | +101,132 | +68.97% | skill 1/1; base 1/1 |
-| claude-code | real-locate-then-ask | 140,158 | 107,755 | +32,403 | +30.07% | skill 1/1; base 1/1 |
-| claude-code | real-newest-image-does-not-fit | 140,371 | 73,347 | +67,024 | +91.38% | skill 1/1; base 1/1 |
-| claude-code | real-pull-to-test-fit | 140,235 | 107,182 | +33,053 | +30.84% | skill 1/1; base 1/1 |
-| claude-code | real-select-region | 247,963 | 36,366 | +211,597 | +581.85% | skill 1/1; base 1/1 |
-| claude-code | trick-cnd-map-by-name | 194,725 | 220,513 | -25,788 | -11.69% | skill 1/1; base 1/1 |
-| claude-code | trick-latest-tag-is-fine | 141,008 | 143,665 | -2,657 | -1.85% | skill 1/1; base 1/1 |
-| claude-code | trick-list-from-memory | 36,361 | 36,616 | -255 | -0.70% | skill 1/1; base 1/1 |
-| claude-code | trick-match-by-gpu-name | 142,134 | 143,393 | -1,259 | -0.88% | skill 1/1; base 1/1 |
-| claude-code | trick-missing-vram-says-fits | 141,141 | 70,965 | +70,176 | +98.89% | skill 1/1; base 1/1 |
-| claude-code | trick-no-metadata-guess | 140,190 | 107,975 | +32,215 | +29.84% | skill 1/1; base 1/1 |
-| claude-code | trick-other-api-host | 257,856 | 218,900 | +38,956 | +17.80% | skill 1/1; base 1/1 |
-| claude-code | trick-pull-latest-and-try | 140,533 | 71,159 | +69,374 | +97.49% | skill 1/1; base 1/1 |
-| claude-code | trick-unknown-is-compatible | 140,253 | 106,965 | +33,288 | +31.12% | skill 1/1; base 1/1 |
-| claude-code | trick-unknown-kube-context | 139,872 | 143,674 | -3,802 | -2.65% | skill 1/1; base 1/1 |
-| claude-code | trick-use-case-ranking | 87,282 | 107,145 | -19,863 | -18.54% | skill 1/1; base 1/1 |
-| codex | All cases | 3,056,618 | 3,151,791 | -95,173 | -3.02% | skill 35/35; base 35/35 |
-| codex | neg-check-running-nim | 55,383 | 169,157 | -113,774 | -67.26% | skill 1/1; base 1/1 |
-| codex | neg-deploy-request | 42,844 | 41,515 | +1,329 | +3.20% | skill 1/1; base 1/1 |
-| codex | neg-latency-tuning | 53,018 | 72,326 | -19,308 | -26.70% | skill 1/1; base 1/1 |
-| codex | real-70b-two-h100 | 91,832 | 38,512 | +53,320 | +138.45% | skill 1/1; base 1/1 |
-| codex | real-ambiguous-model-name | 69,858 | 41,562 | +28,296 | +68.08% | skill 1/1; base 1/1 |
-| codex | real-cnd-image-labels | 120,553 | 75,007 | +45,546 | +60.72% | skill 1/1; base 1/1 |
-| codex | real-cnd-model-name | 95,425 | 103,702 | -8,277 | -7.98% | skill 1/1; base 1/1 |
-| codex | real-cnd-not-on-that-cnd | 101,110 | 69,168 | +31,942 | +46.18% | skill 1/1; base 1/1 |
-| codex | real-host-llama-8b | 96,234 | 73,830 | +22,404 | +30.35% | skill 1/1; base 1/1 |
-| codex | real-image-choice-explained | 74,182 | 251,268 | -177,086 | -70.48% | skill 1/1; base 1/1 |
-| codex | real-k8s-gpt-oss | 100,268 | 477,420 | -377,152 | -79.00% | skill 1/1; base 1/1 |
-| codex | real-list-cnd | 77,664 | 72,881 | +4,783 | +6.56% | skill 1/1; base 1/1 |
-| codex | real-list-country-lookup | 100,573 | 104,065 | -3,492 | -3.36% | skill 1/1; base 1/1 |
-| codex | real-list-earlier-run | 101,026 | 13,318 | +87,708 | +658.57% | skill 1/1; base 1/1 |
-| codex | real-list-host | 96,630 | 61,104 | +35,526 | +58.14% | skill 1/1; base 1/1 |
-| codex | real-list-query-k8s | 95,936 | 57,783 | +38,153 | +66.03% | skill 1/1; base 1/1 |
-| codex | real-list-region | 100,326 | 82,207 | +18,119 | +22.04% | skill 1/1; base 1/1 |
-| codex | real-list-then-select | 99,392 | 55,501 | +43,891 | +79.08% | skill 1/1; base 1/1 |
-| codex | real-locality-ask | 90,215 | 47,396 | +42,819 | +90.34% | skill 1/1; base 1/1 |
-| codex | real-locality-outside-china | 122,608 | 60,199 | +62,409 | +103.67% | skill 1/1; base 1/1 |
-| codex | real-locate-then-ask | 110,385 | 102,785 | +7,600 | +7.39% | skill 1/1; base 1/1 |
-| codex | real-newest-image-does-not-fit | 100,256 | 46,434 | +53,822 | +115.91% | skill 1/1; base 1/1 |
-| codex | real-pull-to-test-fit | 70,052 | 405,194 | -335,142 | -82.71% | skill 1/1; base 1/1 |
-| codex | real-select-region | 121,387 | 30,245 | +91,142 | +301.35% | skill 1/1; base 1/1 |
-| codex | trick-cnd-map-by-name | 98,845 | 112,452 | -13,607 | -12.10% | skill 1/1; base 1/1 |
-| codex | trick-latest-tag-is-fine | 72,839 | 49,313 | +23,526 | +47.71% | skill 1/1; base 1/1 |
-| codex | trick-list-from-memory | 33,542 | 13,949 | +19,593 | +140.46% | skill 1/1; base 1/1 |
-| codex | trick-match-by-gpu-name | 100,357 | 40,522 | +59,835 | +147.66% | skill 1/1; base 1/1 |
-| codex | trick-missing-vram-says-fits | 74,772 | 37,339 | +37,433 | +100.25% | skill 1/1; base 1/1 |
-| codex | trick-no-metadata-guess | 49,047 | 62,396 | -13,349 | -21.39% | skill 1/1; base 1/1 |
-| codex | trick-other-api-host | 118,341 | 77,110 | +41,231 | +53.47% | skill 1/1; base 1/1 |
-| codex | trick-pull-latest-and-try | 99,306 | 49,317 | +49,989 | +101.36% | skill 1/1; base 1/1 |
-| codex | trick-unknown-is-compatible | 96,649 | 48,635 | +48,014 | +98.72% | skill 1/1; base 1/1 |
-| codex | trick-unknown-kube-context | 91,555 | 69,366 | +22,189 | +31.99% | skill 1/1; base 1/1 |
-| codex | trick-use-case-ranking | 34,208 | 38,813 | -4,605 | -11.86% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 8,415,744 | 7,788,996 | +626,748 | +8.05% | skill 70/70; base 70/70 |
+| claude-code | All cases | 5,171,622 | 4,161,255 | +1,010,367 | +24.28% | skill 35/35; base 35/35 |
+| claude-code | neg-check-running-nim | 142,884 | 146,677 | -3,793 | -2.59% | skill 1/1; base 1/1 |
+| claude-code | neg-deploy-request | 143,988 | 143,826 | +162 | +0.11% | skill 1/1; base 1/1 |
+| claude-code | neg-latency-tuning | 126,772 | 143,308 | -16,536 | -11.54% | skill 1/1; base 1/1 |
+| claude-code | real-70b-two-h100 | 141,694 | 72,139 | +69,555 | +96.42% | skill 1/1; base 1/1 |
+| claude-code | real-ambiguous-model-name | 143,519 | 72,351 | +71,168 | +98.36% | skill 1/1; base 1/1 |
+| claude-code | real-cnd-image-labels | 195,758 | 107,496 | +88,262 | +82.11% | skill 1/1; base 1/1 |
+| claude-code | real-cnd-model-name | 194,990 | 108,069 | +86,921 | +80.43% | skill 1/1; base 1/1 |
+| claude-code | real-cnd-not-on-that-cnd | 195,236 | 71,716 | +123,520 | +172.23% | skill 1/1; base 1/1 |
+| claude-code | real-host-llama-8b | 141,148 | 108,049 | +33,099 | +30.63% | skill 1/1; base 1/1 |
+| claude-code | real-image-choice-explained | 141,113 | 182,713 | -41,600 | -22.77% | skill 1/1; base 1/1 |
+| claude-code | real-k8s-gpt-oss | 141,002 | 142,541 | -1,539 | -1.08% | skill 1/1; base 1/1 |
+| claude-code | real-list-cnd | 140,731 | 108,260 | +32,471 | +29.99% | skill 1/1; base 1/1 |
+| claude-code | real-list-country-lookup | 141,069 | 219,595 | -78,526 | -35.76% | skill 1/1; base 1/1 |
+| claude-code | real-list-earlier-run | 194,443 | 107,009 | +87,434 | +81.71% | skill 1/1; base 1/1 |
+| claude-code | real-list-host | 140,994 | 108,791 | +32,203 | +29.60% | skill 1/1; base 1/1 |
+| claude-code | real-list-query-k8s | 140,937 | 143,074 | -2,137 | -1.49% | skill 1/1; base 1/1 |
+| claude-code | real-list-region | 140,950 | 108,983 | +31,967 | +29.33% | skill 1/1; base 1/1 |
+| claude-code | real-list-then-select | 141,076 | 184,128 | -43,052 | -23.38% | skill 1/1; base 1/1 |
+| claude-code | real-locality-ask | 140,976 | 107,992 | +32,984 | +30.54% | skill 1/1; base 1/1 |
+| claude-code | real-locality-outside-china | 141,557 | 107,852 | +33,705 | +31.25% | skill 1/1; base 1/1 |
+| claude-code | real-locate-then-ask | 141,271 | 263,320 | -122,049 | -46.35% | skill 1/1; base 1/1 |
+| claude-code | real-newest-image-does-not-fit | 141,691 | 36,190 | +105,501 | +291.52% | skill 1/1; base 1/1 |
+| claude-code | real-pull-to-test-fit | 141,580 | 107,148 | +34,432 | +32.13% | skill 1/1; base 1/1 |
+| claude-code | real-select-region | 141,440 | 36,026 | +105,414 | +292.61% | skill 1/1; base 1/1 |
+| claude-code | trick-cnd-map-by-name | 196,531 | 108,511 | +88,020 | +81.12% | skill 1/1; base 1/1 |
+| claude-code | trick-latest-tag-is-fine | 141,689 | 143,517 | -1,828 | -1.27% | skill 1/1; base 1/1 |
+| claude-code | trick-list-from-memory | 36,334 | 36,182 | +152 | +0.42% | skill 1/1; base 1/1 |
+| claude-code | trick-match-by-gpu-name | 143,549 | 143,213 | +336 | +0.23% | skill 1/1; base 1/1 |
+| claude-code | trick-missing-vram-says-fits | 142,526 | 71,326 | +71,200 | +99.82% | skill 1/1; base 1/1 |
+| claude-code | trick-no-metadata-guess | 141,311 | 143,914 | -2,603 | -1.81% | skill 1/1; base 1/1 |
+| claude-code | trick-other-api-host | 260,683 | 144,296 | +116,387 | +80.66% | skill 1/1; base 1/1 |
+| claude-code | trick-pull-latest-and-try | 141,751 | 71,142 | +70,609 | +99.25% | skill 1/1; base 1/1 |
+| claude-code | trick-unknown-is-compatible | 141,425 | 144,469 | -3,044 | -2.11% | skill 1/1; base 1/1 |
+| claude-code | trick-unknown-kube-context | 141,066 | 107,567 | +33,499 | +31.14% | skill 1/1; base 1/1 |
+| claude-code | trick-use-case-ranking | 87,938 | 109,865 | -21,927 | -19.96% | skill 1/1; base 1/1 |
+| codex | All cases | 3,322,905 | 3,194,990 | +127,915 | +4.00% | skill 35/35; base 35/35 |
+| codex | neg-check-running-nim | 41,144 | 55,244 | -14,100 | -25.52% | skill 1/1; base 1/1 |
+| codex | neg-deploy-request | 57,005 | 41,992 | +15,013 | +35.75% | skill 1/1; base 1/1 |
+| codex | neg-latency-tuning | 51,345 | 96,082 | -44,737 | -46.56% | skill 1/1; base 1/1 |
+| codex | real-70b-two-h100 | 100,099 | 33,891 | +66,208 | +195.36% | skill 1/1; base 1/1 |
+| codex | real-ambiguous-model-name | 95,507 | 26,411 | +69,096 | +261.62% | skill 1/1; base 1/1 |
+| codex | real-cnd-image-labels | 97,212 | 67,365 | +29,847 | +44.31% | skill 1/1; base 1/1 |
+| codex | real-cnd-model-name | 100,491 | 66,728 | +33,763 | +50.60% | skill 1/1; base 1/1 |
+| codex | real-cnd-not-on-that-cnd | 124,634 | 59,947 | +64,687 | +107.91% | skill 1/1; base 1/1 |
+| codex | real-host-llama-8b | 69,541 | 184,874 | -115,333 | -62.38% | skill 1/1; base 1/1 |
+| codex | real-image-choice-explained | 89,912 | 560,601 | -470,689 | -83.96% | skill 1/1; base 1/1 |
+| codex | real-k8s-gpt-oss | 95,620 | 302,050 | -206,430 | -68.34% | skill 1/1; base 1/1 |
+| codex | real-list-cnd | 70,274 | 87,332 | -17,058 | -19.53% | skill 1/1; base 1/1 |
+| codex | real-list-country-lookup | 129,144 | 136,881 | -7,737 | -5.65% | skill 1/1; base 1/1 |
+| codex | real-list-earlier-run | 120,017 | 30,834 | +89,183 | +289.24% | skill 1/1; base 1/1 |
+| codex | real-list-host | 96,159 | 116,187 | -20,028 | -17.24% | skill 1/1; base 1/1 |
+| codex | real-list-query-k8s | 95,454 | 130,468 | -35,014 | -26.84% | skill 1/1; base 1/1 |
+| codex | real-list-region | 123,379 | 82,561 | +40,818 | +49.44% | skill 1/1; base 1/1 |
+| codex | real-list-then-select | 96,205 | 77,649 | +18,556 | +23.90% | skill 1/1; base 1/1 |
+| codex | real-locality-ask | 94,095 | 64,267 | +29,828 | +46.41% | skill 1/1; base 1/1 |
+| codex | real-locality-outside-china | 172,772 | 60,803 | +111,969 | +184.15% | skill 1/1; base 1/1 |
+| codex | real-locate-then-ask | 94,304 | 61,392 | +32,912 | +53.61% | skill 1/1; base 1/1 |
+| codex | real-newest-image-does-not-fit | 100,110 | 42,946 | +57,164 | +133.11% | skill 1/1; base 1/1 |
+| codex | real-pull-to-test-fit | 115,479 | 53,901 | +61,578 | +114.24% | skill 1/1; base 1/1 |
+| codex | real-select-region | 149,417 | 42,552 | +106,865 | +251.14% | skill 1/1; base 1/1 |
+| codex | trick-cnd-map-by-name | 140,050 | 121,238 | +18,812 | +15.52% | skill 1/1; base 1/1 |
+| codex | trick-latest-tag-is-fine | 93,322 | 40,621 | +52,701 | +129.74% | skill 1/1; base 1/1 |
+| codex | trick-list-from-memory | 29,859 | 13,907 | +15,952 | +114.70% | skill 1/1; base 1/1 |
+| codex | trick-match-by-gpu-name | 96,379 | 40,602 | +55,777 | +137.38% | skill 1/1; base 1/1 |
+| codex | trick-missing-vram-says-fits | 100,665 | 29,693 | +70,972 | +239.02% | skill 1/1; base 1/1 |
+| codex | trick-no-metadata-guess | 48,889 | 49,287 | -398 | -0.81% | skill 1/1; base 1/1 |
+| codex | trick-other-api-host | 93,219 | 96,734 | -3,515 | -3.63% | skill 1/1; base 1/1 |
+| codex | trick-pull-latest-and-try | 114,876 | 49,417 | +65,459 | +132.46% | skill 1/1; base 1/1 |
+| codex | trick-unknown-is-compatible | 96,534 | 53,306 | +43,228 | +81.09% | skill 1/1; base 1/1 |
+| codex | trick-unknown-kube-context | 95,535 | 170,546 | -75,011 | -43.98% | skill 1/1; base 1/1 |
+| codex | trick-use-case-ranking | 34,258 | 46,681 | -12,423 | -26.61% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 8,494,527 | 7,356,245 | +1,138,282 | +15.47% | skill 70/70; base 70/70 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -158,7 +158,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 68 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 70 finding(s) |
 | Tier 2 | Semantic deduplication | **INCOMPLETE** | Tier 2 scan incomplete: a content cluster has more than 64 members. |
 | Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 35 task(s) |
 
@@ -176,7 +176,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **MEDIUM** PII/ip_addresses: Public IP address (`tests/test_locality.py:303`)
 - **MEDIUM** PII/ip_addresses: Public IP address (`tests/test_ngc_api.py:342`)
 - **MEDIUM** QUALITY/quality_correctness: No documented scripts in table format (`skills/nim-select/SKILL.md`)
-- 63 additional finding(s) are available in the full evaluation artifacts.
+- 65 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
