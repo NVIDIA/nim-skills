@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nd_common as nd
 import nextstep
 import nimdeploy
+import placement
 import render_k8s
 import runners
 
@@ -44,14 +45,12 @@ USER_ERRORS = {
     "cluster_auth",
     "crd_missing",
     "nim_missing",
+    "placement_no_nodes",
+    "placement_other_nodes",
 }
 # Errors where going on would destroy something the run does not own: refuse (exit 5).
 REFUSE_ERRORS = {"name_collision"}
-NO_CLUSTER = re.compile(
-    r"Unable to connect to the server|connection refused|no such host|i/o timeout|dial tcp"
-    r"|TLS handshake timeout",
-    re.I,
-)
+NO_CLUSTER = placement.NO_CLUSTER
 Errors = list[dict[str, str]]
 
 
@@ -244,6 +243,10 @@ def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str
             errors = errors or check_helm(command, state)
             if not errors:
                 checks["live"], live = helm_template(folder, command, state, offline)
+        if not errors:  # the selector must match the GPU's nodes on this very cluster
+            state["placement_check"], found = placement.check(state, offline)
+            checks["placement"] = state["placement_check"]["status"]
+            live = live + found
         return errors + live, checks, files
     except nd.RenderError as exc:
         fix = "Fix the input with nimdeploy.py set, then re-render"

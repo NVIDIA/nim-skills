@@ -23,6 +23,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff
 import nd_common as nd
+import render_k8s
 import runners
 
 RENDERERS = {
@@ -314,6 +315,32 @@ def instruction(state: dict[str, Any], rolling_back: bool = False) -> str:
     )
 
 
+def placement_summary(state: dict[str, Any]) -> dict[str, Any]:
+    """Where the pod may run and what the cluster said about it (validate and approve look)."""
+    inputs = nd.run_inputs(state)
+    check = state.get("placement_check") or {}
+    status = check.get("status") or "not checked"
+    summary: dict[str, Any] = {
+        "node_selector": render_k8s.node_selector(inputs),
+        "node_hostnames": render_k8s.node_hostnames(inputs),
+        "source": (state.get("inputs", {}).get("node_selector") or {}).get("source")
+        or (state.get("inputs", {}).get("node_hostnames") or {}).get("source"),
+        "found_by": inputs.get("placement_source"),
+        "verification": status,
+        "nodes_matched": check.get("nodes_matched"),
+    }
+    notes = {
+        "none": "The user chose to deploy without placement: any node may be used.",
+        "unverified": "The nodes could not be listed on this cluster, so the labels are "
+        "UNVERIFIED: ask the user to confirm them before approving.",
+        "skipped": "The selector was not checked on a cluster (offline or unreachable).",
+        "nodes_only": "The selector matches nodes, but nothing records that they have the "
+        "selected GPU.",
+    }
+    summary["note"] = notes.get(status)
+    return summary
+
+
 def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
     """What the agent shows the user before asking for the token."""
     artifacts = current_artifacts(state)
@@ -333,6 +360,8 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         "namespace": namespace,
         "context": context,
         "gpus": nd.input_value(state, "gpus"),
+        "placement": placement_summary(state)
+        if state["target"] in ("helm", "nim-operator") else None,
         "name": nd.input_value(state, "name"),
         "port": nd.input_value(state, "port"),
         "defaults": defaulted(state),

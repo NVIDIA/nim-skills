@@ -392,6 +392,54 @@ def disagreements(select: HandoffFile, tune: HandoffFile) -> list[str]:
     return found
 
 
+def map_placement(
+    plan: Plan, handoff: dict[str, Any], environment: dict[str, Any], user: dict[str, Any]
+) -> None:
+    """Take the placement nim-select worked out for the selected GPU from this cluster's
+    inspection ({selector | hostnames, nodes_matched, source}); without it, ask the user."""
+    product = handoff.get("gpu_name")
+    same_cluster = environment.get("target") == "k8s" and (
+        not user.get("context") or user["context"] == environment.get("context")
+    )
+    found = next(
+        (
+            group["placement"]
+            for group in environment.get("groups") or []
+            if same_cluster
+            and isinstance(group, dict)
+            and isinstance(product, str)
+            and product
+            and group.get("name") == product
+            and isinstance(group.get("placement"), dict)
+        ),
+        None,
+    )
+    if found and found.get("selector"):
+        plan.put("node_selector", found["selector"], "select")
+    elif found and found.get("hostnames"):
+        plan.put("node_hostnames", found["hostnames"], "select")
+        plan.record["warnings"].append(
+            "No node label selects only the selected GPU, so the pod is pinned to its nodes by "
+            "kubernetes.io/hostname; this breaks when those nodes are replaced."
+        )
+    else:
+        plan.record["pending"].append(
+            {
+                "key": "placement",
+                "question": "nim-select found no placement for the selected GPU on this cluster. "
+                "Which node labels select its nodes (set node_selector as a JSON object, checked "
+                "with kubectl get nodes -l), or which node names (node_hostnames as a JSON list), "
+                "or should it deploy without placement (placement=none)?",
+            }
+        )
+        return
+    plan.put("placement_nodes", found["nodes_matched"], "select")
+    plan.put("placement_source", str(found.get("source")), "select")
+    plan.record["warnings"].append(
+        "GPU placement does not confirm free GPU capacity; the pod may remain Pending."
+    )
+
+
 def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any]) -> None:
     handoff, environment = select.data["handoff"], select.data["environment_summary"]
     plan.put("image", str(handoff["image"]), "select")
@@ -402,6 +450,7 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
         for key in ("context", "namespace"):
             if environment.get("target") == "k8s" and environment.get(key):
                 plan.put(key, str(environment[key]), "select")
+        map_placement(plan, handoff, environment, user)
     elif ids:
         joined = ",".join(str(i) for i in ids)
         plan.put("gpus", joined if runner == "nimcli" else f"device={joined}", "select")

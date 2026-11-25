@@ -1225,3 +1225,80 @@ def test_cli_help_runs_on_any_python() -> None:
         check=False,
     )
     assert proc.returncode == 0 and "Example:" in proc.stdout
+
+
+# --- placement: which labels select one GPU type --------------------------------------------
+
+
+def node(name: str, **labels: str) -> tuple[str, dict[str, str]]:
+    return name, {"kubernetes.io/hostname": name, **labels}
+
+
+def test_any_label_only_the_gpu_type_carries_is_the_selector() -> None:
+    members = [node("a1", pool="a", zone="x", gen="h"), node("a2", pool="a", zone="y", gen="h")]
+    others = [node("b1", pool="b", zone="x", gen="h")]
+    cluster = [*members, *others, node("cpu1", pool="a")]
+    placement = ei.find_placement(members, others, cluster)
+    assert placement == {
+        "selector": {"pool": "a"},
+        "nodes_matched": ["a1", "a2", "cpu1"],
+        "source": "node-labels",
+    }
+
+
+def test_the_gpu_product_label_is_preferred_when_it_qualifies() -> None:
+    members = [node("a1", pool="a", **{"nvidia.com/gpu.product": "L40S"})]
+    others = [node("b1", pool="b", **{"nvidia.com/gpu.product": "H100"})]
+    placement = ei.find_placement(members, others, [*members, *others])
+    assert placement["selector"] == {"nvidia.com/gpu.product": "L40S"}
+
+
+def test_a_label_the_other_gpu_type_shares_is_not_used() -> None:
+    members = [node("a1", gen="h")]
+    others = [node("b1", gen="h")]
+    placement = ei.find_placement(members, others, [*members, *others])
+    assert placement["source"] == "hostname-fallback"
+    assert placement["hostnames"] == ["a1"] and placement["selector"] is None
+
+
+def test_the_hostname_label_is_never_a_selector_even_for_one_node() -> None:
+    placement = ei.find_placement([node("only")], [node("b1", gen="h")], [])
+    assert placement["source"] == "hostname-fallback"
+
+
+def test_inspected_groups_carry_their_placement() -> None:
+    env = k8s("kubectl-nodes-cordoned.json")
+    [group] = env["groups"]
+    assert group["placement"]["selector"] == {"nvidia.com/gpu.product": "NVIDIA-L40S"}
+    assert group["placement"]["source"] == "node-labels"
+    assert group["placement"]["nodes_matched"]
+
+
+def test_labels_that_change_over_a_nodes_life_are_never_the_selector() -> None:
+    volatile = {
+        "dgxc.nvidia.com/nvsentinel-state": "remediation-failed",
+        "feature.node.kubernetes.io/kernel-version.minor": "14",
+        "nvidia.com/gfd.timestamp": "1700000000",
+        "nvidia.com/cuda.driver.major": "570",
+        "nvidia.com/gpu.driver.version": "570.1",
+        "nvsentinel.nvidia.com/uncordon-timestamp": "1700000001",
+    }
+    members = [node("a1", **volatile)]
+    others = [node("b1", **{k: "other" for k in volatile})]
+    placement = ei.find_placement(members, others, [*members, *others])
+    assert placement["source"] == "hostname-fallback" and placement["hostnames"] == ["a1"]
+
+
+def test_stable_pool_labels_beat_other_labels_and_the_product_label_beats_both() -> None:
+    labels = {
+        "aaa.example/zone": "z1",
+        "nvca.nvcf.nvidia.io/instance-type": "gb300-x4",
+        "feature.node.kubernetes.io/kernel-version.minor": "14",
+    }
+    members = [node("a1", **labels)]
+    others = [node("b1", aaa_other="x")]
+    placement = ei.find_placement(members, others, [*members, *others])
+    assert placement["selector"] == {"nvca.nvcf.nvidia.io/instance-type": "gb300-x4"}
+    with_product = [node("a1", **labels, **{"nvidia.com/gpu.product": "GB300"})]
+    placement = ei.find_placement(with_product, others, [*with_product, *others])
+    assert placement["selector"] == {"nvidia.com/gpu.product": "GB300"}

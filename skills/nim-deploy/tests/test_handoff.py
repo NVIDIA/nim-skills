@@ -43,10 +43,121 @@ def select_data(**handoff_change: Any) -> dict[str, Any]:
     return data
 
 
-def k8s_select() -> dict[str, Any]:
+LABEL_PLACEMENT = {
+    "selector": {"example.com/pool": "gpu-a"},
+    "nodes_matched": ["node-a1", "node-a2"],
+    "source": "node-labels",
+}
+HOSTNAME_PLACEMENT = {
+    "selector": None,
+    "hostnames": ["node-a1", "node-a2"],
+    "nodes_matched": ["node-a1", "node-a2"],
+    "source": "hostname-fallback",
+}
+
+
+def k8s_select(placement: dict[str, Any] | None = LABEL_PLACEMENT) -> dict[str, Any]:
     data = select_data(gpus=1, gpu_ids=None)
-    data["environment_summary"].update(target="k8s", context="prod-a", namespace="nim-prod")
+    gpu = data["handoff"]["gpu_name"]
+    group: dict[str, Any] = {"name": gpu}
+    if placement:
+        group["placement"] = placement
+    data["environment_summary"].update(
+        target="k8s", context="prod-a", namespace="nim-prod", groups=[{"name": "OTHER-GPU"}, group]
+    )
     return data
+
+
+def new_k8s(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, data: dict[str, Any], *more: str,
+    target: str = "helm",
+) -> tuple[int, dict[str, Any]]:
+    return new(
+        capsys, "--target", target, "--from", write(tmp_path, "select.json", data),
+        "--set", "name=gb300", "--set", "ngc_secret=ngc", *more,
+    )
+
+
+@pytest.mark.parametrize("target", ["helm", "nim-operator"])
+@pytest.mark.parametrize("verdict", ["fits", "unknown"])
+def test_select_placement_becomes_the_selector_and_shows_in_approval(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, target: str, verdict: str
+) -> None:
+    data = k8s_select()
+    data["handoff"]["verdict"] = verdict
+    code, payload = new_k8s(capsys, tmp_path, data, target=target)
+    assert code == 0
+    facts = payload["facts"]
+    assert facts["inputs"]["node_selector"] == LABEL_PLACEMENT["selector"]
+    assert facts["inputs"]["placement_nodes"] == LABEL_PLACEMENT["nodes_matched"]
+    summary = render_and_approve(capsys, facts["run_id"])
+    assert summary["placement"]["node_selector"] == LABEL_PLACEMENT["selector"]
+    assert summary["placement"]["source"] == "select"
+    assert summary["placement"]["found_by"] == "node-labels"
+    assert summary["handoff"]["sources"]["node_selector"] == "select"
+
+
+def test_hostname_fallback_is_taken_with_a_warning(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select(HOSTNAME_PLACEMENT))
+    facts = payload["facts"]
+    assert facts["inputs"]["node_hostnames"] == ["node-a1", "node-a2"]
+    assert "node_selector" not in facts["inputs"]
+    assert any("breaks when those nodes are replaced" in w for w in facts["handoff"]["warnings"])
+
+
+def test_no_placement_in_the_select_file_asks_the_user(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select(None), "--set", "confirm_handoff=yes",
+                         target="nim-operator")
+    assert "placement" in payload["facts"]["missing"]
+    code, _ = call(capsys, render_k8s, "--run", payload["facts"]["run_id"])
+    assert code == 3
+
+
+@pytest.mark.parametrize(
+    "answer", ["node_selector={\"team\":\"a\"}", "node_hostnames=[\"n1\"]", "placement=none"]
+)
+def test_the_user_can_answer_the_placement_question(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, answer: str
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select(None), "--set", "confirm_handoff=yes")
+    _, payload = call(capsys, nimdeploy, "set", payload["facts"]["run_id"], answer)
+    assert "placement" not in payload["facts"]["missing"]
+
+
+def test_changing_cluster_asks_for_placement_again(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select())
+    _, payload = call(capsys, nimdeploy, "set", payload["facts"]["run_id"], "context=another")
+    assert "placement" in payload["facts"]["missing"]
+
+
+@pytest.mark.parametrize("change_at_intake", [True, False])
+def test_changing_namespace_keeps_select_placement(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, change_at_intake: bool
+) -> None:
+    flags = ["--set", "namespace=another-namespace"] if change_at_intake else []
+    _, payload = new_k8s(capsys, tmp_path, k8s_select(), *flags)
+    if not change_at_intake:
+        _, payload = call(capsys, nimdeploy, "set", payload["facts"]["run_id"],
+                          "namespace=another-namespace")
+    assert "placement" not in payload["facts"]["missing"]
+    assert payload["facts"]["inputs"]["node_selector"] == LABEL_PLACEMENT["selector"]
+
+
+def test_a_user_selector_replaces_the_select_placement_and_its_node_list(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, payload = new_k8s(capsys, tmp_path, k8s_select())
+    _, payload = call(capsys, nimdeploy, "set", payload["facts"]["run_id"],
+                      'node_selector={"team":"a"}')
+    inputs = payload["facts"]["inputs"]
+    assert inputs["node_selector"] == {"team": "a"} or inputs["node_selector"] == '{"team":"a"}'
+    assert "placement_nodes" not in inputs
 
 
 def tune_data(**change: Any) -> dict[str, Any]:
@@ -628,7 +739,7 @@ def test_a_host_select_for_a_kubernetes_target_warns_and_asks(
     ]
     sel = write(tmp_path, "s.json", select_data())
     _, payload = new(capsys, "--target", "helm", *flags, *froms(sel))
-    assert payload["facts"]["missing"] == ["confirm_handoff"]
+    assert payload["facts"]["missing"] == ["placement", "confirm_handoff"]
     assert any("inspected this GPU host" in w for w in payload["facts"]["handoff"]["warnings"])
     assert payload["facts"]["inputs"]["gpus"] == "1"
 
@@ -641,7 +752,7 @@ def test_another_context_than_select_checked_warns_and_asks(
         capsys, "--target", "helm", *flags, *froms(write(tmp_path, "s.json", k8s_select()))
     )
     facts = payload["facts"]
-    assert facts["missing"] == ["confirm_handoff"]
+    assert facts["missing"] == ["placement", "confirm_handoff"]
     assert facts["inputs"]["context"] == "other"  # the user's value wins
     assert facts["handoff"]["sources"]["context"] == "user (overrides select)"
     assert any("'prod-a'" in w and "'other'" in w for w in facts["handoff"]["warnings"])

@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff as ho
 import nd_common as nd
 import nextstep as ne
+import placement
 import runners
 
 KEY_PATTERN = re.compile(r"[a-z][a-z0-9_]*|env\.[A-Za-z_][A-Za-z0-9_]*")  # env.NAME=value
@@ -92,6 +93,17 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
     old_image = nd.input_value(state, "image")
+    if source == "user" and any(key in values for key in nd.PLACEMENT_ANSWER):
+        # the user's placement replaces nim-select's, with the node list it was worked out from
+        for stale in (
+            "placement",
+            "node_selector",
+            "node_hostnames",
+            "placement_nodes",
+            "placement_source",
+        ):
+            if stale not in values:
+                state.get("inputs", {}).pop(stale, None)
     for key, value in values.items():
         if key.startswith("env."):  # one variable at a time, merged into the env mapping
             merged = dict(nd.input_value(state, "env") or {})
@@ -380,6 +392,30 @@ def cmd_approve(args: argparse.Namespace) -> None:
         fix = f"Run {show}, show it to the user and use the token they send"
         message = "token does not match the current artifacts, context and namespace"
         refuse(state["state"], "token_mismatch", message, fix, nd.EXIT_REFUSED)
+    if state["state"] != "rollback" and state["target"] in ("helm", "nim-operator"):
+        # the second look, right before apply: the cluster may have changed since validate
+        shown = (state.get("placement_check") or {}).get("status")
+        checked, found = placement.check(state)
+        if not found and placement.weaker(checked["status"], shown):
+            message = (
+                f"placement was {shown} in the summary the user approved, but is {checked['status']}"
+                f" now{': ' + checked['reason'] if checked.get('reason') else ''}"
+            )
+            fix = (
+                f"Run {ne.script(f'nimdeploy.py advance {args.run} --to render')}, render and "
+                "validate again, and show the user the new summary"
+            )
+            refuse(state["state"], "placement_weaker", message, fix, nd.EXIT_PRECONDITION)
+        if found:
+            refuse(
+                state["state"],
+                found[0]["code"],
+                found[0]["message"],
+                found[0]["fix"],
+                nd.EXIT_PRECONDITION,
+            )
+        state["placement_check"] = checked
+        nd.save_state(state)
     now = nd.utc_now()
     artifacts = {
         str(ne.artifact_path(state, k).resolve()): sha

@@ -1202,6 +1202,7 @@ def environment_summary(env: dict[str, Any]) -> dict[str, Any]:
         "idle_indices",
         "memory_gb",
         "compute_capability",
+        "placement",
     )
     return {
         "target": env.get("target"),

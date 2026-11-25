@@ -164,6 +164,26 @@ def test_full_approval_flow(capsys: pytest.CaptureFixture[str]) -> None:
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_REFUSED, "run_approved")
 
 
+def test_approve_refuses_a_placement_check_weaker_than_the_approved_summary(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = new_operator(capsys)
+    token = render_and_validate(run)["facts"]["token"]
+    state = nd.load_state(run)
+    state["placement_check"] = {"status": "verified", "nodes_matched": ["n1"]}
+    nd.save_state(state)
+    now = {"status": "unverified", "reason": "nodes is forbidden"}
+    monkeypatch.setattr(nimdeploy.placement, "check", lambda _state: (now, []))
+    code, payload = call(capsys, "approve", run, "--token", token)
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "placement_weaker")
+    assert "advance" in payload["errors"][0]["fix"]
+    kept = nd.load_state(run)
+    assert kept["state"] == "approve" and kept["placement_check"]["status"] == "verified"
+    now = {"status": "verified", "nodes_matched": ["n1"]}
+    code, payload = call(capsys, "approve", run, "--token", token)
+    assert (code, payload["state"]) == (0, "apply")
+
+
 def test_token_changes_when_the_approved_file_changes(capsys: pytest.CaptureFixture[str]) -> None:
     run = new_operator(capsys)
     token = render_and_validate(run)["facts"]["token"]

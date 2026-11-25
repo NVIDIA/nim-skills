@@ -297,6 +297,10 @@ def missing_inputs(state: dict[str, Any]) -> list[str]:
     return missing + [i["key"] for i in handoff_pending(state) if i["key"] not in missing]
 
 
+# Any one of these, given by the user, answers the "placement" question of a select file.
+PLACEMENT_ANSWER = ("placement", "node_selector", "node_hostnames")
+
+
 def handoff_pending(state: dict[str, Any]) -> list[dict[str, str]]:
     """Questions raised by `new --from` files (scripts/handoff.py) that the user has not answered:
     HANDOFF_CONFIRM needs a yes; any other key needs a value the user gave."""
@@ -308,6 +312,12 @@ def handoff_pending(state: dict[str, Any]) -> list[dict[str, str]]:
                 answered = flag(entry.get("value", False))
             except ValueError:
                 answered = False
+        elif item["key"] == PLACEMENT_ANSWER[0]:
+            answered = any(
+                (state.get("inputs", {}).get(key) or {}).get("source") == "user"
+                and (state.get("inputs", {}).get(key) or {}).get("value") not in (None, "")
+                for key in PLACEMENT_ANSWER
+            )
         else:
             answered = entry.get("source") == "user" and entry.get("value") not in (None, "")
         if not answered:
@@ -334,6 +344,21 @@ def overridden_pending(state: dict[str, Any]) -> list[dict[str, str]]:
     given = record.get("values", {})
     inputs = state.get("inputs", {})
     found = []
+    placed = any(given.get(key) for key in ("node_selector", "node_hostnames"))
+    if state["target"] in ("helm", "nim-operator") and placed:
+        scope_changed = (
+            given.get("context") and input_value(state, "context") != given["context"]["value"]
+        )
+        by_user = any((inputs.get(key) or {}).get("source") == "user" for key in PLACEMENT_ANSWER)
+        if scope_changed and not by_user:
+            found.append(
+                {
+                    "key": "placement",
+                    "question": "The Kubernetes target changed, so the placement nim-select "
+                    "found for the old cluster does not apply. Inspect this cluster and set "
+                    "node_selector (or node_hostnames), or set placement=none.",
+                }
+            )
     image = (given.get("image") or {}).get("value")
     profile_by_user = (inputs.get("model_profile") or {}).get("source") == "user"
     if image and input_value(state, "image") != image and not profile_by_user:

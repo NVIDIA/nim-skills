@@ -56,6 +56,40 @@ Each file's path, sha256, date and campaign id go into the run state, the approv
 approval record.
 
 ## The profile
+For Kubernetes, the handoff also pins placement. nim-select records, for each GPU type of the
+inspected cluster, `placement: {selector, nodes_matched, source}`: a node label that every node
+of that GPU type carries and no node of another GPU type does (any key: `nvidia.com/gpu.product`,
+a cloud accelerator label, an instance type, the user's pool label). `source` is `node-labels`.
+Labels that change over a node's life (timestamps, `nvsentinel*` and `*-state`, kernel, driver and
+CUDA versions, `nvidia.com/gfd.*`, the hostname) are never chosen; the rest rank `gpu.product`,
+then instance-type and node-pool keys, then any other key.
+When no label qualifies, `placement` names the nodes (`hostnames`, source `hostname-fallback`)
+and the run uses `kubernetes.io/hostname` node affinity; tell the user it breaks when those
+nodes are replaced. The selected `handoff.gpu_name` must match a group of the `environment_summary`
+for this context. The selector becomes `node_selector` for Helm, NIMService and NIMCache; the
+hostname fallback becomes `node_hostnames` (Helm `affinity`; the Operator takes one name, for
+several ask for a label). A changed namespace keeps this placement; a changed context does not.
+
+The selector is checked on the target cluster, not assumed. `validate.py` (before approval) and
+`nimdeploy.py approve` (right before apply) run `kubectl get nodes -l SELECTOR` with the run's
+context. It must match at least one node, and only nodes nim-select recorded for the selected GPU
+(`placement_nodes`); otherwise the run is refused with `placement_no_nodes` or
+`placement_other_nodes`. If the nodes cannot be listed for lack of permission the placement is
+shown as `unverified` in the approval summary: ask the user to confirm the labels. Any other kubectl failure is `placement_check_failed`. `approve` also refuses (`placement_weaker`)
+when the status is weaker than the one in the summary the user approved (for example `verified`
+then `unverified`): validate again and show the user the new summary.
+
+Without placement from the select file (a host result, another context, no placement in the
+group), intake asks the `placement` question. The user answers with verified labels
+(`nimdeploy.py set RUN 'node_selector={"example.com/pool":"gpu-a"}'`), node names
+(`node_hostnames=["node-a1"]`), or an explicit decision to deploy without placement
+(`placement=none`). `confirm_handoff=yes` cannot answer it. Unknown fit, CPU architecture and GPU
+availability remain unconfirmed; the pod may remain Pending when matching GPUs are busy.
+
+The cache job uses the same selector to keep node-local storage on the selected GPU
+type. This does not guarantee service placement on the exact caching node: a local
+PV's node affinity can restrict which matching node the service can use.
+
 The profile chosen in nim-select is the one that runs. It is always pinned: Docker and Helm
 `NIM_MODEL_PROFILE`, Operator NIMCache `profiles` and `nimCache.profile`, nim CLI `--profile`.
 The approval summary shows `handoff.profile` (id, a name built from backend, precision, TP and PP,
