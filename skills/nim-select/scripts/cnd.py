@@ -311,8 +311,8 @@ def _norm(text: str) -> str:
 
 
 def matches(words: Sequence[str], texts: Sequence[str]) -> bool:
-    """Every word is part of one of the texts (case-insensitive)."""
-    return bool(words) and any(all(word in text.lower() for word in words) for text in texts)
+    """ns.every_word_in with its default word test, ns.in_text; no words match nothing."""
+    return bool(words) and ns.every_word_in(words, texts)
 
 
 def exact(words: Sequence[str], texts: Sequence[str]) -> bool:
@@ -325,25 +325,8 @@ def exact(words: Sequence[str], texts: Sequence[str]) -> bool:
 
 
 def deadline(budget: float, work: Callable[[], T], late: Callable[[], T]) -> T:
-    """work() in a daemon thread: its result, or its exception raised again, or late() when it
-    takes longer than `budget` seconds (the thread is left behind and ends with the process)."""
-    box: list[T] = []
-    failed: list[BaseException] = []
-
-    def run() -> None:
-        try:
-            box.append(work())
-        except BaseException as exc:
-            failed.append(exc)
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(budget)
-    if box:
-        return box[0]
-    if failed:
-        raise failed[0]
-    return late()
+    """ns.within with `reraise`, and a late() that takes no reason."""
+    return ns.within(budget, work, lambda _why: late(), reraise=True)
 
 
 def run_parallel(tasks: Sequence[Callable[[], T]], workers: int = PARALLEL) -> list[T]:

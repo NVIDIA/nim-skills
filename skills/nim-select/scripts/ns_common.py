@@ -8,8 +8,9 @@ Holds the JSON output contract (one object on stdout), the exit codes, the error
 raises for a script to report, the JSON files of --out and of the list's cache (written only in a
 folder no other user can change, and read back only when no other user could have changed them),
 the one way the scripts open a URL (open_url: no redirect is followed, so a request goes only to
-the host it names) and small parsers. Stdlib only. Run directly, it prints a notice: it has no
-command of its own.
+the host it names), one piece of work run in a thread with a time budget (within), the word
+match of a catalog search or a --query (every_word_in) and small parsers. Stdlib only. Run
+directly, it prints a notice: it has no command of its own.
 """
 
 from __future__ import annotations
@@ -23,11 +24,14 @@ import shlex
 import stat
 import sys
 import tempfile
+import threading
 import urllib.request
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar
 
 EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL, EXIT_REFUSED = 0, 2, 3, 4, 5
+T = TypeVar("T")
 
 
 def error(code: str, message: str, fix: str) -> dict[str, str]:
@@ -284,6 +288,53 @@ def open_url(request: urllib.request.Request, timeout: float) -> Any:
     """Open `request` without following a redirect (a 3xx answer raises HTTPError). The proxy
     settings of the environment apply, as with urllib.request.urlopen."""
     return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
+
+
+def within(
+    budget: float, work: Callable[[], T], late: Callable[[str], T], *, reraise: bool = False
+) -> T:
+    """work() run in a daemon thread: its result, or late(why) when it takes longer than `budget`
+    seconds (a thread still waiting is left behind and ends with the process), with why
+    `did not answer within BUDGET s`. When work() fails, with `reraise` (cnd.deadline) its
+    exception, whatever it is, is raised again here; without (registry_labels.within) an
+    Exception goes to late(why) at once, with why `failed (TYPE: MESSAGE)`: a bug or an odd
+    answer must not fail the command."""
+    box: list[T] = []
+    raised: list[BaseException] = []
+    failed: list[str] = []
+    caught = BaseException if reraise else Exception
+
+    def run() -> None:
+        try:
+            box.append(work())
+        except caught as exc:
+            if reraise:
+                raised.append(exc)
+            else:
+                failed.append(f"failed ({type(exc).__name__}: {exc})")
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(budget)
+    if box:
+        return box[0]
+    if raised:
+        raise raised[0]
+    return late(failed[0] if failed else f"did not answer within {budget:g} s")
+
+
+def in_text(word: str, text: str) -> bool:
+    """The word is part of the text, ignoring case (the word is lower case): a plain substring
+    test, so `8b` is in `128b`."""
+    return word in text.lower()
+
+
+def every_word_in(
+    words: Sequence[str], texts: Sequence[str], word_in: Callable[[str, str], bool] = in_text
+) -> bool:
+    """One of the texts holds every word, by word_in(word, text). With no words, any text holds
+    them all: each caller first decides what no words mean."""
+    return any(all(word_in(word, text) for word in words) for text in texts)
 
 
 _VERSION = re.compile(r"^\s*(\d+(?:\.\d+)*)")

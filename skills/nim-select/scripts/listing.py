@@ -194,10 +194,10 @@ def _term_in(term: str, text: str) -> bool:
 
 
 def query_matches(query: str | None, texts: Sequence[str]) -> bool:
-    """Every word of the query is in one of the texts (_term_in), ignoring case (no query:
-    True)."""
+    """ns.every_word_in on query_terms(query), each word tested by _term_in (stricter than
+    ns.in_text for a word with a digit); no query: True."""
     terms = query_terms(query)
-    return not terms or any(all(_term_in(term, text) for term in terms) for text in texts)
+    return not terms or ns.every_word_in(terms, texts, _term_in)
 
 
 # --- hardware variants ------------------------------------------------------------------------
