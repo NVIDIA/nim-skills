@@ -214,10 +214,13 @@ def get_json(
     pod: tuple[str, str] | None = None,
 ) -> Any:
     """GET a URL and parse the JSON reply. The key is read from the named variable."""
-    scheme = urllib.parse.urlsplit(url).scheme
-    if scheme not in ("http", "https"):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
         # Only the scheme is named: a URL can carry credentials, and this text may be logged.
-        raise ValueError(f"only http and https endpoints are read, got scheme {scheme!r}")
+        raise ValueError(f"only http and https endpoints are read, got scheme {parts.scheme!r}")
+    if parts.username is not None or parts.password is not None:
+        # In a pod the URL is an argument of `kubectl exec`; the key goes through key_env instead.
+        raise ValueError("an endpoint URL must not contain credentials; use the key variable")
     if pod:
         _pod_names(pod)
         # Read credentials where AIPerf runs. Only the variable name crosses the command line.

@@ -92,6 +92,22 @@ def test_get_json_reads_only_http_and_https(
     assert password not in str(raised.value) and url not in str(raised.value)
 
 
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+def test_get_json_refuses_credentials_in_the_url(
+    monkeypatch: pytest.MonkeyPatch, pod: tuple[str, str] | None
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a URL that carries credentials")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    with pytest.raises(ValueError, match="must not contain credentials") as raised:
+        nb_common.get_json(f"http://user:{password}@host:8000/v1/models", pod=pod)
+    assert password not in str(raised.value)
+
+
 def is_running(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()

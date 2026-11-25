@@ -99,9 +99,13 @@ def test_get_json_checks_only_http_and_https(monkeypatch: pytest.MonkeyPatch, ki
     assert password not in detail and url not in detail
 
 
-def test_get_json_reports_a_malformed_url_instead_of_raising() -> None:
-    status, body, detail = verify.get_json("http://[::1")  # unclosed IPv6 bracket
-    assert (status, body) == (0, None) and detail
+@pytest.mark.parametrize("host", ["[::1", "exa\uff0fmple.com"])  # unclosed bracket, U+FF0F
+def test_get_json_reports_a_malformed_url_without_its_credentials(host: str) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    status, body, detail = verify.get_json(f"http://user:{password}@{host}/v1/models")
+    assert (status, body) == (0, None)
+    assert detail == "endpoint URL could not be parsed"
+    assert password not in detail
 
 
 def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture[str]) -> None:

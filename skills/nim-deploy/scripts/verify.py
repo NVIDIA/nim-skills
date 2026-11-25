@@ -85,8 +85,9 @@ def get_json(
     """(status, parsed JSON or None, error text). Status 0 means the endpoint was unreachable."""
     try:
         scheme = urllib.parse.urlsplit(url).scheme
-    except ValueError as exc:  # for example an unclosed IPv6 bracket
-        return 0, None, str(exc)[:300]
+    except ValueError:  # an unclosed IPv6 bracket, or a host that NFKC normalization rejects
+        # A constant message: urlsplit puts the whole netloc, password included, in its error.
+        return 0, None, "endpoint URL could not be parsed"
     if scheme not in ("http", "https"):
         # Only the scheme is named: a URL can carry credentials, and this text may be logged.
         return 0, None, f"only http and https endpoints are checked, got scheme {scheme!r}"
