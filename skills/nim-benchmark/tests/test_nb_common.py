@@ -92,6 +92,50 @@ def test_get_json_reads_only_http_and_https(
     assert password not in str(raised.value) and url not in str(raised.value)
 
 
+URL_FORMS = {  # each puts the generated password {pw} in the userinfo of a different URL form
+    "plain": "http://user:{pw}@host:8000",
+    "uppercase-scheme": "HTTP://user:{pw}@host:8000",
+    "space-in-userinfo": "http://user:{pw} tail@host:8000",
+    "raw-at-in-password": "http://user:{pw}@x@host:8000",
+    "leading-space": "  http://user:{pw}@host:8000",
+    "other-scheme": "ftp://user:{pw}@host:8000",
+    "scheme-relative": "//user:{pw}@host:8000",
+    "no-scheme": "user:{pw}@host:8000",
+}
+
+
+@pytest.mark.parametrize("form", URL_FORMS)
+def test_strip_userinfo_drops_the_credentials_of_every_url_form(form: str) -> None:
+    password = token_hex(8)
+    stripped = nb_common.strip_userinfo(URL_FORMS[form].format(pw=password))
+    assert password not in stripped and stripped.endswith("host:8000")
+    assert nb_common.strip_userinfo("http://host:8000/a@b") == "http://host:8000/a@b"
+
+
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+@pytest.mark.parametrize("form", URL_FORMS)
+def test_check_endpoint_diagnostics_never_carry_url_credentials(
+    monkeypatch: pytest.MonkeyPatch, pod: tuple[str, str] | None, form: str
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    base = URL_FORMS[form].format(pw=password)
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a URL that carries credentials")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    _names, found = nb_common.check_endpoint(base, "m", pod=pod)  # get_json refuses the URL
+    assert found and password not in json.dumps(found) and "host:8000" in json.dumps(found)
+
+    def pod_failure(*_a: Any, **_k: Any) -> Any:
+        raise nb_common.PodProbeError("connection refused")
+
+    monkeypatch.setattr(nb_common, "served_models", pod_failure)
+    _names, found = nb_common.check_endpoint(base, "m", pod=("ns", "pod-0"))
+    assert found and password not in json.dumps(found) and "host:8000" in json.dumps(found)
+
+
 @pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
 @pytest.mark.parametrize("host", ["[::1", "exa\uff0fmple.com"])  # unclosed bracket, U+FF0F
 def test_get_json_reports_an_unparsable_url_without_its_credentials(

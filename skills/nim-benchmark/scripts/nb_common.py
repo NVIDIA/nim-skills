@@ -152,8 +152,11 @@ def read_json(path: Path) -> Any:
 
 
 def strip_userinfo(url: str) -> str:
-    """Drop user:password@ from a URL before it is saved or shown."""
-    return re.sub(r"^(https?://)[^/@\s]+@", r"\1", url)
+    """Drop user:password@ from a URL before it is saved or shown.
+
+    Any scheme and letter case, no scheme at all (//user:pw@host, user:pw@host), and a userinfo that
+    holds spaces or a raw @: it ends at the last @ of the authority, as urlsplit reads it."""
+    return re.sub(r"^(\s*(?:(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?)[^/?#]*@", r"\1", url)
 
 
 def split_endpoint(url: str) -> tuple[str, str]:
@@ -300,15 +303,16 @@ def check_endpoint(
     pod: tuple[str, str] | None = None,
 ) -> tuple[list[str], list[dict[str, str]]]:
     """The served names and any errors for one endpoint and model."""
+    shown = strip_userinfo(base)  # a diagnostic must never carry credentials from the URL
     try:
         names = served_models(base, key_env, pod=pod)
     except PodProbeError as exc:
         return [], [
             error(
                 "endpoint_unreachable",
-                f"cannot read {base}/v1/models from pod {pod[0]}/{pod[1]}: {exc}"
+                f"cannot read {shown}/v1/models from pod {pod[0]}/{pod[1]}: {exc}"
                 if pod
-                else f"cannot read {base}/v1/models: {exc}",
+                else f"cannot read {shown}/v1/models: {exc}",
                 "Check the URL, the port and the network path from the pod",
             )
         ]
@@ -331,7 +335,7 @@ def check_endpoint(
         return [], [
             error(
                 "endpoint_unreachable",
-                f"cannot read {base}/v1/models: {type(exc).__name__}",
+                f"cannot read {shown}/v1/models: {type(exc).__name__}",
                 "Check the URL, the port and the network path",
             )
         ]
