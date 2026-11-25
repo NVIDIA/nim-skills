@@ -8,12 +8,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from testenv import base_env
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "tune_guard.py"
 
@@ -137,7 +137,7 @@ def test_credentials_on_a_command_line_are_denied() -> None:
     for c in (
         f"NGC_API_KEY=nvapi-{fake} python3 x.py",
         f"{client} -H 'Authorization: Bearer {fake}' u",
-        "tool --api-key abc123",
+        f"tool --api-key {fake}",
     ):
         assert hook(c) == 2, c
     assert hook("export NGC_API_KEY=$NGC_API_KEY") == 0  # a reference, not a value
@@ -248,6 +248,45 @@ def test_unreadable_hook_input_blocks_and_other_tools_pass() -> None:
         assert run_hook(ok).returncode == 0, ok
 
 
+def test_a_bash_event_without_a_command_string_blocks() -> None:
+    for bad in (
+        {"tool_name": "Bash", "tool_input": {}},
+        {"tool_name": "Bash", "tool_input": {"command": ""}},
+        {"tool_name": "Bash", "tool_input": {"command": ["kubectl", "delete", "pod", "x"]}},
+        {"tool_input": {"command": None}},
+        {"tool_input": {"command": 5}},
+    ):
+        proc = run_hook(json.dumps(bad))
+        assert proc.returncode == 2 and "nim-tune guard" in proc.stderr, bad
+    ls = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    assert run_hook(json.dumps(ls)).returncode == 0
+
+
+def test_a_resource_named_like_a_verb_is_not_the_verb() -> None:
+    for c in (
+        "kubectl get pod delete",
+        "kubectl -n x logs delete --tail 10",
+        "kubectl --context=c get nimservice apply -o yaml",
+        "docker logs rm",
+        "docker inspect stop",
+        "helm status uninstall",
+    ):
+        assert hook(c) == 0, c
+    for c in (
+        "kubectl -n x delete pod get",
+        "kubectl --context=c --as admin delete pod x",
+        "kubectl -v 6 delete po x",  # an unknown flag before the verb: still found
+        "docker -H tcp://h rm x",
+        "helm plugin install ./plugin",  # a group's changing subcommand is still found
+        "helm template ./chart --post-renderer=kubectl --post-renderer-args delete",
+        "helm template ./chart --post-renderer ./hook.sh",
+        "helm upgrade x ./chart --dry-run --post-renderer ./hook.sh",  # runs even in a dry run
+        "helm template ./chart --output-dir -n --post-renderer ./hook.sh",  # -n is the folder
+        "kubectl config set-context x && kubectl delete pod y",
+    ):
+        assert hook(c) == 2, c
+
+
 def hook_command() -> str:
     doc = Path(__file__).resolve().parents[1] / "references" / "hook.md"
     text = doc.read_text()
@@ -260,7 +299,7 @@ def hook_command() -> str:
 
 
 def run_hook_command(project: Path, stdin: str, path: str | None = None) -> int:
-    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
+    env = base_env({"CLAUDE_PROJECT_DIR": str(project)})
     if path is not None:
         env["PATH"] = path
     return subprocess.run(

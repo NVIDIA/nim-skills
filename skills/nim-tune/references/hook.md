@@ -22,8 +22,9 @@ session's current folder:
 Claude Code blocks a call only on exit code 2; any other failing exit code (a crash, `python3` or
 the file missing) lets the command run. So the command ends in `|| exit 2`: every exit code except
 a clean 0 blocks. No hook option makes a failure block by itself. The guard exits 0 to allow and 2 to deny,
-with the reason on stderr, and it exits 2 itself on unreadable input or any internal error. An event
-of another tool (valid JSON with no Bash command) is allowed. Other agents: run the same script
+with the reason on stderr, and it exits 2 itself on unreadable input or any internal error. A Bash
+event without a command string is denied. An event of another tool (valid JSON with no Bash
+command) is allowed. Other agents: run the same script
 from their hook configuration, or in CI over the commands they ran.
 
 ## What it denies
@@ -35,7 +36,8 @@ from their hook configuration, or in CI over the commands they ran.
 
 The runner checks the id itself: `--approved` must equal the `plan_id` of the campaign as it is
 now, so a change after the review is refused (`not_approved`). The id covers the campaign file and
-every local file it deploys or sends: the base and client manifests and the dataset.
+every local file it deploys or sends (the base and client manifests and the dataset), the run
+options (`--only`, `--max-*`, `--ready-timeout`) and the bytes of the `--engine-flags` file.
 
 The hook reads shell syntax, not intent: a script file (`bash run.sh`) is not opened. It is a
 guard rail for the agent, not a sandbox; cluster RBAC and host permissions stay the real limit.

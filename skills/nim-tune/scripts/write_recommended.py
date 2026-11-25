@@ -7,7 +7,9 @@
 The file is the machine-readable result nim-deploy reads (`nimdeploy.py new --from FILE`). It
 names the config that won, and the model, image, digest, profile and GPU model that were
 MEASURED. It is checked against references/recommended-config.schema.json before it is written.
-Nothing is guessed: a missing model, profile or image digest is an error with the fix. The
+Nothing is guessed: a missing model, profile or image digest is an error with the fix. The digest
+comes only from the measured replicas; campaign image_digest can only confirm it, and every
+measured case must have run one recorded image (`image_changed` otherwise). The
 profile must be pinned in the measured NIM's env (NIM_MODEL_PROFILE); a campaign model_profile
 label alone is refused (`profile_not_pinned`). A
 docker.env_file is refused (`env_file_unrecorded`) because its contents are never read; the flag
@@ -18,7 +20,9 @@ It is promoted only when it is `better` than the untuned baseline on the target 
 tokens/s, is never `worse` on the target metric, was fully measured, and its settings were
 engaged. Otherwise the baseline won: `baseline_won` true, `args` [] and `env` the shared base
 env it was measured with (a candidate win adds its own env to the same base env), so a deploy
-matches what was measured.
+matches what was measured. A baseline win is written only when the untuned NIM itself meets the
+latency target at some load (else `no_recommendation`). A run that is not --dry-run first removes
+an earlier OUT/final/recommended_config.json, so a refusal never leaves a stale result behind.
 
 Prints one JSON object: {"ok", "state", "next", "facts", "errors": [{"code", "message", "fix"}]}.
 Exit codes: 0 written, 2 bad input, 3 precondition failed (no results, no winner, a gate), 4 not
@@ -131,6 +135,22 @@ def split_image(image: str) -> tuple[str, str | None]:
     return name, digest or None
 
 
+def repository(ref: str) -> str:
+    """The repository of an image reference, without tag or digest, in Docker's normalized form
+    (`nginx` and `docker.io/library/nginx` are one repository)."""
+    name = ref.split("://", 1)[-1].partition("@")[0]  # docker-pullable://repo@sha256:...
+    head, sep, tail = name.rpartition("/")
+    name = head + sep + tail.partition(":")[0]  # a ':' after the last '/' starts the tag
+    first = name.split("/", 1)[0]
+    if "/" not in name or not ("." in first or ":" in first or first == "localhost"):
+        name = "docker.io/" + name
+    if name.startswith("index.docker.io/"):  # Docker's legacy name for the same registry
+        name = "docker.io/" + name.split("/", 1)[1]
+    if name.startswith("docker.io/") and name.count("/") == 1:
+        name = "docker.io/library/" + name.split("/", 1)[1]
+    return name
+
+
 def operator_config(out: Path, cid: str) -> tuple[str, dict[str, str], list[str]]:
     """Image, plain env and secret names of what was deployed: the saved NIMService."""
     record = read_json(out / cid / "deploy.json")
@@ -159,32 +179,149 @@ def docker_config(c: dict[str, Any], cand: dict[str, Any]) -> tuple[str, dict[st
     return str(d["image"]), env, list(d["env_from_host"])
 
 
-def pod_digests(out: Path, cid: str) -> set[str]:
-    """Repository digests the cluster reported for the pods (imageID) of one candidate.
+def pod_shape_ok(pod: Any) -> bool:
+    """A pod record whose nested parts have a pod's types (a null or missing part is allowed)."""
+    if not isinstance(pod, dict):
+        return False
+    parts = {k: pod.get(k) for k in ("spec", "metadata", "status")}
+    if not all(v is None or isinstance(v, dict) for v in parts.values()):
+        return False
+    try:  # every kind of container (the NIM can be an annotated init or ephemeral one), and
+        # the metadata and annotations that name it
+        targets.pod_container(pod)
+    except ValueError:
+        return False
+    lists = [(parts["status"] or {}).get(status) for _, status in targets.CONTAINER_KINDS]
+    return all(
+        x is None or (isinstance(x, list) and all(isinstance(i, dict) for i in x)) for x in lists
+    )
 
-    Docker's own `Image` field is the image id, not a pullable digest, so it is not used.
+
+def state_shape_ok(st: Any) -> bool:
+    """A candidate state whose run lists and engagement the promotion check can read (a missing
+    run list is allowed, a null one is not: it is read as a list)."""
+    if not isinstance(st, dict):
+        return False
+    runs = [st[k] for k in ("failed_runs", "overloaded_runs") if k in st]
+    if not all(isinstance(r, list) and all(isinstance(i, str) for i in r) for r in runs):
+        return False
+    engaged = st.get("engagement")
+    return engaged is None or (
+        isinstance(engaged, dict) and all(isinstance(e, dict) for e in engaged.values())
+    )
+
+
+def replica_digest(pod: dict[str, Any], want: str | None) -> str | None:
+    """The digest of the measured NIM container in one pod record (its imageID), or None.
+
+    With WANT, only containers of that repository count, and the imageID that supplies the
+    digest must name it too: a sidecar's digest is never the NIM's, nor one of another
+    repository. A record that does not name the measured container counts only when exactly one
+    status matches, since two of the same repository cannot be told apart.
     """
-    found: set[str] = set()
-    for path in sorted((out / cid).glob("*.pod.json")):
-        try:
-            pod = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        statuses = (
-            pod.get("status", {}).get("containerStatuses", []) if isinstance(pod, dict) else []
+    try:
+        found = targets.pod_container(pod)
+    except ValueError:  # a malformed container list: no evidence of which container ran
+        return None
+    field = found[0] if found else "containerStatuses"  # an init or ephemeral NIM: its own list
+    nim = found[1].get("name") if found else None
+    statuses = (pod.get("status") or {}).get(field) or []
+    # another container's digest, even of the same repository, is not the NIM's
+    mine = [s for s in statuses if not nim or s.get("name") == nim]
+    named = mine if nim else []
+    if want:
+        mine = [
+            s
+            for s in mine
+            if any(r and repository(str(r)) == want for r in (s.get("image"), s.get("imageID")))
+        ]
+        # the measured container (named, else the one status of WANT) ran another repository's
+        # image (a rewritten spec.image): contradicting evidence, never a missing digest. Only an
+        # imageID of another name beside a status.image of WANT is the runtime naming the same
+        # image by another of its names (a mirror pre-pull): no digest of WANT, so missing
+        for s in named if len(named) == 1 else mine if len(mine) == 1 else []:
+            other = str(s.get("imageID", ""))
+            ran = s.get("image")
+            if (
+                DIGEST_IN_ID.search(other)
+                and repository(other) != want
+                and not (ran and repository(str(ran)) == want)
+            ):
+                fail(
+                    "image_mismatch",
+                    f"the measured NIM container ran {repository(other)}, not {want}",
+                    "Put the repository the cluster really runs (the mirror) in the campaign's "
+                    "image (base manifest spec.image) and measure again in a new --out folder; a "
+                    "digest of another repository is never pinned.",
+                )
+    if len(mine) != 1:
+        return None
+    image_id = str(mine[0].get("imageID", ""))
+    match = DIGEST_IN_ID.search(image_id)
+    if not match or (want and repository(image_id) != want):
+        return None
+    return match.group(1)
+
+
+def complete(per_replica: list[str | None], image: str | None) -> set[str]:
+    """The digests of all measured replicas; a replica without one while another has one is
+    incomplete evidence (refused): one replica's digest is never assumed for the others."""
+    found = {d for d in per_replica if d}
+    if found and None in per_replica:
+        fail(
+            "image_digest_incomplete",
+            f"{per_replica.count(None)} of {len(per_replica)} measured replicas report no "
+            f"pullable digest of {image or 'the image'}, the others report {sorted(found)}",
+            "Measure again in a new --out folder so every replica runs the image pulled by "
+            "that repository; a digest is pinned only when every replica shows it.",
         )
-        for status in statuses:
-            match = DIGEST_IN_ID.search(str(status.get("imageID", "")))
-            if match:
-                found.add(match.group(1))
     return found
 
 
-def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
+def records(out: Path, cid: str, replicas: list[str] | None) -> list[Path]:
+    """The pod records to read: those of the measured REPLICAS (a record left by an earlier
+    deploy is not their evidence), or every record of the candidate when none are named."""
+    if replicas is None:
+        return sorted((out / cid).glob("*.pod.json"))
+    return [out / cid / f"{p}.pod.json" for p in sorted(replicas)]
+
+
+def pod_digests(
+    out: Path, cid: str, image: str | None = None, replicas: list[str] | None = None
+) -> set[str]:
+    """Repository digests the cluster reported for the pods (imageID) of one candidate, one per
+    measured replica (`replica_digest`); an unreadable pod record is a replica without one.
+    Docker's own `Image` field is the image id, not a pullable digest, so it is not used.
+    """
+    want = repository(image) if image else None
+    per_replica: list[str | None] = []
+    for path in records(out, cid, replicas):
+        try:
+            pod = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            per_replica.append(None)
+            continue
+        if not pod_shape_ok(pod):
+            fail(
+                "pod_record_malformed",
+                f"{path} is not a pod object (spec, metadata, status and their container lists "
+                "have the wrong types)",
+                "Restore that record from the campaign's capture, or measure again in a new "
+                "--out folder; it is evidence of the measured replica, never deleted.",
+            )
+        per_replica.append(replica_digest(pod, want))
+    return complete(per_replica, image)
+
+
+def docker_digests(
+    c: dict[str, Any], out: Path, cid: str, replicas: list[str] | None = None
+) -> set[str]:
     """Resolve pullable digests only from the measured containers' immutable image IDs."""
     target = targets.DockerTarget(c, out, lambda _: None)
-    found: set[str] = set()
-    paths = sorted((out / cid).glob("*.pod.json"))
+    # one image ID can carry digests of several repositories; only the handoff's own counts
+    want = repository(str(c["docker"]["image"]))
+    per_replica: list[str | None] = []
+    paths = records(out, cid, replicas)
     try:
         if not paths:
             raise ValueError("no measured container records")
@@ -202,11 +339,14 @@ def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
                 images = json.loads(proc.stdout)
                 if not isinstance(images, list) or not images:
                     raise ValueError("Docker returned no measured image")
-                for image in images:
-                    for ref in image.get("RepoDigests") or []:
-                        match = DIGEST_IN_ID.search(str(ref))
-                        if match:
-                            found.add(match.group(1))
+                mine = {
+                    match.group(1)
+                    for image in images
+                    for ref in image.get("RepoDigests") or []
+                    if (match := DIGEST_IN_ID.search(str(ref))) and repository(str(ref)) == want
+                }
+                # one entry per container; two digests of one container go on to the conflict
+                per_replica += sorted(mine) or [None]
     except (OSError, ValueError, TypeError, AttributeError, targets.KubeError) as exc:
         fail(
             "image_digest_unavailable",
@@ -214,7 +354,45 @@ def docker_digests(c: dict[str, Any], out: Path, cid: str) -> set[str]:
             "Restore access to the measured image on the campaign's Docker host, or measure "
             "again; campaign image_digest and reference digests cannot replace Docker evidence.",
         )
-    return found
+    return complete(per_replica, str(c["docker"]["image"]))
+
+
+def check_image(
+    out: Path, c: dict[str, Any], states: dict[str, Any], chosen: str, engaged: dict[str, Any]
+) -> None:
+    """Every measured case's runs were on one image (the runner records it as image_id and
+    measures again when it changes), and the chosen case's saved records, whose digest is
+    pinned, still show that image."""
+    ids = {
+        x["id"]: states[x["id"]].get("image_id")
+        for x in c["candidates"]
+        if states.get(x["id"], {}).get("status") == "measured"
+    }
+    unrecorded = sorted(k for k, v in ids.items() if not v)
+    if unrecorded:
+        fail(
+            "measured_config_unrecorded",
+            f"{', '.join(unrecorded)} has no record of the image its runs were measured on in "
+            f"{out}",
+            "Measure the campaign again with this version of run_campaign.py in a new --out "
+            "folder; a result is written only from an image the runner recorded.",
+        )
+    records: list[Any] = []
+    for p in sorted(engaged):
+        try:
+            records.append(json.loads((out / chosen / f"{p}.pod.json").read_text("utf-8")))
+        except (OSError, json.JSONDecodeError):
+            records.append(None)
+    shown = rc.image_identity(records)
+    if len(set(ids.values())) > 1 or shown != ids[chosen]:
+        fail(
+            "image_changed",
+            f"the measured cases ran different images ({ids}), or the saved records of "
+            f"{chosen} show {shown}",
+            "The tag resolved to another image during the campaign: pin the image by digest "
+            "(docker.image, or the base manifest's spec.image) and measure again in a new --out "
+            "folder.",
+        )
 
 
 def changed_since_measured(
@@ -222,6 +400,7 @@ def changed_since_measured(
 ) -> list[str]:
     """Names of the settings in campaign.json that differ from what the runner deployed."""
     current: dict[str, Any] = {k: cand.get(k) for k in ("gpus", "replicas", "args", "env")}
+    current["workload"] = c.get("workload")  # the exports were measured with this workload
     if c["target"] == "docker":
         keys = ("image", "env", "env_from_host", "env_file")
         current["docker"] = {k: c["docker"].get(k) for k in keys}
@@ -238,7 +417,10 @@ def promotion_problem(
     accuracy_checked: bool,
 ) -> tuple[str, str, str] | None:
     """(code, message, fix) when the winner may not be promoted as measured, else None."""
-    if state.get("status") != "measured" or state.get("failed_runs"):
+    # a load lost to failed requests is a measured overload, as compare_aiperf keeps it
+    overloaded = set(state.get("overloaded_runs", []))
+    missing = [r for r in state.get("failed_runs", []) if r not in overloaded]
+    if state.get("status") != "measured" or missing:
         return ("winner_not_measured", f"{cid} was not fully measured", "Rerun the campaign.")
     engaged = [e.get("state") for e in (state.get("engagement") or {}).values()]
     if not engaged or any(s != "engaged" for s in engaged):
@@ -256,11 +438,34 @@ def promotion_problem(
     return None
 
 
-def separated(comparisons: list[dict[str, Any]], cid: str, sla_metric: str) -> str | None:
-    """Why the winner is not clearly better than the baseline, or None when it is."""
+def separated(
+    comparisons: list[dict[str, Any]],
+    cid: str,
+    sla_metric: str,
+    boundary: dict[str, Any] | None = None,
+    baseline: str | None = None,
+    overloaded: list[list[Any]] | None = None,
+    picks: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Why the winner is not clearly better than the baseline, or None when it is.
+
+    An untuned NIM that never meets the target and failed requests on every repeat at its first
+    failing load (a measured overload: no counted run there, so nothing to compare) is beaten
+    by a winner measured to meet the target at that same load. Otherwise the winner must be better outside
+    the repeat spread somewhere: a higher boundary alone is no separation."""
     mine = [x for x in comparisons if x["case"] == cid]
     if any(x["metric"] == sla_metric and x["verdict"] == "worse" for x in mine):
         return f"{cid} is worse than the untuned NIM on {sla_metric}"
+    b, w = (boundary or {}).get(baseline or "", {}), (boundary or {}).get(cid, {})
+    missed, held = b.get("first_failing"), w.get("max_concurrency")
+    never = b.get("max_concurrency") is None
+    # measured to meet the target at that very load, not only a boundary at or above it
+    met = any(
+        p.get("concurrency") == missed and cid in ((p.get("sla") or {}).get("meets") or [])
+        for p in picks or []
+    )
+    if never and [baseline, missed] in (overloaded or []) and held is not None and met:
+        return None
     if not any(x["verdict"] == "better" and x["metric"] in (sla_metric, "otps_avg") for x in mine):
         return f"{cid} is not better than the untuned NIM outside the repeat spread"
     return None
@@ -307,11 +512,35 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--dry-run", action="store_true", help="print the result, write nothing")
     args = parser.parse_args(argv)
 
+    out: Path = args.out
+    target = out / "final" / "recommended_config.json"
+    if not args.dry_run and target.exists():
+        # a refusal below, an input error included, must not leave an earlier result that
+        # nim-deploy --from reads as current
+        try:
+            target.unlink()
+        except OSError as exc:
+            fail(
+                "write_failed",
+                f"cannot remove the earlier {target}: {exc}",
+                "Make OUT/final writable, then rerun.",
+            )
+        print(
+            f"removed the earlier {target}; it is written again only if this run passes",
+            file=sys.stderr,
+        )
     c, errors = rc.load_campaign(args.campaign)
     if errors:
         rc.emit(False, "refused", "fix_errors", {}, errors, rc.EXIT_INPUT)
-    out: Path = args.out
-    states = read_json(out / "campaign_state.json").get("candidates", {})
+    state = read_json(out / "campaign_state.json")
+    states = state.get("candidates") if isinstance(state, dict) else None
+    if not isinstance(states, dict) or not all(state_shape_ok(v) for v in states.values()):
+        fail(
+            "results_unreadable",
+            f"{out / 'campaign_state.json'} is not a campaign state (an object whose candidates "
+            "maps each id to its state, with lists of run names and an engagement object)",
+            "Run the campaign to the end (run_campaign.py ... --approved PLAN_ID) in this folder.",
+        )
     baseline = c["baseline"]
     if states.get(baseline, {}).get("status") != "measured":
         fail(
@@ -337,6 +566,38 @@ def main(argv: list[str] | None = None) -> None:
             "the campaign has no sla, so no case can be said to meet a latency target",
             'Add "sla": {"metric": "ttft_p99", "max_ms": N} to campaign.json and rerun it.',
         )
+    # compare ranks by tokens/s per GPU from each case's gpus x replicas: an edit to any measured
+    # case's GPU count after the run would change the winner without changing a measurement, so
+    # every ranked case needs its recorded layout. Every measured case is checked, a superset of
+    # the ranked ones (compare excludes one with a missing run): fail-closed, since a measured
+    # case without a record comes from a runner that recorded no settings at all
+    unrecorded = [
+        x["id"]
+        for x in c["candidates"]
+        if states.get(x["id"], {}).get("status") == "measured"
+        and not isinstance(states[x["id"]].get("measured"), dict)
+    ]
+    if unrecorded:
+        fail(
+            "measured_config_unrecorded",
+            f"{', '.join(unrecorded)} has no record of the settings it was measured with in {out}",
+            "Measure the campaign again with this version of run_campaign.py in a new --out "
+            "folder; a result is written only from settings the runner recorded.",
+        )
+    moved = [
+        f"{x['id']}.{k}"
+        for x in c["candidates"]
+        if isinstance(states.get(x["id"], {}).get("measured"), dict)
+        for k in ("gpus", "replicas")
+        if x.get(k) != states[x["id"]]["measured"].get(k)
+    ]
+    if moved:
+        fail(
+            "campaign_changed",
+            f"campaign.json differs from what was measured: {', '.join(moved)}",
+            "Restore those settings in campaign.json to the ones that were run, or measure the "
+            "changed campaign again in a new --out folder.",
+        )
     result = rc.compare(c, out, states)
     if not result.get("ok"):
         rc.emit(
@@ -358,15 +619,35 @@ def main(argv: list[str] | None = None) -> None:
         problem = promotion_problem(winner, states.get(winner, {}), args.accuracy_checked)
         if problem:
             fail(*problem)
-        reason = separated(facts["comparisons"], winner, c["sla"]["metric"])
+        reason = separated(
+            facts["comparisons"],
+            winner,
+            c["sla"]["metric"],
+            facts.get("sla_boundary"),
+            baseline,
+            facts.get("overloaded"),
+            facts.get("picks"),
+        )
     baseline_won = winner == baseline or reason is not None
+    if baseline_won and not (facts.get("sla_boundary") or {}).get(baseline, {}).get(
+        "max_concurrency"
+    ):
+        # the candidate met the target but is not promotable; the untuned NIM never met it
+        fail(
+            "no_recommendation",
+            f"{winner} is not promoted ({reason}) and the untuned NIM {baseline!r} misses "
+            f"{c['sla']['metric']}<={c['sla']['max_ms']} ms at every measured load",
+            "Tell the user neither configuration can be recommended; measure the candidate "
+            "again (more repeats), or ask for a looser target. Do not write a recommendation.",
+        )
     chosen = baseline if baseline_won else winner
     cand = next(x for x in c["candidates"] if x["id"] == chosen)
     recorded = states.get(chosen, {}).get("measured")
-    if not isinstance(recorded, dict):
+    if not isinstance(recorded, dict) or "workload" not in recorded:
+        # a record from an earlier runner has no workload: unrecorded, not a changed campaign
         fail(
             "measured_config_unrecorded",
-            f"{chosen} has no record of the settings it was measured with in {out}",
+            f"{chosen} has no record of the settings and workload it was measured with in {out}",
             "Measure the campaign again with this version of run_campaign.py in a new --out "
             "folder; a result is written only from settings the runner recorded.",
         )
@@ -438,26 +719,44 @@ def main(argv: list[str] | None = None) -> None:
         )
     profile = pinned
 
+    # the digest is pinned only from every measured replica's record: a missing one is a replica
+    # whose image is unknown, never left out of the check
+    engaged = states[chosen].get("engagement") or {}
+    lost = sorted(p for p in engaged if not (out / chosen / f"{p}.pod.json").is_file())
+    if not engaged or lost:
+        fail(
+            "image_digest_incomplete",
+            f"{chosen}: the records of measured replicas {lost or '(none recorded)'} are missing "
+            f"from {out / chosen}",
+            "Restore the saved OUT/ID/REPLICA.pod.json records, or measure again in a new --out "
+            "folder; a digest is pinned only when every measured replica shows it.",
+        )
     measured_digests = (
-        docker_digests(c, out, chosen) if c["target"] == "docker" else pod_digests(out, chosen)
+        docker_digests(c, out, chosen, list(engaged))
+        if c["target"] == "docker"
+        else pod_digests(out, chosen, image, list(engaged))
     )
-    digests = {d for d in (c.get("image_digest"), ref_digest) if d} | measured_digests
-    if len(digests) > 1:
+    # campaign image_digest and a digest in the image reference only confirm what the measured
+    # replicas show: never a digest in their place
+    claimed = {d for d in (c.get("image_digest"), ref_digest) if d}
+    if measured_digests and len(claimed | measured_digests) > 1:
         fail(
             "image_digest_conflict",
-            f"different digests are recorded for {image}: {sorted(digests)}",
+            f"different digests are recorded for {image}: {sorted(claimed | measured_digests)}",
             "Keep the digest of the image that was measured in campaign.json image_digest.",
         )
-    if c["target"] == "docker":
-        digests = measured_digests
-    if not digests and not args.allow_unpinned_image:
+    if not measured_digests and not args.allow_unpinned_image:
         fail(
-            "image_digest_unknown",
-            f"no digest is recorded for {image}; Docker does not report a pullable one",
-            "Check RepoDigests of the measured image on the campaign host; or pass "
-            "--allow-unpinned-image to write null (the deploy then runs the tag as it is).",
+            "image_digest_incomplete",
+            f"no measured replica of {chosen} shows a pullable digest of {image}"
+            + (f"; {sorted(claimed)} in the campaign is not measured evidence" if claimed else ""),
+            "A mirror or preloaded image never shows the campaign repository's digest: set the "
+            "campaign image to the repository the nodes really pull (the mirror) and measure "
+            "again in a new --out folder, or, with the user's yes, pass --allow-unpinned-image "
+            "to write null (the deploy then runs the tag as it is).",
         )
-    digest = next(iter(digests), None)
+    digest = next(iter(measured_digests), None)
+    check_image(out, c, states, chosen, engaged)
 
     secrets = sorted(set(secret_names) | set(c.get("docker", {}).get("env_from_host", [])))
     record = {
@@ -490,7 +789,6 @@ def main(argv: list[str] | None = None) -> None:
             "Fix the named campaign field (model, image, digest, env names) and run again.",
             rc.EXIT_INPUT,
         )
-    target = out / "final" / "recommended_config.json"
     if not args.dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -514,6 +812,12 @@ def main(argv: list[str] | None = None) -> None:
             f"docker.env_file {env_file} was passed to the measured NIM and is not recorded: the "
             "secrets it supplies (for example HF_TOKEN) are not in env_from_host, so the deploy "
             "must be given them another way"
+        )
+    left_out = sorted(k for k, v in states.items() if v.get("unrepaired") and k != baseline)
+    if left_out:
+        warnings.append(
+            f"{', '.join(left_out)} left out of the comparison: runs still did not count after "
+            "the repair passes (candidate_unrepaired)"
         )
     if warnings:
         facts_out["warnings"] = warnings

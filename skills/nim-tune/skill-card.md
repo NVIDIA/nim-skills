@@ -2,7 +2,7 @@
 
 ## Description
 
-Tunes a running NVIDIA NIM's runtime settings on measured evidence: it measures the untuned NIM, plans one-setting candidates on the NIM's own profile (engine settings first, then speculative decoding on real text), and runs them as one reproducible campaign on the NIM Operator or on a Docker GPU host (`scripts/run_campaign.py`) that deploys each candidate, proves its settings engaged, benchmarks every load with AIPerf, optionally searches for the highest load within a latency target, and removes it. A change is promoted only when it meets the target and beats the untuned NIM outside the repeat spread, by at least 2%. It reports TTFT and ITL before and after tuning.
+Tunes a running NVIDIA NIM's runtime settings on measured evidence: it measures the untuned NIM, plans one-setting candidates on the NIM's own profile (engine settings first, then speculative decoding on real text), and runs them as one reproducible campaign on the NIM Operator or on a Docker GPU host (`scripts/run_campaign.py`) that deploys each candidate, proves its settings engaged, benchmarks every load with AIPerf, optionally searches for the highest load within a latency target, and removes it. A change is promoted only when it meets the target and beats the untuned NIM outside the repeat spread, by at least 2%, or holds the target at a load where an untuned NIM that never meets it fails requests on every repeat. It reports TTFT and ITL before and after tuning.
 
 This skill is for research and development use: tuning experiments on GPUs the user authorizes, not production rollouts.
 
@@ -12,7 +12,7 @@ NVIDIA
 
 ## License/Terms of Use
 
-Apache-2.0
+CC-BY-4.0 AND Apache-2.0
 
 ## Use Case
 

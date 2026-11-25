@@ -5,16 +5,26 @@
 """compare_aiperf: compare NIM candidates with the baseline across AIPerf repeats.
 
 Reads ROOT/CASE/cCONC-rREPEAT/profile_export_aiperf.csv, or that run's AIPerf console log
-(aiperf.log) when the CSV is missing. For each case and concurrency it reports
-the mean, min and max across repeats of TTFT, ITL and request latency (average and p99) and output
-and request throughput. For each candidate it compares every metric with the baseline at the same
+(aiperf.log) when the CSV is missing, empty or header-only. For each case and concurrency it
+reports the mean, min and max across repeats of TTFT, ITL and request latency (average and p99)
+and output and request throughput. For each candidate it compares every metric with the baseline at the same
 concurrency: `better` or `worse` only when the candidate's min-max range does not overlap the
 baseline's, otherwise `within_noise`. It then picks, per load, the best case for each metric and,
 with --sla, the case with the most output tokens/s per GPU whose worst repeat meets the target.
-With --sla it also reports each case's highest measured load that meets the target. A run with
-any request error is rejected, and cases whose manifest.json records a different measurement
-setup (workload, AIPerf version, node or client) are refused. --report writes the
-before-and-after table as Markdown.
+With --sla it also reports each case's highest measured load that meets the target; a load
+passes only when every counted repeat measured the target metric, and throughput needs every
+counted repeat too; any other metric measured in fewer than --min-repeats repeats is left out
+(listed in facts.partly_measured). ITL p99 settles a throughput tie only when every tied case
+measured it in every counted repeat; otherwise the recommendation stays provisional. At an
+SLA-search load (one not in --loads, so only with --loads and --sla) a repeat with failed requests
+is that load's measured miss, as the runner stops there (another repeat there without an error
+rate is listed, never a gap); otherwise every load needs --min-repeats failed runs (run_campaign
+passes workload.repeats) to be a measured overload. A run with any request error,
+or a missing or unreadable error rate, is rejected, and cases whose manifest.json records a
+different measurement setup (workload, AIPerf version, node or client) are refused. When the
+comparison is incomplete (too few repeats, a missing load, a run without an error rate), the
+recommendation carries `provisional` true and its reasons, and is never final. --report writes
+the before-and-after table as Markdown.
 
 Prints one JSON object: {"ok", "state", "next", "facts", "errors": [{"code", "message", "fix"}]}.
 Exit codes: 0 ok, 2 bad input, 3 precondition failed, 4 external tool failed, 5 refused.
@@ -27,6 +37,7 @@ import argparse
 import contextlib
 import csv
 import json
+import math
 import re
 import statistics
 import sys
@@ -51,6 +62,15 @@ STATS = ("avg", "p99")
 MEASUREMENT_KEYS = ("workload", "aiperf_version", "node", "client")
 LATENCY = ("ttft_avg", "ttft_p99", "itl_avg", "itl_p99")
 SLA = re.compile(r"^(ttft|itl|e2e)_(avg|p99)<=(\d+(?:\.\d+)?)$")
+
+
+def required_metrics(sla_metric: str | None) -> tuple[str, ...]:
+    """The metrics every counted repeat must measure: throughput, which ranks every case, and
+    with a target, its metric. run_campaign counts a run only with all of them, and the
+    comparison is complete only when each counted repeat has them, so the two never disagree.
+    Any other metric only describes a case; ITL p99 settles a throughput tie only when every
+    tied case measured it in every counted repeat (see rank)."""
+    return ("otps_avg",) if sla_metric is None else ("otps_avg", sla_metric)
 
 
 class ContractParser(argparse.ArgumentParser):
@@ -89,25 +109,34 @@ def emit(
     raise SystemExit(code if code is not None else (EXIT_OK if ok else EXIT_INPUT))
 
 
+def error_rate(cell: str) -> float:
+    """The request error rate of a present error row; NaN when the cell is not a number, so a
+    malformed row is never read as zero errors."""
+    try:
+        return float(cell)
+    except ValueError:
+        return float("nan")
+
+
 def read_csv(path: Path) -> dict[str, float]:
     """Return {'ttft_avg': .., 'ttft_p99': .., ...} from one AIPerf CSV export."""
     out: dict[str, float] = {}
     header: list[str] | None = None
-    with path.open(newline="") as f:
+    with path.open(newline="", encoding="utf-8") as f:
         for row in csv.reader(f):
             if row and row[0] in ("Metric", "Endpoint"):
                 header = row
                 continue
-            if row and header is not None and row[0] == ERROR_ROW and len(row) > 1:
-                with contextlib.suppress(ValueError):
-                    out["error_rate"] = float(row[1])
+            if row and header is not None and row[0] == ERROR_ROW:
+                out["error_rate"] = error_rate(row[1] if len(row) > 1 else "")
                 continue
             if not row or header is None or row[0] not in METRICS:
                 continue
             key = METRICS[row[0]][0]
             cells = dict(zip(header, row, strict=False))
             if header[:2] == ["Metric", "Value"]:
-                cells = {"avg": row[1]}
+                # a truncated row has no value: the metric is unmeasured in this run, not a crash
+                cells = {"avg": row[1] if len(row) > 1 else ""}
             for stat in STATS:
                 with contextlib.suppress(ValueError):
                     out[f"{key}_{stat}"] = float(cells.get(stat) or "nan")
@@ -126,8 +155,7 @@ def read_log(path: Path) -> dict[str, float]:
             break
         cells = [c.strip() for c in line.split("\u2502")[1:-1]]
         if len(cells) == 8 and cells[0] == ERROR_ROW:
-            with contextlib.suppress(ValueError):
-                out["error_rate"] = float(cells[1])
+            out["error_rate"] = error_rate(cells[1].replace(",", ""))
         # console columns: Metric, avg, min, max, p99, p90, p50, std
         if len(cells) == 8 and cells[0] in METRICS:
             key = METRICS[cells[0]][0]
@@ -137,38 +165,98 @@ def read_log(path: Path) -> dict[str, float]:
     return out
 
 
+def read_run(run_dir: Path) -> dict[str, float] | None:
+    """The values of one run, by the one rule run_campaign counts runs with too: the CSV export
+    when it holds anything, else the console log (CSV missing, empty or header-only); None when
+    the run has neither file. Raises OSError, UnicodeDecodeError or csv.Error when unreadable."""
+    export, log = run_dir / CSV_NAME, run_dir / LOG_NAME
+    if not export.is_file() and not log.is_file():
+        return None
+    got = read_csv(export) if export.is_file() else {}
+    if not got and log.is_file():
+        got = read_log(log)
+    return got
+
+
 def collect(
-    root: Path, rejected: list[str] | None = None
+    root: Path,
+    rejected: list[str] | None = None,
+    no_error_rate: list[str] | None = None,
+    unfinished: list[str] | None = None,
 ) -> dict[str, dict[int, list[dict[str, float]]]]:
-    """Group runs by case and load. Runs with request errors go to `rejected`, not the results."""
+    """Group runs by case and load. Runs with failed requests (a positive error rate) go to
+    `rejected`; runs with metrics but a missing or unreadable error rate go to `no_error_rate`,
+    because that is missing evidence, not a measured overload; run folders with no export or an
+    empty one go to `unfinished`. None of them is counted."""
     runs: dict[str, dict[int, list[dict[str, float]]]] = {}
     for run_dir in sorted(p for p in root.glob("*/c*-r*") if p.is_dir()):
         m = RUN_DIR.match(run_dir.name)
         if not m:
             continue
-        if (run_dir / CSV_NAME).is_file():
-            values = read_csv(run_dir / CSV_NAME)
-        elif (run_dir / LOG_NAME).is_file():
-            values = read_log(run_dir / LOG_NAME)
-        else:
+        values: dict[str, float] | None
+        try:
+            values = read_run(run_dir)
+        except (OSError, UnicodeDecodeError, csv.Error):
+            values = None  # an export that cannot be read is an unfinished attempt, not a crash
+        if values is None:
+            if unfinished is not None:
+                unfinished.append(str(run_dir.relative_to(root)))
             continue
-        if values.pop("error_rate", 0.0) > 0:
+        # AIPerf writes the error row on every run, 0.00 when all requests succeeded: a run counts
+        # only when it reads exactly 0 (NaN or inf is not clean, and no row is no evidence)
+        rate = values.pop("error_rate", None)
+        if rate is None or not math.isfinite(rate) or not 0 <= rate <= 100:
+            # an export with metrics, or with only an unreadable error row, is missing evidence;
+            # an export with nothing in it at all is an unfinished attempt
+            if (values or rate is not None) and no_error_rate is not None:
+                no_error_rate.append(str(run_dir.relative_to(root)))
+            elif not values and rate is None and unfinished is not None:
+                unfinished.append(str(run_dir.relative_to(root)))
+            continue
+        if rate != 0:
             if rejected is not None:
                 rejected.append(str(run_dir.relative_to(root)))
             continue
         if values:
             case = run_dir.parent.name
             runs.setdefault(case, {}).setdefault(int(m[1]), []).append(values)
+        elif unfinished is not None:
+            unfinished.append(str(run_dir.relative_to(root)))  # a clean error row, nothing measured
     return runs
+
+
+def run_loads(root: Path) -> dict[str, set[int]]:
+    """{case: the loads it has run folders for}, counted runs or not."""
+    out: dict[str, set[int]] = {}
+    for p in root.glob("*/c*-r*"):
+        if p.is_dir() and (m := RUN_DIR.match(p.name)):
+            out.setdefault(p.parent.name, set()).add(int(m[1]))
+    return out
+
+
+def run_attempts(root: Path) -> dict[tuple[str, int], int]:
+    """{(case, load): how many run folders it has}, counted runs or not."""
+    out: dict[tuple[str, int], int] = {}
+    for p in root.glob("*/c*-r*"):
+        if p.is_dir() and (m := RUN_DIR.match(p.name)):
+            key = (p.parent.name, int(m[1]))
+            out[key] = out.get(key, 0) + 1
+    return out
+
+
+def run_cases(root: Path) -> set[str]:
+    """Every case with a run folder (CASE/cCONC-rREPEAT), counted runs or not: a case whose runs
+    are all empty or unreadable is missing from collect() but still a gap to report."""
+    return {p.parent.name for p in root.glob("*/c*-r*") if p.is_dir() and RUN_DIR.match(p.name)}
 
 
 def summarize(reps: list[dict[str, float]], gpus: int) -> dict[str, Any]:
     out: dict[str, Any] = {"repeats": len(reps), "gpus": gpus}
     keys = sorted({k for r in reps for k in r})
     for k in keys:
-        vals = [r[k] for r in reps if k in r and r[k] == r[k]]
+        vals = [r[k] for r in reps if k in r and math.isfinite(r[k])]
         if vals:
-            # n: how many repeats really measured this metric (a missing or NaN value is not one)
+            # n: how many repeats really measured this metric (a missing, NaN or inf value is not)
             out[k] = {
                 "mean": round(statistics.mean(vals), 3),
                 "min": min(vals),
@@ -178,6 +266,15 @@ def summarize(reps: list[dict[str, float]], gpus: int) -> dict[str, Any]:
     if "otps_avg" in out:
         out["otps_per_gpu"] = round(out["otps_avg"]["mean"] / gpus, 1)
     return out
+
+
+def change_pct(base: float, cand: float) -> float | None:
+    """The change from BASE in percent; None when there is none to state (a zero baseline, or
+    finite means whose ratio overflows), so the JSON never carries Infinity or NaN."""
+    if not base:
+        return None
+    pct = round((cand / base - 1) * 100, 1)
+    return pct if math.isfinite(pct) else None
 
 
 MIN_EFFECT = 0.02  # a change smaller than 2% of the baseline is noise, however tight the ranges
@@ -199,23 +296,40 @@ PLATEAU = 0.03  # throughput within 3% of the best is a tie
 LOAD_TIE = 0.10  # highest loads within 10% of the best are a tie (the search's own resolution)
 
 
+def plateau(stats: dict[str, dict[str, Any]], throughput_key: str) -> list[str]:
+    """The cases within 3% of the most tokens/s per GPU: a throughput tie when more than one."""
+    if not stats:
+        return []
+    best = max(float(s.get(throughput_key) or 0.0) for s in stats.values())
+    return sorted(
+        c for c, s in stats.items() if float(s.get(throughput_key) or 0.0) >= best * (1 - PLATEAU)
+    )
+
+
+def unsettled_tie(stats: dict[str, dict[str, Any]], throughput_key: str) -> list[str]:
+    """The tied cases when ITL p99 cannot settle their throughput tie (some tied case lacks it
+    in a counted repeat: a partial mean could pick another winner); [] otherwise."""
+    tied = plateau(stats, throughput_key)
+    if len(tied) > 1 and not all(measured(stats[c], "itl_p99") for c in tied):
+        return tied
+    return []
+
+
 def rank(
     stats: dict[str, dict[str, Any]], simplicity: dict[str, int], throughput_key: str
 ) -> str | None:
     """Most tokens/s per GPU, treating anything within 3% of the best as a tie; ties go to the
-    lower ITL p99, then the candidate with fewer changed settings, then the name."""
-    if not stats:
-        return None
-    best = max(float(s.get(throughput_key) or 0.0) for s in stats.values())
-    plateau = [
-        c for c, s in stats.items() if float(s.get(throughput_key) or 0.0) >= best * (1 - PLATEAU)
-    ]
-
-    def itl(c: str) -> float:
-        v = stats[c].get("itl_p99")
-        return float(v["mean"]) if isinstance(v, dict) else float("inf")
-
-    return min(plateau, key=lambda c: (itl(c), simplicity.get(c, 0), c))
+    lower ITL p99 (only when every tied case measured it in every counted repeat), then the
+    candidate with fewer changed settings, then the name."""
+    tied = plateau(stats, throughput_key)
+    if len(tied) <= 1:
+        return tied[0] if tied else None
+    if unsettled_tie(stats, throughput_key):
+        # a partial ITL p99 never decides: the caller marks the pick provisional
+        return min(tied, key=lambda c: (simplicity.get(c, 0), c))
+    return min(
+        tied, key=lambda c: (float(stats[c]["itl_p99"]["mean"]), simplicity.get(c, 0), c)
+    )
 
 
 def pareto(here: dict[str, dict[str, Any]]) -> list[str]:
@@ -236,6 +350,16 @@ def pareto(here: dict[str, dict[str, Any]]) -> list[str]:
     )
 
 
+def measured(s: dict[str, Any], metric: str) -> bool:
+    """Every counted repeat at this load measured METRIC: one value is not the worst of three."""
+    v = s.get(metric)
+    return isinstance(v, dict) and v["n"] >= s["repeats"]
+
+
+def meets(s: dict[str, Any], metric: str, limit: float) -> bool:
+    return measured(s, metric) and s[metric]["max"] <= limit
+
+
 def pick(
     cases: dict[str, dict[int, dict[str, Any]]],
     baseline: str,
@@ -251,11 +375,17 @@ def pick(
     for conc in loads:
         here = {c: by[conc] for c, by in cases.items() if conc in by}
         entry: dict[str, Any] = {"concurrency": conc, "best": {}}
-        for k in (*LATENCY, "otps_avg"):
-            have = {c: s[k] for c, s in here.items() if k in s}
+        per_gpu = {
+            c: {x: s["otps_avg"][x] / s["gpus"] for x in ("mean", "min", "max")}
+            for c, s in here.items()
+            if "otps_avg" in s
+        }
+        # otps_avg is raw tokens/s; otps_per_gpu ranks layouts with different GPU counts fairly
+        for k in (*LATENCY, "otps_avg", "otps_per_gpu"):
+            have = per_gpu if k == "otps_per_gpu" else {c: s[k] for c, s in here.items() if k in s}
             if not have:
                 continue
-            lower = k != "otps_avg"
+            lower = k not in ("otps_avg", "otps_per_gpu")
             win = (min if lower else max)(have, key=lambda c: have[c]["mean"])
             w = have[win]
             ties = sorted(
@@ -263,10 +393,10 @@ def pick(
                 for c, v in have.items()
                 if c != win and not (v["min"] > w["max"] or v["max"] < w["min"])
             )
-            entry["best"][k] = {"case": win, "mean": w["mean"], "tie_with": ties}
+            entry["best"][k] = {"case": win, "mean": round(w["mean"], 3), "tie_with": ties}
         if sla:
             metric, limit = sla
-            ok = {c: s for c, s in here.items() if metric in s and s[metric]["max"] <= limit}
+            ok = {c: s for c, s in here.items() if meets(s, metric, limit)}
             entry["sla"] = {
                 "metric": metric,
                 "max": limit,
@@ -280,19 +410,45 @@ def pick(
 
 
 def sla_boundary(
-    cases: dict[str, dict[int, dict[str, Any]]], sla: tuple[str, float]
+    cases: dict[str, dict[int, dict[str, Any]]],
+    sla: tuple[str, float],
+    overloaded: set[tuple[str, int]] | None = None,
+    unresolved: set[tuple[str, int]] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Per case: the highest load whose worst repeat meets the target, and the next load."""
+    """Per case: the highest load whose worst repeat meets the target, the lowest load above it
+    measured to miss it (a load whose runs all failed requests misses it too), and the loads
+    above it that lack the metric in some repeat or have run folders but no counted run and no
+    measured overload (`unresolved`) (unmeasured: neither passing nor failing, measure them
+    again)."""
     metric, limit = sla
     out: dict[str, dict[str, Any]] = {}
-    for case, by in cases.items():
-        passing = [c for c, s in by.items() if metric in s and s[metric]["max"] <= limit]
+    # a case whose every load failed requests has no counted run (not in `cases`) but a result
+    every = set(cases) | {k for k, _ in overloaded or ()} | {k for k, _ in unresolved or ()}
+    for case in sorted(every):
+        by = cases.get(case, {})
+        misses = [c for c, s in by.items() if measured(s, metric) and not meets(s, metric, limit)]
+        misses += [c for k, c in overloaded or () if k == case and c not in by]
+        # the boundary is below the first measured miss: a load that passes above it again
+        # (8 and 32 pass, 16 misses) never lifts the boundary past that miss
+        cap = min(misses) if misses else None
+        passing = [
+            c for c, s in by.items() if meets(s, metric, limit) and (cap is None or c < cap)
+        ]
         best = max(passing) if passing else None
-        above = [c for c in by if best is None or c > best]
+        above = [c for c in by if (best is None or c > best) and not measured(by[c], metric)]
+        failing = [c for c in misses if best is None or c > best]
         out[case] = {
             "max_concurrency": best,
             "otps_per_gpu": by[best].get("otps_per_gpu") if best is not None else None,
-            "first_failing": min(above) if above else None,
+            "first_failing": min(failing) if failing else None,
+            "unmeasured": sorted(
+                above
+                + [
+                    c
+                    for k, c in unresolved or ()
+                    if k == case and c not in by and (best is None or c > best)
+                ]
+            ),
         }
     return out
 
@@ -315,11 +471,15 @@ def recommend(
         if b["max_concurrency"] >= top * (1 - LOAD_TIE)
     }
     win = str(rank(at_top, simplicity, "otps_per_gpu"))
-    return {
+    out: dict[str, Any] = {
         "case": win,
         "max_concurrency": boundary[win]["max_concurrency"],
         "otps_per_gpu": boundary[win]["otps_per_gpu"],
     }
+    tied = unsettled_tie(at_top, "otps_per_gpu")
+    if tied:
+        out["unsettled_tie"] = tied  # ITL p99 could not decide it: never a final pick
+    return out
 
 
 def check_manifests(root: Path, cases: list[str]) -> list[dict[str, str]]:
@@ -423,14 +583,26 @@ def report_md(
             "| Case | Max concurrent within target | Tokens/s per GPU there | First failing load |",
             "|---|---|---|---|",
         ]
-        for case in order:
+        for case in order + sorted(set(boundary) - set(order)):
             b = boundary.get(case)
             if b:
+                unknown = b.get("unmeasured")
+                failing = str(b["first_failing"] or "-") + (
+                    f" (unmeasured: {', '.join(map(str, unknown))})" if unknown else ""
+                )
                 out.append(
                     f"| {case} | {b['max_concurrency'] or 'none'} | {b['otps_per_gpu'] or '-'} "
-                    f"| {b['first_failing'] or '-'} |"
+                    f"| {failing} |"
                 )
-        if recommendation:
+        if recommendation and recommendation.get("provisional"):
+            out += [
+                "",
+                f"**Provisional, not a recommendation: `{recommendation['case']}`.** The "
+                "comparison is incomplete: "
+                + "; ".join(recommendation.get("provisional_reasons", []))
+                + ". Measure the missing runs, then compare again.",
+            ]
+        elif recommendation:
             out += [
                 "",
                 f"**Recommendation: `{recommendation['case']}`**, the highest load within the "
@@ -542,6 +714,20 @@ def main(argv: list[str] | None = None) -> None:
             ],
             code=EXIT_INPUT,
         )
+    if args.default_gpus < 1:
+        emit(
+            False,
+            "error",
+            "fix_errors",
+            errors=[
+                {
+                    "code": "bad_gpus",
+                    "message": f"--default-gpus {args.default_gpus}",
+                    "fix": "Pass --default-gpus with a positive integer (default 1).",
+                }
+            ],
+            code=EXIT_INPUT,
+        )
     gpus: dict[str, int] = {}
     for item in args.gpus:
         case, _, n = item.partition("=")
@@ -562,22 +748,38 @@ def main(argv: list[str] | None = None) -> None:
         gpus[case] = int(n)
 
     rejected: list[str] = []
-    runs = collect(args.root, rejected)
+    no_error_rate: list[str] = []
+    unfinished: list[str] = []
+    runs = collect(args.root, rejected, no_error_rate, unfinished)
     for case in args.exclude:
         runs.pop(case, None)
     # an excluded case's failed requests are not this comparison's problem
     rejected = [r for r in rejected if r.split("/")[0] not in args.exclude]
-    if args.baseline not in runs:
+    no_error_rate = [r for r in no_error_rate if r.split("/")[0] not in args.exclude]
+    unfinished = [r for r in unfinished if r.split("/")[0] not in args.exclude]
+    # a baseline whose runs all failed requests has overload evidence, not nothing: judged with
+    # the other overloads below (a measured overload at every load is a result, not a gap)
+    if args.baseline not in runs and not any(r.split("/")[0] == args.baseline for r in rejected):
+        # say why its repeats did not count: exports without a readable error rate need a rerun
+        unread = [r for r in no_error_rate if r.split("/")[0] == args.baseline]
         emit(
             False,
             "error",
             "fix_errors",
-            {"cases": sorted(runs)},
+            {"cases": sorted(runs), "runs_without_error_rate": unread},
             [
                 {
                     "code": "baseline_missing",
-                    "message": f"no AIPerf runs for baseline {args.baseline!r} under {args.root}",
-                    "fix": f"Measure it into ROOT/{args.baseline}/cCONC-rN/ or name another case.",
+                    "message": f"no AIPerf runs for baseline {args.baseline!r} under {args.root}"
+                    + (
+                        f"; {', '.join(unread)} had no readable {ERROR_ROW} row, so they were "
+                        "not counted"
+                        if unread
+                        else ""
+                    ),
+                    "fix": f"Repeat {', '.join(unread)} so AIPerf writes a complete export."
+                    if unread
+                    else f"Measure it into ROOT/{args.baseline}/cCONC-rN/ or name another case.",
                 }
             ],
             EXIT_PRECONDITION,
@@ -590,12 +792,28 @@ def main(argv: list[str] | None = None) -> None:
         }
         for c, by in sorted(runs.items())
     }
+    # an SLA-search point (a load not in --loads; a search needs --sla) stops at its first repeat
+    # with failed requests, by design: that load is a measured miss, whatever repeats before it
+    # counted
+    # (never a stray failure to repeat: the runner would not measure it again)
+    search_missed = {
+        (r.split("/")[0], int(m[1]))
+        for r in rejected
+        if sla is not None
+        and loads is not None
+        and (m := RUN_DIR.match(r.split("/")[-1]))
+        and int(m[1]) not in loads
+    }
+    for c, conc in search_missed:
+        all_cases.get(c, {}).pop(conc, None)
     # comparisons and picks use the fixed loads; SLA-search points only feed the boundary
     cases = {
         c: {conc: s for conc, s in by.items() if loads is None or conc in loads}
         for c, by in all_cases.items()
     }
-    errors = check_manifests(args.root, sorted(cases))
+    # every case with a run folder, also one whose only evidence is an overload (not in `cases`)
+    evidence = (set(cases) | run_cases(args.root)) - set(args.exclude)
+    errors = check_manifests(args.root, sorted(evidence))
     if any(e["code"] == "manifest_mismatch" for e in errors):
         emit(False, "refused", "fix_errors", {"cases": sorted(cases)}, errors, EXIT_REFUSED)
     for run in rejected:
@@ -606,16 +824,58 @@ def main(argv: list[str] | None = None) -> None:
                 "fix": "Find the cause in the NIM log, then repeat that run.",
             }
         )
+    # diagnostics only: at an SLA-search point already measured to miss (search_missed), a
+    # repeat without an error rate changes nothing, and the runner never measures it again
+    settled: list[dict[str, str]] = []
+    for run in no_error_rate:
+        errors.append(
+            {
+                "code": "run_error_rate_missing",
+                "message": f"{run} has no readable {ERROR_ROW} row, so its requests are not known "
+                "to have succeeded, and was not counted",
+                "fix": "Repeat that run so AIPerf writes a complete export.",
+            }
+        )
+        if (m := RUN_DIR.match(run.split("/")[-1])) and (
+            run.split("/")[0],
+            int(m[1]),
+        ) in search_missed:
+            settled.append(errors[-1])
+    # a load with no counted run is reported as load_missing below; an unfinished attempt next
+    # to counted runs would otherwise pass unseen
+    for run in unfinished:
+        if (m := RUN_DIR.match(run.split("/")[-1])) and int(m[1]) in all_cases.get(
+            run.split("/")[0], {}
+        ):
+            errors.append(
+                {
+                    "code": "run_unfinished",
+                    "message": f"{run} has no readable export and was not counted",
+                    "fix": "Repeat that run, or remove the folder if the attempt was abandoned.",
+                }
+            )
+    required = required_metrics(sla[0] if sla else None)
+    partly_measured: list[dict[str, Any]] = []
     for c, by in all_cases.items():
         for conc, s in by.items():
-            # every metric a verdict, ranking or target decision uses needs the full count
-            short = sorted(
-                k
-                for k in (*LATENCY, "otps_avg")
-                if isinstance(s.get(k), dict) and s[k]["n"] < args.min_repeats
-            )
+            # throughput (it ranks every case) and the target's metric (meets() passes a load
+            # only when every counted repeat measured it) need every counted repeat: the same
+            # metrics run_campaign needs before it counts a run. Absent counts as 0
+            n = {k: s[k]["n"] if isinstance(s.get(k), dict) else 0 for k in required}
+            short = sorted(k for k in required if n[k] < max(args.min_repeats, s["repeats"]))
+            # any other latency metric only describes: measured in fewer than --min-repeats
+            # repeats (a 1-token output has no ITL), it gets no verdict, best or tie-break and
+            # never blocks; the runner could not measure it again anyway
+            for k in LATENCY:
+                v = s.get(k)
+                if k not in required and isinstance(v, dict) and v["n"] < args.min_repeats:
+                    partly_measured.append(
+                        {"case": c, "concurrency": conc, "metric": k, "n": v["n"],
+                         "repeats": s["repeats"]}  # fmt: skip
+                    )
+                    del s[k]
             if s["repeats"] < args.min_repeats or short:
-                have = s["repeats"] if not short else min(s[k]["n"] for k in short)
+                have = s["repeats"] if not short else min(n[k] for k in short)
                 errors.append(
                     {
                         "code": "too_few_repeats",
@@ -625,12 +885,30 @@ def main(argv: list[str] | None = None) -> None:
                     }
                 )
 
+    # (case, load) pairs where every attempt (run folder) was rejected for failed requests: a
+    # measured overload, never a missing load. An attempt with no usable result there (empty,
+    # or no error rate) keeps it unresolved, so it is still a gap
+    rejected_at: dict[tuple[str, int], int] = {}
+    for r in rejected:
+        if m := RUN_DIR.match(r.split("/")[-1]):
+            key = (r.split("/")[0], int(m[1]))
+            rejected_at[key] = rejected_at.get(key, 0) + 1
+    attempts = run_attempts(args.root)
+    # a load is overloaded only once --min-repeats attempts all failed requests (a repeat never
+    # started is a gap). Only an SLA-search point (search_missed: a load outside --loads, so
+    # only with --loads and --sla) stops at its first failed repeat by design; otherwise
+    # nothing marks a load as one, so one failed attempt there is never a final result
+    overloaded = {
+        k for k, n in rejected_at.items() if n == attempts.get(k, 0) and n >= args.min_repeats
+    } | search_missed
     comparisons = []
     for c, by in cases.items():
         if c == args.baseline:
             continue
         for conc, s in by.items():
-            b = cases[args.baseline].get(conc)
+            b = cases.get(args.baseline, {}).get(conc)
+            if b is None and (args.baseline, conc) in overloaded:
+                continue  # the untuned NIM failed requests there: nothing to compare, no gap
             if b is None:
                 errors.append(
                     {
@@ -651,20 +929,101 @@ def main(argv: list[str] | None = None) -> None:
                                 "metric": k,
                                 "baseline": b[k]["mean"],
                                 "candidate": s[k]["mean"],
-                                "change_pct": round((s[k]["mean"] / b[k]["mean"] - 1) * 100, 1)
-                                if b[k]["mean"]
-                                else None,
+                                "change_pct": change_pct(b[k]["mean"], s[k]["mean"]),
                                 "verdict": verdict(b[k], s[k], lower),
                             }
                         )
+    # every load a case has run folders for (fixed loads and SLA-search points alike, whether or
+    # not --loads lists it) needs a counted run there, or runs that all failed requests (a
+    # measured overload): an unfinished attempt is a gap
+    candidate_loads = {conc for c, by in cases.items() if c != args.baseline for conc in by}
+    reported: set[tuple[str, int]] = set()
+    for c, seen in sorted(run_loads(args.root).items()):
+        if c in args.exclude:
+            continue
+        for conc in sorted(seen - set(all_cases.get(c, {}))):
+            # the baseline's gap at a compared load is already reported above
+            if (c, conc) in overloaded or (c == args.baseline and conc in candidate_loads):
+                continue
+            reported.add((c, conc))
+            errors.append(
+                {
+                    "code": "load_missing",
+                    "message": f"{c} has no counted runs at {conc} concurrent",
+                    "fix": "Measure that load again, or pass --exclude for the case.",
+                }
+            )
+    if loads is not None:
+        # every requested load needs a counted entry in every case. A load whose runs were all
+        # rejected for failed requests is a measured result (overload), not a gap
+        # every case with a run folder, also one with no counted run at all (collect leaves it
+        # out, so it is not in `cases`), minus the excluded ones
+        every_case = sorted((set(cases) | run_cases(args.root)) - set(args.exclude))
+        for c in every_case:
+            by = cases.get(c, {})
+            for conc in sorted(loads - set(by)):
+                # the baseline's gap at a load a candidate has is already reported above
+                if (
+                    (c, conc) in overloaded
+                    or (c, conc) in reported
+                    or (c == args.baseline and conc in candidate_loads)
+                ):
+                    continue
+                errors.append(
+                    {
+                        "code": "load_missing",
+                        "message": f"{c} has no counted runs at {conc} concurrent",
+                        "fix": "Measure every case at every load in --loads.",
+                    }
+                )
     simplicity: dict[str, int] = {}
     for case in cases:
         with contextlib.suppress(OSError, json.JSONDecodeError, AttributeError):
             cand = json.loads((args.root / case / "manifest.json").read_text()).get("candidate", {})
             simplicity[case] = len(cand.get("args", [])) + len(cand.get("env", {}))
     picks = pick(cases, args.baseline, sla, simplicity)
-    boundary = sla_boundary(all_cases, sla) if sla else None
+    # loads with run folders but no counted run that are not a measured overload: unknown
+    unresolved = {
+        (c, conc)
+        for c, seen in run_loads(args.root).items()
+        if c not in args.exclude
+        for conc in seen
+        if conc not in all_cases.get(c, {}) and (c, conc) not in overloaded
+    }
+    boundary = sla_boundary(all_cases, sla, overloaded, unresolved) if sla else None
     recommendation = recommend(boundary, all_cases, simplicity) if boundary else None
+    if recommendation and recommendation.get("unsettled_tie"):
+        tied = recommendation["unsettled_tie"]
+        errors.append(
+            {
+                "code": "tie_unsettled",
+                "message": f"{', '.join(tied)} tie on tokens/s per GPU at the highest load within "
+                "the target, and ITL p99, which settles a tie, was not measured in every counted "
+                f"repeat of each; {recommendation['case']} is only the simpler setting",
+                "fix": "Choose between the tied cases yourself, or measure them again with "
+                "outputs long enough for AIPerf to report ITL p99 (more than one token).",
+            }
+        )
+    # an incomplete comparison has no final winner: a run rejected for failed requests is a
+    # measured result, anything else (too few repeats, a missing load, a run without an error
+    # rate) leaves the pick provisional
+    # a load where every run failed requests is a measured overload; a failed run next to
+    # counted ones at the same load is a stray failure to repeat before deciding, so a gap
+    stray = [
+        r
+        for r in rejected
+        if (m := RUN_DIR.match(r.split("/")[-1])) and int(m[1]) in all_cases.get(r.split("/")[0], {})
+    ]
+    gaps = [
+        e["message"]
+        for e in errors
+        if e["code"] != "run_had_request_errors" and not any(e is x for x in settled)
+    ]
+    gaps += [f"{r} had failed requests next to counted runs: repeat it" for r in stray]
+    if recommendation:
+        recommendation["provisional"] = bool(gaps)
+        if gaps:
+            recommendation["provisional_reasons"] = gaps
     facts: dict[str, Any] = {
         "baseline": args.baseline,
         "cases": cases,
@@ -673,6 +1032,10 @@ def main(argv: list[str] | None = None) -> None:
         "sla_boundary": boundary,
         "recommendation": recommendation,
         "rejected_runs": rejected,
+        # (case, load) where every repeat failed requests: a measured overload, not a gap
+        "overloaded": sorted([c, conc] for c, conc in overloaded),
+        "partly_measured": partly_measured,
+        "runs_without_error_rate": no_error_rate,
         "rule": "better/worse only when the min-max ranges across repeats do not overlap"
         " and the means differ by 2% or more",
     }
@@ -682,9 +1045,11 @@ def main(argv: list[str] | None = None) -> None:
             report_md(cases, args.baseline, comparisons, picks, boundary, recommendation)
         )
         facts["report"] = str(args.report)
-    if errors:
+    if gaps:
         emit(False, "incomplete", "measure_more", facts, errors, EXIT_PRECONDITION)
-    emit(True, "compared", "decide", facts)
+    # only whole-load overloads: the comparison is complete (so the result can be written); the
+    # overloads stay listed in errors and rejected_runs
+    emit(True, "compared", "decide", facts, errors or None)
 
 
 if __name__ == "__main__":

@@ -8,10 +8,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from testenv import base_env
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 SCRIPT = SCRIPTS / "run_campaign.py"
@@ -57,9 +59,14 @@ if a[:2] == ["image", "inspect"]:
     digests = [] if os.environ.get("FAKE_NO_DIGEST") else [
         "nvcr.io/nim/nvidia/vllm-model-free-nim@sha256:" + "ab" * 32]
     save(0, json.dumps([{"RepoDigests": digests}]))
+def box_name(ref):  # docker accepts a container name or its id
+    return next((n for n, b in db["boxes"].items() if b.get("Id") == ref), ref)
 if a[0] == "inspect":
-    b = db["boxes"].get(a[1])
+    b = db["boxes"].get(box_name(a[1]))
     save(0, json.dumps([b]), "") if b else save(1, "", "Error: No such object: " + a[1])
+if a[:2] == ["container", "inspect"]:  # containers only, as the runner asks
+    b = db["boxes"].get(box_name(a[2]))
+    save(0, json.dumps([b]), "") if b else save(1, "", "Error: No such container: " + a[2])
 if a[0] == "run":
     i, labels, env, opts = 2, {}, [], {}
     while a[i].startswith("-"):
@@ -81,11 +88,11 @@ if a[0] == "run":
         "Config": {"Labels": labels, "Env": env, "Image": image, "Cmd": args},
         "gpus": opts.get("--gpus"), "network": opts.get("--network"),
     }
-    save(0, "cid\n")
+    save(0, db["boxes"][opts["--name"]]["Id"] + "\n")  # docker run -d prints the new id
 if a[0] == "rm":
-    db["boxes"].pop(a[-1], None); save(0)
+    db["boxes"].pop(box_name(a[-1]), None); save(0)
 if a[0] == "logs":
-    b = db["boxes"][a[-1]]
+    b = db["boxes"][box_name(a[-1])]
     if "--bogus" in b["Args"]:
         save(0, "vllm: error: argument --bogus: unrecognized arguments\n")
     msg = "Launching vLLM: vllm serve /m --tensor-parallel-size 2 " + " ".join(b["Args"])
@@ -158,8 +165,16 @@ def setup(tmp: Path, **over: Any) -> tuple[Path, dict[str, str]]:
     c.update(over)
     path = tmp / "campaign.json"
     path.write_text(json.dumps(c))
-    env = {**os.environ, "NIM_TUNE_DOCKER": str(fake), "FAKE_DB": str(tmp / "db.json")}
+    home = tmp / "home"  # "~/" on a local Docker host resolves here, never to the user's home
+    home.mkdir(exist_ok=True)
+    env = base_env({"NIM_TUNE_DOCKER": str(fake), "FAKE_DB": str(tmp / "db.json")})
+    env["HOME"] = str(home)
     return path, env
+
+
+def fake_secret(prefix: str = "") -> str:
+    """A synthetic credential made at run time, so no credential-like literal is committed."""
+    return prefix + secrets.token_hex(12)
 
 
 def go(tmp: Path, path: Path, env: dict[str, str], *extra: str) -> tuple[int, dict[str, Any]]:
@@ -253,13 +268,15 @@ def test_dry_run_checks_host_files_and_resolves_home(tmp_path: Path) -> None:
     assert code == 4 and out["errors"][0]["code"] == "dry_run_failed"
     msg = out["errors"][0]["message"]
     assert "no-such-nimtune-test.env is missing" in msg and "~" not in msg
+    assert f"{env['HOME']}/no-such-nimtune-test.env" in msg  # the test's home, not the user's
 
 
 def test_saved_container_specs_hold_no_secret_values(tmp_path: Path) -> None:
     path, env = setup(tmp_path, candidates=[{"id": "before", "gpus": 2}])
     db = tmp_path / "db.json"
     # the fake records -e NAME as given; a real docker inspect resolves it to NAME=value
-    env = {**env, "NGC_API_KEY": "nvapi-secret-value"}
+    key = fake_secret("nvapi-")
+    env = {**env, "NGC_API_KEY": key}
     go(tmp_path, path, env)
     t = targets.DockerTarget(json.loads(path.read_text()), tmp_path, lambda m: None)
     box = {
@@ -267,10 +284,10 @@ def test_saved_container_specs_hold_no_secret_values(tmp_path: Path) -> None:
         "Config": {
             "Image": "i",
             "Env": [
-                "NGC_API_KEY=nvapi-secret-value",
-                "HF_TOKEN=hf_x",
+                f"NGC_API_KEY={key}",
+                f"HF_TOKEN={fake_secret('hf_')}",
                 "NIM_MODEL_PATH=hf://org/m",
-                "MY_PASSWORD=p",
+                f"MY_PASSWORD={fake_secret()}",
                 "PATH=/usr/bin",
             ],
         },
@@ -280,28 +297,34 @@ def test_saved_container_specs_hold_no_secret_values(tmp_path: Path) -> None:
     assert env_saved == ["NIM_MODEL_PATH=hf://org/m"]
     for f in (tmp_path / "r").rglob("*"):
         if f.is_file():
-            assert "nvapi-secret-value" not in f.read_text(errors="ignore"), f
+            assert key not in f.read_text(errors="ignore"), f
     assert db.is_file()
 
 
 def test_a_literal_secret_in_a_campaign_is_refused_and_never_echoed(tmp_path: Path) -> None:
-    secret = "nvapi-candidate-literal-0123456789"
+    secret = fake_secret("nvapi-")
     cand = {"id": "before", "gpus": 2, "env": {"NGC_API_KEY": secret}}
     path, env = setup(tmp_path, candidates=[cand])
     code, out = go(tmp_path, path, env, "--dry-run")
     assert code == 2 and "literal_secret" in [e["code"] for e in out["errors"]]
     assert secret not in json.dumps(out)
     c = json.loads(path.read_text())
-    c["candidates"] = [{"id": "before", "gpus": 2, "args": ["--api-key", "abc123456"]}]
-    c["docker"]["env"]["HF_TOKEN"] = "hf_abcdefghijklmnopqrstu"
+    flag_value, hf = fake_secret(), fake_secret("hf_")
+    c["candidates"] = [{"id": "before", "gpus": 2, "args": ["--api-key", flag_value]}]
+    c["docker"]["env"]["HF_TOKEN"] = hf
     path.write_text(json.dumps(c))
     code, out = go(tmp_path, path, env, "--dry-run")
     assert [e["code"] for e in out["errors"]].count("literal_secret") == 2
-    assert "abc123456" not in json.dumps(out) and "hf_abcdefghijklmnopqrstu" not in json.dumps(out)
+    assert flag_value not in json.dumps(out) and hf not in json.dumps(out)
 
 
 def test_secrets_in_the_runners_environment_never_reach_results(tmp_path: Path) -> None:
     path, env = setup(tmp_path, candidates=[{"id": "before", "gpus": 2}])
+    # a secret reaches the NIM only by a name the campaign passes from the host: the runner
+    # masks those values (read by name), wherever the NIM prints them
+    c = json.loads(path.read_text())
+    c["docker"]["env_from_host"] = ["NGC_API_KEY", "MY_API_KEY"]
+    path.write_text(json.dumps(c))
     leaked = "env-secret-value-42"
     # a NIM that logs the key it was given: the startup log must still be clean
     fake = (
@@ -350,22 +373,36 @@ def test_a_destination_that_starts_with_a_dash_is_refused(tmp_path: Path) -> Non
         assert code == 2 and "bad_ssh" in [e["code"] for e in out["errors"]], bad_host
     c["docker"]["ssh"] = "alice@gpu-host-01"
     path.write_text(json.dumps(c))
+    # a stand-in ssh on PATH runs the quoted remote line locally: no DNS lookup, no connection
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        "open(os.environ['FAKE_SSH_LOG'], 'a').write(sys.argv[-2] + '\\n')\n"
+        "sys.exit(subprocess.run(['sh', '-c', sys.argv[-1]]).returncode)\n"
+    )
+    ssh.chmod(0o755)
+    log = tmp_path / "ssh.log"
+    env = {**env, "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "FAKE_SSH_LOG": str(log)}
     code, out = go(tmp_path, path, env, "--dry-run")
-    assert "bad_ssh" not in [e["code"] for e in out.get("errors", [])]
+    assert code == 0 and "bad_ssh" not in [e["code"] for e in out.get("errors", [])], out
+    assert set(log.read_text().split()) == {"alice@gpu-host-01"}  # every call went to the fake
 
 
 def test_attached_short_flags_cannot_pass_the_run_arg_checks(tmp_path: Path) -> None:
     path, env = setup(tmp_path)
     for args, code_expected in (
-        (["-eNGC_API_KEY=nvapi-abcdefghijklmnopqrstuv"], "bad_run_args"),
+        ([f"-eNGC_API_KEY={fake_secret('nvapi-')}"], "bad_run_args"),
         (["-lnim-tune/fingerprint=x"], "bad_run_args"),
         (["-ie", "A=b"], "bad_run_args"),
         (["--device", "/dev/nvidia1"], "bad_run_args"),
         (["--device=/dev/nvidia1"], "bad_run_args"),
         (["--cap-add", "SYS_ADMIN"], "bad_run_args"),
         (["--privileged"], "bad_run_args"),
-        (["--api-key", "abc123"], "literal_secret"),
-        (["--hf-token=abc123"], "literal_secret"),
+        (["--api-key", fake_secret()], "literal_secret"),
+        ([f"--hf-token={fake_secret()}"], "literal_secret"),
     ):
         c = json.loads(path.read_text())
         c["docker"]["extra_run_args"] = args

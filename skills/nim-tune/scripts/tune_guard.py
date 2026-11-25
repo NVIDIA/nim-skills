@@ -61,6 +61,14 @@ ROLLOUT_CHANGES = {"restart", "undo", "pause", "resume"}
 # how many leading positionals may hold the verb: a global flag we do not know ("--as admin",
 # "-v 6") that takes a value leaves its value in front of the verb
 VERB_WINDOW = 3
+# read verbs whose next positionals are resource names, never a subcommand: after one of these a
+# word like "delete" is a name (`kubectl get pod delete`). Any other first verb, including a
+# group such as `helm plugin install`, keeps the full window.
+NAMED_READS = {
+    "kubectl": {"get", "describe", "logs", "explain", "top", "events"},
+    "helm": {"status", "get", "history", "show", "template", "list", "ls"},
+    "docker": {"logs", "inspect", "ps", "port", "diff", "stats", "top", "history", "images"},
+}
 # flags that take a value: their value is never the command's verb, nor a dry-run option
 VALUE_FLAGS = {
     "-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server",
@@ -180,12 +188,17 @@ def inner_commands(words: list[str]) -> list[str]:
     return inner
 
 
-def changing_action(prog: str, verbs: list[str]) -> list[str]:
+def changing_action(prog: str, verbs: list[str], known_verb: bool = False) -> list[str]:
     """The words of a changing kubectl, helm or docker verb among the first positionals, or [].
 
     The window is wider than one word on purpose: a value flag that is not in VALUE_FLAGS
     (`kubectl --as admin delete po x`) puts its value before the verb, and the guard fails closed.
+    With `known_verb` (no unknown option before the first positional) the first positional is the
+    verb; when it is a read verb in NAMED_READS, a resource named like a verb
+    (`kubectl get pod delete`) is not read as one.
     """
+    if known_verb and verbs and verbs[0] in NAMED_READS.get(prog, ()):
+        return []
     for i, word in enumerate(verbs[:VERB_WINDOW]):
         sub = verbs[i + 1] if i + 1 < len(verbs) else ""
         if prog == "docker" and word in DOCKER_GROUPS:
@@ -222,15 +235,26 @@ def check_segment(words: list[str], depth: int) -> str | None:
     verbs: list[str] = []
     options: list[str] = []
     skip = False
+    known_verb = True  # until an option we cannot size comes before the first positional
     for w in words[1:]:
         if skip:
             skip = False
         elif w.startswith("-"):
             options.append(w)
             skip = w in VALUE_FLAGS  # "-n x": x is the flag's value
+            if not verbs and not skip and "=" not in w:
+                known_verb = False  # "-v 6": its value may be the first positional
         else:
             verbs.append(w)
-    action = changing_action(prog, verbs)
+    # any word, not only the parsed options: a value-taking flag before it (`--output-dir -n
+    # --post-renderer x`, where helm reads -n as the folder) must not hide it
+    if prog == "helm" and any(w.split("=", 1)[0] == "--post-renderer" for w in words[1:]):
+        # helm runs that program on the rendered manifests, even for template or --dry-run
+        return (
+            "`helm --post-renderer` runs a program that can change the target. Fix: change it "
+            "through run_campaign.py with an approved plan, or ask the user to run it."
+        )
+    action = changing_action(prog, verbs, known_verb)
     if action:
         if any(o in DRY_RUN[prog] for o in options):
             return None
@@ -281,8 +305,8 @@ def main() -> None:
     """Decide one command: from --check, or from the hook JSON on stdin; exit 2 to deny.
 
     Fails closed: unreadable input or any unexpected error exits 2, because Claude Code lets
-    the command run after any other failing exit code (1 is only a non-blocking error). A valid
-    event without a Bash command (another tool) is allowed.
+    the command run after any other failing exit code (1 is only a non-blocking error). A Bash
+    event without a command string is denied; a valid event of another tool is allowed.
     """
     p = argparse.ArgumentParser(
         description=__doc__,
@@ -296,7 +320,15 @@ def main() -> None:
             reason = decide(a.check)
         else:
             call = json.load(sys.stdin)
-            reason = decide(str(call.get("tool_input", {}).get("command", "")))
+            tool_input = call.get("tool_input", {})
+            command = tool_input.get("command")
+            if call.get("tool_name") == "Bash" or "command" in tool_input:
+                # a Bash event must carry a command to check: never coerce one into text
+                if not isinstance(command, str) or not command.strip():
+                    raise ValueError("the Bash event has no command string")
+                reason = decide(command)
+            else:
+                reason = None  # another tool
     except Exception as exc:  # fail closed: a crash must never let a command through
         sys.stderr.write(
             f"nim-tune guard: cannot decide ({type(exc).__name__}: {exc}); the command is "
