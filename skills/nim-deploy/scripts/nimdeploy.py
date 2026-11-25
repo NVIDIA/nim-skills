@@ -80,6 +80,14 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
     if secret:
         message = f"input(s) {', '.join(secret)} look like secret values; they are not stored"
         refuse(state["state"], "secret_input", message, nd.SECRET_FIX, nd.EXIT_REFUSED)
+    if "model_profile" in values and not str(values["model_profile"]).strip():
+        message = "model_profile is blank: that would unpin the profile and let NIM pick one"
+        fix = (
+            "Never drop model_profile. Give the profile id: --set model_profile=ID when "
+            "starting a run with new, or set RUN model_profile=ID on an existing run "
+            "(nim-select lists the ids); ask the user if unsure"
+        )
+        refuse(state["state"], "profile_not_pinned", message, fix)
     if values.get("runner") and values["runner"] not in runners.registry():
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)

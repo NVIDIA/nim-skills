@@ -15,7 +15,6 @@ Exit codes: 0 ok, 2 bad input. Never prompts. Logs go to stderr. Stdlib only.
 
 from __future__ import annotations
 
-import contextlib
 import secrets
 import shlex
 import statistics
@@ -230,7 +229,8 @@ def artifact_dir_for(plan: dict[str, Any], out: Path, rel: str) -> str:
         return f"/out/{rel}"
     if target == "kubernetes":
         tag = nb_common.sha256_text(str(out.resolve()))[:12]
-        return f"/tmp/nim-benchmark/{tag}/{rel}"
+        # A path inside the client pod, not on this machine; the hash keeps runs apart.
+        return f"/tmp/nim-benchmark/{tag}/{rel}"  # nosec B108
     return rel  # local: relative to the run folder, which is the working directory
 
 
@@ -244,14 +244,22 @@ def read_remote_export(plan: dict[str, Any], artifact_dir: str) -> str | None:
     """Fetch an export file from a Kubernetes pod. Other targets write to the run folder."""
     if plan["client_target"] != "kubernetes":
         return None
-    done = pod_exec(plan, "cat", f"{artifact_dir}/{EXPORT_NAME}")
-    return done.stdout if done.returncode == 0 else None
+    path = f"{artifact_dir}/{EXPORT_NAME}"
+    done = pod_exec(plan, "cat", path)
+    if done.returncode:
+        stderr = done.stderr or ""
+        if done.returncode == 1 and path in stderr and "No such file or directory" in stderr:
+            return None
+        raise subprocess.CalledProcessError(done.returncode, done.args)
+    return done.stdout
 
 
 def drop_remote_raw_files(plan: dict[str, Any], artifact_dir: str) -> None:
     """Delete the raw prompt and answer files in the pod. Other targets keep none there."""
     if plan["client_target"] == "kubernetes":
-        pod_exec(plan, "rm", "-f", *(f"{artifact_dir}/{name}" for name in RAW_FILES))
+        done = pod_exec(plan, "rm", "-f", *(f"{artifact_dir}/{name}" for name in RAW_FILES))
+        if done.returncode:
+            raise OSError("Kubernetes artifact cleanup failed")
 
 
 def stop_client(plan: dict[str, Any], name: str, artifact_dir: str) -> bool:
@@ -261,7 +269,8 @@ def stop_client(plan: dict[str, Any], name: str, artifact_dir: str) -> bool:
     """
     target = plan["client_target"]
     if target == "docker":
-        nb_common.run_command(["docker", "rm", "-f", name], timeout=60)
+        done = nb_common.run_command(["docker", "rm", "-f", name], timeout=60)
+        return done.returncode == 0
     elif target == "kubernetes":
         # killing `kubectl exec` leaves aiperf running in the pod; match this run's folder only.
         # Python, not pkill: every pod that runs aiperf has Python, slim images lack procps.
@@ -270,28 +279,63 @@ def stop_client(plan: dict[str, Any], name: str, artifact_dir: str) -> bool:
     return True
 
 
-# Send SIGTERM to every process in the pod whose command line contains argv[1]. Exit 0 also when
-# nothing matched (the run already ended); any error exits non-zero.
+# Signal the selected run and its workers, then confirm their exit within five seconds.
+# PID start times prevent a reused PID from being signalled or mistaken for the old process.
 POD_STOP_SCRIPT = """
-import os, signal, sys
+import os, signal, sys, time
+from pathlib import Path
+snapshot = {}
+selected = set()
 for pid in filter(str.isdigit, os.listdir("/proc")):
-    if int(pid) == os.getpid():
+    pid = int(pid)
+    if pid == os.getpid():
         continue
     try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            line = f.read().replace(b"\\0", b" ").decode(errors="replace")
-        if sys.argv[1] in line:
-            os.kill(int(pid), signal.SIGTERM)
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="replace")
+        snapshot[pid] = (int(fields[1]), fields[19])
+        if sys.argv[1] + " " in line + " ":
+            selected.add(pid)
     except (FileNotFoundError, ProcessLookupError):
         pass
+while True:
+    children = {pid for pid, (parent, _) in snapshot.items() if parent in selected} - selected
+    if not children:
+        break
+    selected.update(children)
+for pid in tuple(selected):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[19] == snapshot[pid][1]:
+            os.kill(pid, signal.SIGTERM)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+deadline = time.monotonic() + 5
+while selected:
+    for pid in tuple(selected):
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[19] != snapshot[pid][1] or fields[0] in ("Z", "X"):
+                selected.remove(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            selected.remove(pid)
+    if selected and time.monotonic() >= deadline:
+        sys.exit(1)
+    if selected:
+        time.sleep(0.05)
 """
 
 
 def drop_raw_files(folder: Path) -> None:
-    """Delete the files that hold raw prompts and answers. A file we cannot delete is left."""
+    """Delete raw prompts and answers; let callers report deletion failures."""
+    failures = []
     for name in RAW_FILES:
-        with contextlib.suppress(OSError):
+        try:
             (folder / name).unlink(missing_ok=True)
+        except OSError as exc:
+            failures.append(exc)
+    if failures:
+        raise failures[0]
 
 
 def metric(doc: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -307,6 +351,8 @@ def check_export(doc: Any, requested: int) -> tuple[str, str]:
     """
     if not isinstance(doc, dict):
         return "tool_failed", "the export is not a JSON object"
+    if doc.get("aiperf_version") != AIPERF_VERSION:
+        return "tool_failed", f"aiperf_version must be {AIPERF_VERSION}"
     version = str(doc.get("schema_version", ""))
     if version.split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
         return "tool_failed", f"unsupported schema_version {version or 'missing'}"
@@ -354,42 +400,72 @@ def aggregate(runs: list[dict[str, float]]) -> dict[str, dict[str, Any]]:
 def run_once(
     plan: dict[str, Any], out: Path, load: int, repeat: int, salt: str | None
 ) -> tuple[str, str, dict[str, Any] | None]:
-    """Run AIPerf once. Returns the verdict on the export, the reason and the parsed export."""
+    """Run AIPerf once; an internal client_not_stopped verdict prevents further load."""
     rel = f"perf/c{load}-r{repeat}"
     local = out / rel
-    local.mkdir(parents=True, exist_ok=True)
     export = local / EXPORT_NAME
-    export.unlink(missing_ok=True)  # an old export must never pass for this run's
+    try:
+        local.mkdir(parents=True, exist_ok=True)
+        export.unlink(missing_ok=True)  # an old export must never pass for this run's
+    except OSError as exc:
+        return "tool_failed", f"AIPerf output could not be prepared ({type(exc).__name__})", None
     adir = artifact_dir_for(plan, out, rel)
     line = shell_line(aiperf_args(plan, load, repeat, adir, salt), plan["key_env"])
     if plan["client_target"] == "kubernetes":
         line = f"rm -f {shlex.quote(f'{adir}/{EXPORT_NAME}')} && {line}"
     name = f"nim-benchmark-{plan.get('plan_id', 'run')}-c{load}-r{repeat}"
     argv = client_argv(plan, line, out, name)
+    failures: list[str] = []
+    stopped = True
+    finished = False
+    console = ""
+    text = None
     try:
         done = nb_common.run_command(argv, timeout=3600)
+        finished = True
+        console = done.stdout + done.stderr
+        nb_common.write_text(local / LOG_NAME, console)
+        text = read_remote_export(plan, adir)
     except subprocess.TimeoutExpired:
-        stopped = stop_client(plan, name, adir)
-        drop_raw_files(local)
-        drop_remote_raw_files(plan, adir)
-        if not stopped:
-            return "tool_failed", "AIPerf timed out and may still run in the pod; stop it", None
-        return "tool_failed", "AIPerf timed out", None
-    console = done.stdout + done.stderr
-    nb_common.write_text(local / LOG_NAME, console)
-    drop_raw_files(local)
-    text = read_remote_export(plan, adir)
-    drop_remote_raw_files(plan, adir)
-    if text is not None:
-        nb_common.write_text(export, text)
-    if not export.exists():
-        if salt and "cache_salt" in console:
-            return "salt_rejected", "the server rejected cache_salt", None
-        return "tool_failed", "AIPerf wrote no export file", None
+        try:
+            stopped = stop_client(plan, name, adir)
+        except (OSError, subprocess.TimeoutExpired):
+            stopped = False
+        where = "pod" if plan["client_target"] == "kubernetes" else "container"
+        failures.append(
+            "AIPerf timed out" if stopped
+            else f"AIPerf timed out and may still run in the {where}; stop it"
+        )
+    except subprocess.CalledProcessError as exc:
+        failures.append(f"Pod export read failed (exit status {exc.returncode})")
+    except OSError as exc:
+        reason = "AIPerf output could not be saved or read" if finished else "AIPerf could not start"
+        failures.append(f"{reason} ({type(exc).__name__})")
+    finally:
+        try:
+            drop_raw_files(local)
+        except OSError:
+            failures.append("local artifact cleanup failed")
+        try:
+            drop_remote_raw_files(plan, adir)
+        except (OSError, subprocess.TimeoutExpired):
+            failures.append("Kubernetes artifact cleanup failed")
+    if failures:
+        verdict = "tool_failed" if stopped else "client_not_stopped"
+        return verdict, "; ".join(failures), None
     try:
-        doc = nb_common.read_json(export)
-    except ValueError:
-        return "tool_failed", "the export is not valid JSON", None
+        if text is not None:
+            nb_common.write_text(export, text)
+        if not export.exists():
+            if salt and "cache_salt" in console:
+                return "salt_rejected", "the server rejected cache_salt", None
+            return "tool_failed", "AIPerf wrote no export file", None
+        try:
+            doc = nb_common.read_json(export)
+        except ValueError:
+            return "tool_failed", "the export is not valid JSON", None
+    except OSError as exc:
+        return "tool_failed", f"AIPerf output could not be saved or read ({type(exc).__name__})", None
     verdict, why = check_export(doc, plan["requests_per_load"][str(load)])
     if verdict == "request_errors" and "cache_salt" in console:
         return "salt_rejected", "the server rejected cache_salt", doc
@@ -399,6 +475,7 @@ def run_once(
 def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
     """Run every load and repeat. Returns the summary, the incomplete loads and the problems."""
     salt_ok = True
+    client_not_stopped = False
     loads: dict[str, Any] = {}
     incomplete: list[dict[str, Any]] = []
     problems: list[dict[str, str]] = []
@@ -409,23 +486,71 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
     for load in plan["loads"]:
         counted: list[dict[str, float]] = []
         for repeat in range(1, plan["repeats"] + 1):
+            if client_not_stopped:
+                break
             for _attempt in range(RETRIES + 1):
                 salt = secrets.token_hex(6) if salt_ok else None
                 verdict, why, doc = run_once(plan, out, load, repeat, salt)
                 if verdict == "salt_rejected":
                     salt_ok = False  # the server refuses cache_salt: run without it from now on
                     verdict, why, doc = run_once(plan, out, load, repeat, None)
+                if verdict == "client_not_stopped":
+                    client_not_stopped = True
                 if verdict == "ok" and doc is not None:
                     counted.append(summarize_run(doc))
                     break
                 if verdict == "request_errors":
                     error_runs.append(f"c{load}-r{repeat}")
                     continue
+                folder = out / f"perf/c{load}-r{repeat}"
+                fixes: list[str] = []
+                if client_not_stopped:
+                    if plan["client_target"] == "kubernetes":
+                        client = f"AIPerf in pod {plan['namespace']}/{plan['pod']}"
+                    else:
+                        client = (
+                            f"benchmark container nim-benchmark-{plan.get('plan_id', 'run')}"
+                            f"-c{load}-r{repeat}"
+                        )
+                    fixes.append(f"Stop {client} before any rerun.")
+                if "local artifact cleanup failed" in why:
+                    fixes.append(
+                        f"Restore write/delete access to {folder} and remove remaining raw "
+                        "prompt and answer files before rerunning."
+                    )
+                if "Kubernetes artifact cleanup failed" in why:
+                    remote = artifact_dir_for(plan, out, f"perf/c{load}-r{repeat}")
+                    fixes.append(
+                        f"Restore exec and file-delete access in pod {plan['namespace']}/"
+                        f"{plan['pod']}; remove remaining raw prompt and answer files from "
+                        f"{remote} before rerunning."
+                    )
+                if "Pod export read failed" in why:
+                    remote = artifact_dir_for(plan, out, f"perf/c{load}-r{repeat}")
+                    fixes.append(
+                        f"Restore pod exec and export read access in pod {plan['namespace']}/"
+                        f"{plan['pod']} for {remote}/{EXPORT_NAME} before rerunning."
+                    )
+                if "AIPerf could not start" in why:
+                    executable = {"local": "aiperf", "docker": "docker", "kubernetes": "kubectl"}[
+                        plan["client_target"]
+                    ]
+                    fixes.append(
+                        f"Check the {executable} executable on PATH, execution permissions, "
+                        "and access to the selected client before rerunning."
+                    )
+                if "AIPerf output could not" in why:
+                    fixes.append(f"Check output-folder permissions and client export access for {folder}.")
+                if not fixes:
+                    fixes.append(
+                        "Investigate the client timeout and endpoint health before rerunning."
+                        if "timed out" in why else f"Read {folder}/{LOG_NAME}"
+                    )
                 problems.append(
                     error(
                         "tool_failed",
                         f"load {load} repeat {repeat}: {why}",
-                        f"Read {out}/perf/c{load}-r{repeat}/{LOG_NAME}",
+                        " ".join(fixes),
                     )
                 )
                 break
@@ -439,6 +564,7 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
         "run_had_request_errors": error_runs,
         "cache_salt": "used" if salt_ok else "dropped",
         "problems": problems,
+        "client_not_stopped": client_not_stopped,
     }
 
 

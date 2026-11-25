@@ -197,13 +197,17 @@ def check_results(
     metrics = entry.get("agent_metrics") if isinstance(entry, dict) else None
     if not isinstance(metrics, dict) or "task_count" not in metrics:
         return "tool_failed", "the aggregate metrics file has no task_count"
-    if int(metrics["task_count"]) != len(rewards):
-        return "tool_failed", f"task_count {metrics['task_count']} but {len(rewards)} tasks ran"
+    task_count = metrics["task_count"]
+    if type(task_count) not in (int, float):
+        return "tool_failed", "task_count must be a numeric count"
+    if task_count != len(rewards):
+        return "tool_failed", f"task_count {task_count} but {len(rewards)} tasks ran"
     if limit is not None and len(rewards) > limit:
         return "tool_failed", f"{len(rewards)} tasks ran, more than the limit {limit}"
     if len(rows) != len(rewards) * repeats:
         return "tool_failed", f"{len(rows)} rollouts for {len(rewards)} tasks x {repeats} repeats"
-    if int(metrics.get("rollout_count", len(rows))) != len(rows):
+    rollout_count = metrics.get("rollout_count", len(rows))
+    if type(rollout_count) not in (int, float) or rollout_count != len(rows):
         return "tool_failed", "rollout_count does not match the rollout lines"
     cut = sum(is_truncated(r) for r in rows) / len(rows)
     if cut > TRUNCATION_LIMIT:
@@ -211,30 +215,38 @@ def check_results(
     return "ok", ""
 
 
-def run_set(
-    plan: dict[str, Any], out: Path, name: str
+def _execute_set(
+    plan: dict[str, Any], set_dir: Path, name: str
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
-    """Run one test set and score it. A finished set with the same plan id is not run again."""
-    set_dir = out / "accuracy" / name
-    scores = set_dir / "scores.json"
-    if scores.exists():
-        done = nb_common.read_json(scores)
-        if done.get("plan_id") == plan.get("plan_id"):
-            return done, []
-    set_dir.mkdir(parents=True, exist_ok=True)
+    """Run Gym and calculate a score; the caller owns cleanup and publishing."""
     container = f"nim-benchmark-{plan.get('plan_id', 'run')}-{name}"
     try:
         done_proc = nb_common.run_command(
             gym_argv(plan, name, set_dir, container), timeout=6 * 3600
         )
     except subprocess.TimeoutExpired:
-        nb_common.run_command(["docker", "rm", "-f", container], timeout=60)
-        return None, [error("tool_failed", f"{name}: NeMo Gym timed out", f"Read {set_dir}")]
+        problems = [error(
+            "tool_failed", f"{name}: NeMo Gym timed out",
+            "Check the Gym client and endpoint health before retrying.",
+        )]
+        try:
+            stopped = nb_common.run_command(["docker", "rm", "-f", container], timeout=60).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            stopped = False
+        if not stopped:
+            # Internal control code: run_plan emits tool_failed and halts further load.
+            problems.append(error(
+                "client_not_stopped", f"{name}: Gym may still run in container {container}",
+                f"Stop benchmark container {container} before any rerun.",
+            ))
+        return None, problems
     nb_common.write_text(set_dir / "gym.log", done_proc.stdout + done_proc.stderr)
     rollouts, aggregate = set_dir / ROLLOUTS, set_dir / AGGREGATE
     log = f"Read {set_dir}/gym.log"
     if not rollouts.exists() or not aggregate.exists():
-        return None, [error("tool_failed", f"{name}: NeMo Gym wrote no rollouts or metrics", log)]
+        return None, [
+            error("tool_failed", f"{name}: NeMo Gym wrote no rollouts or metrics", log)
+        ]
     try:
         rows = read_rollouts(rollouts)
         verdict, why = check_results(
@@ -252,22 +264,90 @@ def run_set(
         "items_hash": items_hash(rows),
         "rewards": [rewards[t] for t in sorted(rewards)],
     }
-    nb_common.write_json(scores, summary)
-    if name in VISION_SETS:
-        rollouts.unlink(missing_ok=True)  # the rollouts hold the images; scores.json is enough
+    return summary, []
+
+
+def run_set(
+    plan: dict[str, Any], out: Path, name: str
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Resume or run a set, publishing scores only after privacy cleanup succeeds."""
+    set_dir = out / "accuracy" / name
+    scores = set_dir / "scores.json"
+    fix = f"Restore write/delete access to {set_dir}, remove leftover raw files, and retry {name}."
+    summary: dict[str, Any] | None = None
+    problems: list[dict[str, str]] = []
+    try:
+        set_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None, [error("tool_failed", f"{name}: cannot create the output folder", fix)]
+    try:
+        done = nb_common.read_json(scores) if scores.exists() else None
+        if (
+            isinstance(done, dict)
+            and done.get("plan_id") == plan.get("plan_id")
+            and all(
+                type(done.get(key)) in (int, float) and abs(done[key]) < float("inf")
+                for key in ("items", "score", "low", "high", "truncated_share")
+            )
+            and isinstance(done.get("items_hash"), str) and done["items_hash"]
+            and isinstance(done.get("rewards"), list) and done["rewards"]
+            and all(type(v) in (int, float) and 0 <= v <= 1 for v in done["rewards"])
+            and done["items"] == len(done["rewards"])
+            and 0 <= done["truncated_share"] <= 1
+        ):
+            summary = done
+    except (OSError, ValueError):
+        pass  # unreadable or malformed cached output must be cleared before a new attempt
+    cached = summary is not None
+    if not cached:
+        for filename in (ROLLOUTS, AGGREGATE, "scores.json", "gym.log"):
+            try:
+                (set_dir / filename).unlink(missing_ok=True)
+            except OSError:
+                problems.append(error("tool_failed", f"{name}: initial cleanup failed for {filename}", fix))
+        if problems:
+            return None, problems
+    try:
+        if not cached:
+            summary, problems = _execute_set(plan, set_dir, name)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        problems.append(error(
+            "tool_failed", f"{name}: cannot run or save Gym results ({type(exc).__name__})",
+            f"Check the Docker client and output-folder permissions for {set_dir}, then retry {name}.",
+        ))
+    finally:
+        if name in VISION_SETS:
+            try:
+                (set_dir / ROLLOUTS).unlink(missing_ok=True)
+            except OSError:
+                problems.append(error("tool_failed", f"{name}: final rollout cleanup failed", fix))
+    if problems:
+        return None, problems
+    if summary is not None and not cached:
+        try:
+            nb_common.write_json(scores, summary)
+        except OSError:
+            return None, [error("tool_failed", f"{name}: cannot write scores.json", fix)]
     return summary, []
 
 
 def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
-    """Run every test set. A set that fails is listed and the others still run."""
+    """Run sets independently, but halt if a client may still be sending load."""
     results: dict[str, Any] = {}
     problems: list[dict[str, str]] = []
+    client_not_stopped = False
     for name in plan["sets"]:
         summary, errors = run_set(plan, out, name)
-        problems += errors
+        client_not_stopped = any(e["code"] == "client_not_stopped" for e in errors)
+        problems += [
+            {**e, "code": "tool_failed"} if e["code"] == "client_not_stopped" else e
+            for e in errors
+        ]
         if summary is not None:
             results[name] = {k: v for k, v in summary.items() if k != "rewards"}
-    return {"sets": results, "problems": problems}
+        if client_not_stopped:
+            break
+    return {"sets": results, "problems": problems, "client_not_stopped": client_not_stopped}
 
 
 def main(argv: list[str] | None = None) -> None:

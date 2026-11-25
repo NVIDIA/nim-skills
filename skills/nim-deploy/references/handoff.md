@@ -60,7 +60,9 @@ The profile chosen in nim-select is the one that runs. It is always pinned: Dock
 `NIM_MODEL_PROFILE`, Operator NIMCache `profiles` and `nimCache.profile`, nim CLI `--profile`.
 The approval summary shows `handoff.profile` (id, a name built from backend, precision, TP and PP,
 "chosen in nim-select", and how it is pinned). A profile the image does not have is never dropped
-to let NIM pick another: stop and ask (triage `profile-not-found`).
+to let NIM pick another: stop and ask (triage `profile-not-found`). A blank `model_profile` is
+refused (`profile_not_pinned`, exit 2), and `validate.py` fails a run made from results that has no
+pinned profile, so no approval summary is produced for it.
 
 After start, `verify.py ready` reads `GET /v1/metadata`. The public NIM API reference says it
 returns the active profile, model info and license; the exact JSON shape is not verified against

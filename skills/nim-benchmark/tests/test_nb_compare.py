@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -320,3 +322,54 @@ def test_compare_dirs_can_be_held_to_one_mode(tmp_path: Path) -> None:
     assert problems == [] and set(verdicts) == {"perf"}  # the old accuracy is not compared
     _v, problems = nb_compare.compare_dirs(cand, base, 1.0)
     assert problems[0]["code"] == "baseline_mismatch"
+
+
+@pytest.mark.parametrize("summary", [None, {}, {"sets": {}}, {"sets": None}, {"sets": {"gsm8k": None}}, {"sets": {"gsm8k": {"plan_id": "different"}}}])
+def test_a_score_is_not_evidence_without_a_successful_set_summary(tmp_path: Path, summary: Any) -> None:
+    """An undeletable cached score cannot count after its set failed privacy cleanup."""
+    cand = make_acc_run(tmp_path / "c", [1.0] * 1000)
+    base = make_acc_run(tmp_path / "b", [1.0] * 1000)
+    path = cand / "accuracy/summary.json"
+    if summary is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(summary))
+    verdicts, _problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"
+
+
+INVALID_SCORE_HASHES: list[Any] = [None, 123, [], {}, False, "", " \t\n"]
+INVALID_SCORE_REWARDS: list[Any] = [
+    None, "1.0", 1, {}, [], [None], ["1.0"], [True], [[1.0]],
+    [float("nan")], [float("inf")], [float("-inf")], [-0.1], [1.1],
+]
+
+
+@pytest.mark.parametrize("side", ["candidate", "baseline"])
+@pytest.mark.parametrize(
+    "bad_scores",
+    [{}, {"items_hash": "h1"}, {"rewards": [1.0]}]
+    + [{"items_hash": h, "rewards": [1.0]} for h in INVALID_SCORE_HASHES]
+    + [{"items_hash": "h1", "rewards": r} for r in INVALID_SCORE_REWARDS],
+)
+def test_invalid_score_fields_produce_no_verdict(
+    tmp_path: Path, side: str, bad_scores: dict[str, Any]
+) -> None:
+    """Missing or malformed comparison inputs must not crash or yield an accuracy verdict."""
+    cand = make_acc_run(tmp_path / "candidate", [1.0] * 1000)
+    base = make_acc_run(tmp_path / "baseline", [1.0] * 1000)
+    folder = cand if side == "candidate" else base
+    nb_common.write_json(folder / "accuracy/gsm8k/scores.json", {"plan_id": "p", **bad_scores})
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert problems == []
+    assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "no verdict"
+
+
+@pytest.mark.parametrize("values", [[0, 1] * 500, [0.0, 0.5, 1.0] * 334])
+def test_valid_numeric_rewards_remain_comparable(tmp_path: Path, values: list[float]) -> None:
+    """Valid binary and partial-credit rewards retain the normal paired comparison."""
+    cand = make_acc_run(tmp_path / "candidate", values)
+    base = make_acc_run(tmp_path / "baseline", values)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert problems == []
+    assert verdicts["accuracy"]["sets"]["gsm8k"]["verdict"] == "pass"

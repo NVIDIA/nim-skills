@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -205,6 +206,20 @@ def precondition_errors(
                 "pip install aiperf==" + nb_common.AIPERF_VERSION,
             )
         )
+    if client == "local" and args.command == "perf" and shutil.which("aiperf"):
+        try:
+            done = nb_common.run_command(["aiperf", "--version"], timeout=60)
+            valid = done.returncode == 0 and nb_common.aiperf_version_ok(done.stdout + done.stderr)
+        except (OSError, subprocess.TimeoutExpired):
+            valid = False
+        if not valid:
+            errors.append(
+                error(
+                    "client_version_mismatch",
+                    f"the local client must run AIPerf {nb_common.AIPERF_VERSION}",
+                    "Install aiperf==" + nb_common.AIPERF_VERSION + " on this host",
+                )
+            )
     return errors
 
 
@@ -258,6 +273,32 @@ def verdicts_path(out: Path) -> Path:
     return out / "compare.json"
 
 
+def result_fingerprint(folder: Path, mode: str) -> str | None:
+    """Bind a verdict to its mode's manifest, summary, and item scores."""
+    try:
+        manifest = nb_common.read_json(folder / "manifest.json")
+        if not isinstance(manifest, dict) or not isinstance(manifest.get(mode), dict):
+            return None
+        plans = manifest.get("plan_ids", {})
+        if not isinstance(plans, dict):
+            return None
+        paths = sorted((folder / mode).rglob("scores.json")) if mode == "accuracy" else []
+        paths.append(folder / mode / "summary.json")
+        evidence = {str(p.relative_to(folder)): p.read_text() for p in paths}
+        evidence["manifest"] = nb_common.canonical_json(
+            {
+                "mode": manifest[mode],
+                "plan_id": plans.get(mode),
+                "endpoint": manifest.get("endpoint"),
+                "model": manifest.get("model"),
+            }
+        )
+        return nb_common.sha256_text(nb_common.canonical_json(evidence))
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+
 def finish_run(
     out: Path,
     args: argparse.Namespace,
@@ -270,11 +311,43 @@ def finish_run(
     """Save the verdicts, write the report and print the result.
 
     The verdicts of `modes` replace the saved ones, so a rerun with no baseline, or a refused
-    one, never shows an earlier run's verdict. Other modes keep theirs.
+    one, never shows an earlier run's verdict. Other modes keep theirs only while both
+    candidate and baseline evidence still match.
     """
     saved = nb_common.read_json(verdicts_path(out)) if verdicts_path(out).exists() else {}
-    saved = {mode: v for mode, v in saved.items() if mode not in modes}
-    saved.update(verdicts)
+    if not isinstance(saved, dict):
+        saved = {}
+    previous = saved.pop("_provenance", {})
+    if not isinstance(previous, dict):
+        previous = {}
+    preserved: dict[str, Any] = {}
+    provenance: dict[str, Any] = {}
+    for mode, value in saved.items():
+        proof = previous.get(mode, {})
+        if mode not in nb_compare.MODES or mode in modes or not isinstance(proof, dict):
+            continue
+        baseline = proof.get("baseline")
+        if not isinstance(baseline, str) or not baseline:
+            continue
+        candidate_hash = result_fingerprint(out, mode)
+        baseline_hash = result_fingerprint(Path(baseline), mode)
+        if (
+            candidate_hash
+            and baseline_hash
+            and proof.get("candidate_hash") == candidate_hash
+            and proof.get("baseline_hash") == baseline_hash
+        ):
+            preserved[mode] = value
+            provenance[mode] = proof
+    preserved.update(verdicts)
+    for mode in verdicts:
+        baseline = out / "baseline" if is_url(args.baseline) else Path(args.baseline)
+        provenance[mode] = {
+            "candidate_hash": result_fingerprint(out, mode),
+            "baseline": str(baseline.resolve()),
+            "baseline_hash": result_fingerprint(baseline, mode),
+        }
+    saved = {**preserved, **({"_provenance": provenance} if provenance else {})}
     nb_common.write_json(verdicts_path(out), saved)
     nb_common.write_text(out / "report.md", nb_compare.report_md(manifest, out, saved))
     facts = {**facts, "report": str(out / "report.md"), "verdicts": verdicts}
@@ -368,7 +441,8 @@ def cmd_perf(args: argparse.Namespace) -> None:
     manifest = update_manifest(out, args, names, "perf", plan, pid)
     spec = plan["baseline"]
     problems: Errors = list(result["problems"])
-    if spec and spec["kind"] == "endpoint":
+    client_not_stopped = result["client_not_stopped"]
+    if spec and spec["kind"] == "endpoint" and not client_not_stopped:
         side = out / "baseline"
         base_plan = {**with_endpoint(run_plan, spec)}
         base_result = nb_perf.run_plan(base_plan, side)
@@ -380,7 +454,11 @@ def cmd_perf(args: argparse.Namespace) -> None:
         side_args = argparse.Namespace(endpoint=spec["endpoint"], model=spec["model"])
         update_manifest(side, side_args, base_names, "perf", {**with_endpoint(plan, spec)}, pid)
         problems += base_result["problems"]
-    verdicts, refused = run_baseline(out, spec, nb_stats.DEFAULT_MARGIN_POINTS, "perf")
+        client_not_stopped = base_result["client_not_stopped"]
+    verdicts, refused = (
+        ({}, []) if client_not_stopped
+        else run_baseline(out, spec, nb_stats.DEFAULT_MARGIN_POINTS, "perf")
+    )
     finish_run(
         out,
         args,
@@ -497,7 +575,8 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
     manifest = update_manifest(out, args, names, "accuracy", plan, pid)
     spec = plan["baseline"]
     problems: Errors = list(result["problems"])
-    if spec and spec["kind"] == "endpoint":
+    client_not_stopped = result["client_not_stopped"]
+    if spec and spec["kind"] == "endpoint" and not client_not_stopped:
         side = out / "baseline"
         base_plan = with_endpoint(run_plan, spec)
         base_plan["endpoint"] = nb_common.split_endpoint(spec["endpoint"])[1]
@@ -506,7 +585,11 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
         side_args = argparse.Namespace(endpoint=spec["endpoint"], model=spec["model"])
         update_manifest(side, side_args, [], "accuracy", base_plan, pid)
         problems += base_result["problems"]
-    verdicts, refused = run_baseline(out, spec, args.margin, "accuracy")
+        client_not_stopped = base_result["client_not_stopped"]
+    verdicts, refused = (
+        ({}, []) if client_not_stopped
+        else run_baseline(out, spec, args.margin, "accuracy")
+    )
     finish_run(
         out,
         args,

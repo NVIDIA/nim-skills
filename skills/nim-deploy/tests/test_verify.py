@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import nd_common as nd
@@ -79,6 +80,32 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, 
     payload = json.loads(capsys.readouterr().out)
     assert_contract(payload)
     return code, payload
+
+
+@pytest.mark.parametrize("kind", ["file", "ftp-with-userinfo"])
+def test_get_json_checks_only_http_and_https(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    url = {"file": "file:///etc/hostname", "ftp-with-userinfo": f"ftp://u:{password}@x/v1/models"}[
+        kind
+    ]
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("urlopen must not be called for a non-http(s) URL")
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", never)
+    status, body, detail = verify.get_json(url)
+    assert (status, body) == (0, None)
+    assert "only http and https" in detail
+    assert password not in detail and url not in detail
+
+
+@pytest.mark.parametrize("host", ["[::1", "exa\uff0fmple.com"])  # unclosed bracket, U+FF0F
+def test_get_json_reports_a_malformed_url_without_its_credentials(host: str) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    status, body, detail = verify.get_json(f"http://user:{password}@{host}/v1/models")
+    assert (status, body) == (0, None)
+    assert detail == "endpoint URL could not be parsed"
+    assert password not in detail
 
 
 def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture[str]) -> None:

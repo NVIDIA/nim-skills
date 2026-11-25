@@ -11,6 +11,7 @@ import sys
 import time
 import urllib.error
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import pytest
@@ -67,6 +68,106 @@ def test_get_json_registers_the_named_key_with_the_scrubber(
     with pytest.raises(urllib.error.URLError):
         nb_common.get_json("http://x/v1/models", "NIM_EP_BEARER")
     assert "bearer-from-get-json-1" not in nb_common.SCRUBBER.scrub("bearer-from-get-json-1")
+
+
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+@pytest.mark.parametrize("kind", ["file", "ftp-with-userinfo", "no-scheme"])
+def test_get_json_reads_only_http_and_https(
+    monkeypatch: pytest.MonkeyPatch, kind: str, pod: tuple[str, str] | None
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    url = {
+        "file": "file:///etc/hostname",
+        "ftp-with-userinfo": f"ftp://user:{password}@x/v1/models",
+        "no-scheme": "x/v1/models",
+    }[kind]
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a non-http(s) URL, in a pod or locally")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    with pytest.raises(ValueError, match="only http and https") as raised:
+        nb_common.get_json(url, pod=pod)
+    assert password not in str(raised.value) and url not in str(raised.value)
+
+
+URL_FORMS = {  # each puts the generated password {pw} in the userinfo of a different URL form
+    "plain": "http://user:{pw}@host:8000",
+    "uppercase-scheme": "HTTP://user:{pw}@host:8000",
+    "space-in-userinfo": "http://user:{pw} tail@host:8000",
+    "raw-at-in-password": "http://user:{pw}@x@host:8000",
+    "leading-space": "  http://user:{pw}@host:8000",
+    "other-scheme": "ftp://user:{pw}@host:8000",
+    "scheme-relative": "//user:{pw}@host:8000",
+    "no-scheme": "user:{pw}@host:8000",
+}
+
+
+@pytest.mark.parametrize("form", URL_FORMS)
+def test_strip_userinfo_drops_the_credentials_of_every_url_form(form: str) -> None:
+    password = token_hex(8)
+    stripped = nb_common.strip_userinfo(URL_FORMS[form].format(pw=password))
+    assert password not in stripped and stripped.endswith("host:8000")
+    assert nb_common.strip_userinfo("http://host:8000/a@b") == "http://host:8000/a@b"
+
+
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+@pytest.mark.parametrize("form", URL_FORMS)
+def test_check_endpoint_diagnostics_never_carry_url_credentials(
+    monkeypatch: pytest.MonkeyPatch, pod: tuple[str, str] | None, form: str
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+    base = URL_FORMS[form].format(pw=password)
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a URL that carries credentials")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    _names, found = nb_common.check_endpoint(base, "m", pod=pod)  # get_json refuses the URL
+    assert found and password not in json.dumps(found) and "host:8000" in json.dumps(found)
+
+    def pod_failure(*_a: Any, **_k: Any) -> Any:
+        raise nb_common.PodProbeError("connection refused")
+
+    monkeypatch.setattr(nb_common, "served_models", pod_failure)
+    _names, found = nb_common.check_endpoint(base, "m", pod=("ns", "pod-0"))
+    assert found and password not in json.dumps(found) and "host:8000" in json.dumps(found)
+
+
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+@pytest.mark.parametrize("host", ["[::1", "exa\uff0fmple.com"])  # unclosed bracket, U+FF0F
+def test_get_json_reports_an_unparsable_url_without_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, host: str, pod: tuple[str, str] | None
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a URL that cannot be parsed")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    with pytest.raises(ValueError, match="could not be parsed") as raised:
+        nb_common.get_json(f"http://user:{password}@{host}/v1/models", pod=pod)
+    assert str(raised.value) == "endpoint URL could not be parsed"
+    assert password not in str(raised.value) and raised.value.__suppress_context__
+
+
+@pytest.mark.parametrize("pod", [None, ("ns", "pod-0")])
+def test_get_json_refuses_credentials_in_the_url(
+    monkeypatch: pytest.MonkeyPatch, pod: tuple[str, str] | None
+) -> None:
+    password = token_hex(8)  # generated, so the source holds no credential-like value
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("nothing may run for a URL that carries credentials")
+
+    monkeypatch.setattr(nb_common.urllib.request, "urlopen", never)
+    monkeypatch.setattr(nb_common, "run_command", never)
+    with pytest.raises(ValueError, match="must not contain credentials") as raised:
+        nb_common.get_json(f"http://user:{password}@host:8000/v1/models", pod=pod)
+    assert password not in str(raised.value)
 
 
 def is_running(pid: int) -> bool:
@@ -174,3 +275,19 @@ def test_bad_flag_exits_2_with_a_contract_object() -> None:
     )
     assert proc.returncode == 2
     assert json.loads(proc.stdout)["errors"][0]["code"] == "bad_input"
+
+
+@pytest.mark.parametrize("version", ["0.12.0", "0.13.0"])
+def test_client_pod_requires_the_pinned_aiperf_version(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """A running tool with a different version cannot satisfy the benchmark plan."""
+
+    def command(argv: list[str], **kwargs: Any) -> Any:
+        output = "Running" if argv[:3] == ["kubectl", "get", "pod"] else f"AIPerf {version}"
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    ready, errors = nb_common.check_client_pod("default", "bench-client")
+    assert ready == (version == "0.13.0")
+    assert bool(errors) == (version != "0.13.0")

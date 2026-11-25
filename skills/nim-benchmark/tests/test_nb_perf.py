@@ -332,7 +332,7 @@ def test_an_old_export_never_counts_for_a_new_run(
     monkeypatch.setattr(nb_common, "run_command", kubectl)
     plan = k8s_plan()
     verdict, why, _doc = nb_perf.run_once(plan, tmp_path, 2, 1, None)
-    assert verdict == "tool_failed" and "no export" in why
+    assert verdict == "tool_failed" and "Pod export read failed (exit status 1)" in why
     adir = nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1")
     assert calls[0][-1].startswith(f"rm -f {adir}/{nb_perf.EXPORT_NAME} && aiperf profile")
 
@@ -474,3 +474,385 @@ def test_a_vision_run_counts_like_a_text_run(
     result = nb_perf.run_plan(vision_plan(loads=[2], seeds=[201, 202, 203]), tmp_path)
     assert result["problems"] == [] and result["loads"]["2"]["repeats"] == 3
     assert all("--image-batch-size 2" in c[-1] for c in fake.calls)
+
+
+@pytest.mark.parametrize("version", [None, "0.12.0"])
+def test_export_must_identify_the_pinned_aiperf_version(version: str | None) -> None:
+    """A compatible export schema does not prove the required tool version ran."""
+    status, why = nb_perf.check_export(export_for(40, aiperf_version=version), 40)
+    assert status == "tool_failed" and "aiperf_version" in why
+
+
+def test_cleanup_attempts_all_raw_files_before_reporting_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One protected raw file must not prevent deletion of another raw file."""
+    for name in nb_perf.RAW_FILES:
+        (tmp_path / name).write_text("private")
+    unlink = Path.unlink
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if path.name == "inputs.json":
+            raise PermissionError("read-only file")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    with pytest.raises(PermissionError):
+        nb_perf.drop_raw_files(tmp_path)
+    assert not (tmp_path / "profile_export.jsonl").exists()
+
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_remote_cleanup_failures_are_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timed_out: bool
+) -> None:
+    """A pod cleanup error cannot be reported as a clean successful attempt."""
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if "rm" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "permission denied")
+        if "cat" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)), "")
+        if argv[6:8] == ["sh", "-c"] and timed_out:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    status, why, doc = nb_perf.run_once(k8s_plan(), tmp_path, 2, 1, None)
+    assert status == "tool_failed" and "cleanup" in why.lower() and doc is None
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_a_failed_stop_preserves_all_errors_and_prevents_more_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_fails: bool
+) -> None:
+    """An unconfirmed stop must halt every remaining load, even when cleanup also fails."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[6:8] == ["sh", "-c"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if nb_perf.POD_STOP_SCRIPT in argv or (cleanup_fails and "rm" in argv):
+            return subprocess.CompletedProcess(argv, 1, "", "access denied")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def cleanup(_folder: Path) -> None:
+        raise PermissionError("local file is protected")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    if cleanup_fails:
+        monkeypatch.setattr(nb_perf, "drop_raw_files", cleanup)
+    result = nb_perf.run_plan(k8s_plan(), tmp_path)
+    message = result["problems"][0]["message"]
+    assert "may still run in the pod; stop it" in message
+    if cleanup_fails:
+        assert "local artifact cleanup failed" in message
+        assert "Kubernetes artifact cleanup failed" in message
+    assert len(starts) == 1
+    assert result["loads"] == {}
+    assert result["incomplete"] == [
+        {"load": 2, "counted": 0, "needed": 3},
+        {"load": 4, "counted": 0, "needed": 3},
+    ]
+
+
+def test_a_failed_docker_removal_prevents_more_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed Docker removal must not certify that a timed-out load client stopped."""
+    starts: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if argv[:2] == ["docker", "run"]:
+            starts.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 1, "", "cannot remove container")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    result = nb_perf.run_plan(make_plan(), tmp_path)
+    assert len(starts) == 1
+    assert "may still run in the container; stop it" in result["problems"][0]["message"]
+    assert result["loads"] == {}
+
+
+@pytest.mark.parametrize(
+    ("target", "failure", "stopped"),
+    [
+        ("kubernetes", "timeout", True),
+        ("kubernetes", "timeout", False),
+        ("docker", "timeout", False),
+        ("local", "cleanup", True),
+        ("kubernetes", "cleanup", True),
+        ("kubernetes", "timeout_and_cleanup", False),
+    ],
+)
+def test_failure_fixes_name_the_required_recovery_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    target: str, failure: str, stopped: bool
+) -> None:
+    """Failures need recovery steps that match the stopped client and remaining raw files."""
+    plan = make_plan(client_target=target, namespace="default", pod="bench-client", loads=[2])
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if nb_perf.POD_STOP_SCRIPT in argv or argv[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(argv, 0 if stopped else 1, "", "")
+        if "rm" in argv:
+            return subprocess.CompletedProcess(argv, 1 if "cleanup" in failure else 0, "", "")
+        if "timeout" in failure:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if target == "kubernetes" and "cat" in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)), "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    unlink = Path.unlink
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if "cleanup" in failure and path.name in nb_perf.RAW_FILES:
+            raise PermissionError("raw file is protected")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_perf.run_plan(plan, tmp_path)
+    fix = result["problems"][0]["fix"]
+    assert "aiperf.log" not in fix
+    if not stopped:
+        assert "Stop" in fix and "before" in fix and "rerun" in fix
+        if target == "kubernetes":
+            assert "default/bench-client" in fix
+        else:
+            assert "nim-benchmark-abc123-c2-r1" in fix
+    if "cleanup" in failure:
+        assert "Restore" in fix and "raw" in fix
+        assert str(tmp_path / "perf/c2-r1") in fix
+        if target == "kubernetes":
+            assert "default/bench-client" in fix
+    elif stopped:
+        assert "timeout" in fix.lower()
+        assert not (tmp_path / "perf/c2-r1/aiperf.log").exists()
+
+
+def test_other_failures_keep_the_saved_log_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A malformed export still points to the console log produced by that attempt."""
+    fake = install(monkeypatch, FakeDocker(lambda *_: export_for(40, schema_version="2.0")))
+    result = nb_perf.run_plan(make_plan(loads=[2]), tmp_path)
+    assert fake.calls
+    log = tmp_path / "perf/c2-r1/aiperf.log"
+    assert log.exists() and result["problems"][0]["fix"] == f"Read {log}"
+
+
+@pytest.mark.parametrize("target", ["local", "docker", "kubernetes"])
+def test_startup_oserror_has_a_client_fix_instead_of_a_missing_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A process that never started cannot have produced this attempt's console log."""
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        if target == "kubernetes" and "rm" in argv:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise PermissionError("client cannot execute")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    plan = make_plan(client_target=target, namespace="default", pod="bench-client", loads=[2])
+    result = nb_perf.run_plan(plan, tmp_path)
+    problem = result["problems"][0]
+    assert problem["code"] == "tool_failed"
+    assert "aiperf.log" not in problem["fix"]
+    assert "executable" in problem["fix"] and "permissions" in problem["fix"]
+    assert not (tmp_path / "perf/c2-r1/aiperf.log").exists()
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs Linux process state")
+@pytest.mark.parametrize("behavior", ["exit", "delayed", "ignore", "unrelated"])
+def test_pod_stop_confirms_termination_of_the_selected_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, behavior: str
+) -> None:
+    """A successful signal delivery is not confirmation that a load process has exited."""
+    import time
+
+    ready = tmp_path / "ready"
+    marker = f"artifact-dir {tmp_path}/selected"
+    program = '''
+import signal, sys, time
+from pathlib import Path
+if sys.argv[2] == "ignore":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+elif sys.argv[2] == "delayed":
+    def finish(*args):
+        time.sleep(0.25)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, finish)
+Path(sys.argv[1]).touch()
+while True:
+    time.sleep(0.1)
+'''
+    proc = subprocess.Popen([sys.executable, "-c", program, str(ready), behavior, marker])
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+
+        def local_pod(_plan: Any, *argv: str) -> Any:
+            return subprocess.run(argv, capture_output=True, text=True, timeout=10, check=False)
+
+        monkeypatch.setattr(nb_perf, "pod_exec", local_pod)
+        artifact_dir = str(tmp_path / ("unrelated" if behavior == "unrelated" else "selected"))
+        stopped = nb_perf.stop_client(k8s_plan(), "unused", artifact_dir)
+        if behavior == "ignore":
+            assert not stopped and proc.poll() is None
+        elif behavior == "unrelated":
+            assert stopped and proc.poll() is None
+        else:
+            assert stopped and proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=3)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs Linux process state")
+def test_pod_stop_includes_worker_descendants_without_the_artifact_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A load worker cannot be left running just because its argv omits its parent's folder."""
+    import os
+    import signal
+    import time
+
+    ready = tmp_path / "worker-pid"
+    marker = f"artifact-dir {tmp_path}/selected"
+    program = '''
+import subprocess, sys, time
+from pathlib import Path
+worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+ready = Path(sys.argv[1])
+pending = ready.with_suffix(".tmp")
+pending.write_text(str(worker.pid))
+pending.replace(ready)
+while True:
+    time.sleep(0.1)
+'''
+    proc = subprocess.Popen([sys.executable, "-c", program, str(ready), marker])
+    worker_pid = None
+    try:
+        deadline = time.monotonic() + 3
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        worker_pid = int(ready.read_text())
+
+        def local_pod(_plan: Any, *argv: str) -> Any:
+            return subprocess.run(argv, capture_output=True, text=True, timeout=10, check=False)
+
+        monkeypatch.setattr(nb_perf, "pod_exec", local_pod)
+        assert nb_perf.stop_client(k8s_plan(), "unused", str(tmp_path / "selected"))
+        state_path = Path(f"/proc/{worker_pid}/stat")
+        try:
+            state = state_path.read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            pass  # the worker exited and its proc entry was removed
+        else:
+            assert state in ("Z", "X")
+        assert proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=3)
+        if worker_pid is not None:
+            try:
+                os.kill(worker_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.parametrize("stage", ["prepare", "save", "read"])
+def test_export_io_errors_return_output_recovery_instead_of_escaping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Preparing, saving, and reading the current export all need the same safe I/O boundary."""
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)) if "cat" in argv else "", "")
+
+    write_text = nb_common.write_text
+    read_json = nb_common.read_json
+    unlink = Path.unlink
+
+    def write(path: Path, text: str) -> None:
+        if stage == "save" and path.name == nb_perf.EXPORT_NAME:
+            raise PermissionError("cannot save export")
+        write_text(path, text)
+
+    def read(path: Path) -> Any:
+        if stage == "read" and path.name == nb_perf.EXPORT_NAME:
+            raise PermissionError("cannot read export")
+        return read_json(path)
+
+    def remove(path: Path, missing_ok: bool = False) -> None:
+        if stage == "prepare" and path.name == nb_perf.EXPORT_NAME:
+            raise PermissionError("cannot clear old export")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    monkeypatch.setattr(nb_common, "write_text", write)
+    monkeypatch.setattr(nb_common, "read_json", read)
+    monkeypatch.setattr(Path, "unlink", remove)
+    result = nb_perf.run_plan(k8s_plan(), tmp_path)
+    problem = result["problems"][0]
+    assert problem["code"] == "tool_failed"
+    assert "output-folder permissions" in problem["fix"]
+    assert result["loads"] == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "failure", "missing"),
+    [
+        (1, "permission", False),
+        (126, "exec", False),
+        (137, "empty", False),
+        (1, "gnu_missing", True),
+        (1, "busybox_missing", True),
+        (127, "reader_missing", False),
+    ],
+)
+def test_pod_export_read_failure_preserves_status_and_access_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    status: int, failure: str, missing: bool
+) -> None:
+    """A failed read is not proof that AIPerf failed to produce its export."""
+    calls: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        calls.append(argv)
+        if "cat" in argv:
+            path = argv[-1]
+            stderr = {
+                "permission": f"cat: {path}: Permission denied\nprivate diagnostic",
+                "exec": "error: exec access was denied\nprivate diagnostic",
+                "empty": "",
+                "gnu_missing": f"cat: {path}: No such file or directory",
+                "busybox_missing": f"cat: can't open '{path}': No such file or directory",
+                "reader_missing": "exec: cat: No such file or directory",
+            }[failure]
+            return subprocess.CompletedProcess(argv, status, "", stderr)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    plan = k8s_plan()
+    result = nb_perf.run_plan(plan, tmp_path)
+    problem = result["problems"][0]
+    assert result["loads"] == {} and problem["code"] == "tool_failed"
+    if missing:
+        assert "AIPerf wrote no export file" in problem["message"]
+    else:
+        assert f"exit status {status}" in problem["message"]
+        assert "AIPerf wrote no export file" not in problem["message"]
+        assert "ns/pod-1" in problem["fix"]
+        assert nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1") in problem["fix"]
+        assert "read" in problem["fix"] and "access" in problem["fix"]
+        assert "aiperf.log" not in problem["fix"]
+        assert "private diagnostic" not in json.dumps(problem)
+    assert any(call[6:8] == ["rm", "-f"] for call in calls)
