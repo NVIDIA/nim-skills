@@ -23,8 +23,18 @@ from typing import Any
 import listing
 import ngc_api
 import ns_common as ns
+import ns_testkit
 import pytest
-from ns_testkit import CLOSE, fixture, fixture_json, run_cli, serve
+from ns_testkit import (
+    CLOSE,
+    LIGHTNING_BF16,
+    LIGHTNING_ID,
+    LIGHTNING_NVFP4,
+    fixture,
+    fixture_json,
+    run_cli,
+    serve,
+)
 
 H100 = "2321:10de"
 GB10 = "2e12:10de"
@@ -1154,33 +1164,12 @@ def test_select_checks_the_builds_before_the_newest_before_the_older_lines(
     assert payload["facts"]["best_unconfirmed"]["reasons"] == ["gpu_not_tested"]
 
 
-LIGHTNING = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
-LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
-LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
-LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
-
-
 def lightning_routes(*published: str) -> dict[str, Any]:
-    """The catalog fixture with nemotron-3.5-lightning-30b-a3b added: its record (Deployment
-    Geography Global, pulled without a key), every tag for amd64 and arm64, and the metadata of
-    the tags `published` as NGC published them on 2026-11-18 (fixtures/ngc); its other tags
-    answer 404. A select search finds no hardware variant of it."""
-    routes = ngc_routes(catalog_body((LIGHTNING, "Nemotron 3.5 Lightning 30B A3B")))
-    repo = {
-        "name": "nemotron-3.5-lightning-30b-a3b",
-        "latestTag": "latest",
-        "tags": LIGHTNING_TAGS,
-        "canGuestPull": True,
-        "description": "## Deployment Geography:\nGlobal\n",
-    }
-    archs = [{"os": "linux", "architecture": arch} for arch in ("amd64", "arm64")]
-    images = [{"tag": tag, "architectureVariants": archs} for tag in LIGHTNING_TAGS]
-    routes[f"/v2/repos/{LIGHTNING}"] = (200, repo)
-    routes[f"/v2/repos/{LIGHTNING}/images"] = (200, {"images": images})
-    for tag in published:
-        name = f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json"
-        routes[meta_key(LIGHTNING, tag)] = (200, fixture_json("ngc", name))
-    routes["/v2/search/catalog/resources/CONTAINER"] = routes[catalog_key()]
+    """The catalog fixture with nemotron-3.5-lightning-30b-a3b added, and the model's answers
+    (ns_testkit.lightning_routes): a select search answers the catalog page, which holds no
+    hardware variant of it."""
+    routes = ngc_routes(catalog_body((LIGHTNING_ID, "Nemotron 3.5 Lightning 30B A3B")))
+    routes.update(ns_testkit.lightning_routes(*published, catalog=routes[catalog_key()]))
     return routes
 
 
@@ -1214,8 +1203,8 @@ def test_the_dgx_spark_row_counts_the_gb10_test_2_1_5_records_as_select_does(
     assert code == 0, listed
     [row] = every_row(listed)
     assert (row["model"], row["image"], row["verdict"], row["kind"]) == (
-        LIGHTNING.removeprefix("nim/"),
-        f"nvcr.io/{LIGHTNING}:2.1.6",
+        LIGHTNING_ID.removeprefix("nim/"),
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
         "fits",
         "newest",
     )
@@ -1227,10 +1216,10 @@ def test_the_dgx_spark_row_counts_the_gb10_test_2_1_5_records_as_select_does(
     )
     [shown] = listed["facts"]["rows"]
     assert (shown["precision"], shown["reasons"]) == ("nvfp4", ["tested_in_other_image"])
-    assert {meta_key(LIGHTNING, tag) for tag in ("2.1.6", "2.1.5", "2.1.4", "2.0.13")} <= set(
+    assert {meta_key(LIGHTNING_ID, tag) for tag in ("2.1.6", "2.1.5", "2.1.4", "2.0.13")} <= set(
         requested
     )
-    selected = select_on(tmp_path, routes, LIGHTNING, gb10_env())
+    selected = select_on(tmp_path, routes, LIGHTNING_ID, gb10_env())
     assert selected["facts"]["recommended"]["profile_id"] == LIGHTNING_NVFP4
     assert_row_is_selects(row, selected)
     # 2.1.6 alone: no record of another image, so its own bf16 profile, in the list and select
@@ -1240,11 +1229,11 @@ def test_the_dgx_spark_row_counts_the_gb10_test_2_1_5_records_as_select_does(
     assert code == 0, listed
     [row] = every_row(listed)
     assert (row["image"], row["precision"], row["reasons"]) == (
-        f"nvcr.io/{LIGHTNING}:2.1.6",
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
         "bf16",
         [],
     )
-    assert_row_is_selects(row, select_on(tmp_path, alone, LIGHTNING, gb10_env()))
+    assert_row_is_selects(row, select_on(tmp_path, alone, LIGHTNING_ID, gb10_env()))
 
 
 TOO_MANY = (429, {"requestStatus": {"statusCode": "TOO_MANY_REQUESTS", "requestId": "r-429"}})
@@ -1261,13 +1250,13 @@ def test_a_row_that_fits_is_kept_when_ngc_stops_while_records_are_read(
     is kept as the images read give it, marked records_unread, with a note; the stop still counts
     for the list as before: a 429 stops it (exit 4), one model's timeout does not. The model used
     to be not_checked."""
-    routes = {**lightning_routes("2.1.6"), meta_key(LIGHTNING, "2.1.5"): stop}
+    routes = {**lightning_routes("2.1.6"), meta_key(LIGHTNING_ID, "2.1.5"): stop}
     args = ("--source", "ngc", "--query", "lightning")
     code, listed, requested = run_list(tmp_path, routes, *args, env=gb10_env())
     assert code == exit_code, listed
     [row] = every_row(listed)
     assert (row["image"], row["verdict"], row["precision"], row["records_unread"]) == (
-        f"nvcr.io/{LIGHTNING}:2.1.6",
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
         "fits",
         "bf16",
         True,
@@ -1276,7 +1265,7 @@ def test_a_row_that_fits_is_kept_when_ngc_stops_while_records_are_read(
     assert shown["records_unread"] is True
     assert listed["facts"]["not_checked"] == []
     assert any("(records_unread)" in note for note in listed["facts"]["notes"])
-    assert meta_key(LIGHTNING, "2.1.4") not in requested
+    assert meta_key(LIGHTNING_ID, "2.1.4") not in requested
 
 
 @pytest.mark.parametrize(
@@ -1296,18 +1285,18 @@ def test_a_row_kept_when_ngc_stops_is_fitted_with_the_records_read(
     row is 2.1.6 fitted with 2.1.5's record: its nvfp4 profile. Either way it is the profile a
     select of 2.1.6 gives with the same answers (judged with the records read), and the row is
     marked records_unread. A stop after 2.1.5 used to keep the bf16 profile too."""
-    routes = {**lightning_routes("2.1.6", "2.1.5"), meta_key(LIGHTNING, stopped): TOO_MANY}
+    routes = {**lightning_routes("2.1.6", "2.1.5"), meta_key(LIGHTNING_ID, stopped): TOO_MANY}
     args = ("--source", "ngc", "--query", "lightning")
     code, listed, _ = run_list(tmp_path, routes, *args, env=gb10_env())
     assert code == 4, listed
     [row] = every_row(listed)
     assert (row["image"], row["verdict"], row["records_unread"]) == (
-        f"nvcr.io/{LIGHTNING}:2.1.6",
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
         "fits",
         True,
     )
     assert (row["precision"], row["reasons"]) == (precision, reasons)
-    selected = select_on(tmp_path, routes, f"{LIGHTNING}:2.1.6", gb10_env())
+    selected = select_on(tmp_path, routes, f"{LIGHTNING_ID}:2.1.6", gb10_env())
     shown = select_row_profile(selected["facts"], selected["state"])
     assert shown is not None and shown["profile_id"] == profile
     assert (row["tier"], row["reasons"], row["gpus_min"], row["precision"]) == (

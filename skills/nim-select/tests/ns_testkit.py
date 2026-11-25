@@ -149,6 +149,11 @@ def fake_docker(info: Path, endpoint: str = LOCAL_DOCKER) -> str:
     return f"case \"$1\" in context) echo '{endpoint}';; *) cat '{info}';; esac"
 
 
+def on_path(folder: Path) -> str:
+    """A PATH that finds the fake tools in `folder` first (they need /bin for `cat`)."""
+    return str(folder) + os.pathsep + os.defpath
+
+
 def fixture_json(*parts: str) -> Any:
     return json.loads(fixture(*parts).read_text(encoding="utf-8"))
 
@@ -304,6 +309,75 @@ def serve(
     finally:
         server.shutdown()
         server.server_close()
+
+
+# --- nemotron-3.5-lightning-30b-a3b on NGC ------------------------------------------------------
+
+LIGHTNING_ID = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
+LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
+# the ids of its 1-GPU profiles in fixtures/ngc: bf16, nvfp4, and nvfp4 with LoRA
+LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
+LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
+LIGHTNING_NVFP4_LORA = "15766f03e594ee013d9328b909c1b4bbd432f7f7fcdb5503372b354e34d14662"
+
+
+def lightning_routes(*published: str, catalog: Route | None = None) -> dict[str, Any]:
+    """NGC's nemotron-3.5-lightning-30b-a3b: its record (Deployment Geography Global, pulled
+    without a key), every tag for amd64 and arm64, a search that finds no hardware variant, and
+    the metadata of the tags `published` (2.1.6 alone by default) as NGC published it on
+    2026-11-18 (fixtures/ngc); the other tags answer 404. The search finds the model alone; given
+    `catalog`, the list's catalog page (it holds the model), the search answers that, and the
+    record carries no namespace, as the list's recorded ones (fixtures/list) do not."""
+    record = {
+        "name": "nemotron-3.5-lightning-30b-a3b",
+        "namespace": "nim/nvidia",
+        "latestTag": "latest",
+        "tags": LIGHTNING_TAGS,
+        "canGuestPull": True,
+        "description": "## Deployment Geography:\nGlobal\n",
+    }
+    found = [{"resourceId": LIGHTNING_ID, "name": record["name"]}]
+    search: Route = (200, {"results": [{"groupValue": "CONTAINER", "resources": found}]})
+    if catalog is not None:
+        search = catalog
+        del record["namespace"]
+    archs = [{"os": "linux", "architecture": arch} for arch in ("amd64", "arm64")]
+    images = [{"tag": tag, "architectureVariants": archs} for tag in LIGHTNING_TAGS]
+    routes: dict[str, Any] = {
+        f"/v2/repos/{LIGHTNING_ID}": (200, record),
+        f"/v2/repos/{LIGHTNING_ID}/images": (200, {"images": images}),
+        "/v2/search/catalog/resources/CONTAINER": search,
+    }
+    for tag in published or ("2.1.6",):
+        document = fixture_json("ngc", f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json")
+        routes[f"/v2/nim/metadata?resourceId={LIGHTNING_ID}&tag={tag}"] = (200, document)
+    return routes
+
+
+# --- GLM-5.1 on TGC -----------------------------------------------------------------------------
+
+GLM51 = "tgcr-gz.turing-agi.com/public/z-ai/glm5_1:1.0"
+# tgcr's Harbor: the artifacts of the repository z-ai/{name}
+GLM_HARBOR = "/api/v2.0/projects/public/repositories/z-ai%252F{}/artifacts"
+
+
+def glm_routes(*tags: str) -> dict[str, Any]:
+    """TGC as it answers for GLM-5.1, whose name does not hold its image path (z-ai/glm5_1): a
+    search for glm5_1 finds nothing, so every item is read (real answers, the list trimmed to two
+    items); tgcr's Harbor needs a login (401) for z-ai/glm5_1 and its tags `tags` (1.0 by
+    default), and for z-ai/glm9, a repository no item lists."""
+    tgc = "/tgc/api/resources"
+    login = (401, fixture_json("cnd", "tgcr-401.json"))
+    glm5_1 = GLM_HARBOR.format("glm5_1")
+    return {
+        tgc: (200, fixture_json("cnd", "tgc-search-glm5_1.json")),
+        f"{tgc}?page=1&size=100": (200, fixture_json("cnd", "tgc-list-glm.json")),
+        f"{tgc}/100332": (200, fixture_json("cnd", "tgc-detail-glm-5.1.json")),
+        f"{tgc}/100301": (200, fixture_json("cnd", "tgc-detail-glm-5.json")),
+        glm5_1: login,
+        **{f"{glm5_1}/{tag}": login for tag in tags or ("1.0",)},
+        GLM_HARBOR.format("glm9"): login,
+    }
 
 
 # --- the runner of run_cli ----------------------------------------------------------------------

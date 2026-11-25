@@ -18,7 +18,17 @@ import env_inspect as ei
 import fit
 import ns_common as ns
 import pytest
-from ns_testkit import LOCAL_DOCKER, SCRIPTS, fake_docker, fixture, fixture_json, run_cli, serve
+from ns_testkit import (
+    LIGHTNING_ID,
+    LOCAL_DOCKER,
+    SCRIPTS,
+    fake_docker,
+    fixture,
+    lightning_routes,
+    on_path,
+    run_cli,
+    serve,
+)
 
 NO_DOCKER: dict[str, str | None] = {"nvidia-smi": "nvidia-smi", "docker": None}
 WITH_DOCKER: dict[str, str | None] = {"nvidia-smi": "nvidia-smi", "docker": "docker"}
@@ -939,39 +949,6 @@ def test_only_the_gb10_takes_its_node_memory() -> None:
     assert unified_note(env) == SPARK_NOTE
 
 
-LIGHTNING_ID = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
-LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
-
-
-def lightning_routes() -> dict[str, Any]:
-    """NGC's nemotron-3.5-lightning-30b-a3b: its record, every tag for amd64 and arm64, a search
-    that finds no hardware variant, and the metadata of 2.1.6 and 2.1.5 as NGC published it on
-    2026-11-18 (the other tags answer 404)."""
-    repo = {
-        "name": "nemotron-3.5-lightning-30b-a3b",
-        "namespace": "nim/nvidia",
-        "latestTag": "latest",
-        "tags": LIGHTNING_TAGS,
-        "canGuestPull": True,
-        "description": "## Deployment Geography:\nGlobal\n",
-    }
-    arches = [{"os": "linux", "architecture": arch} for arch in ("amd64", "arm64")]
-    images = [{"tag": tag, "architectureVariants": arches} for tag in LIGHTNING_TAGS]
-    found = [{"resourceId": LIGHTNING_ID, "name": repo["name"]}]
-    routes: dict[str, Any] = {
-        f"/v2/repos/{LIGHTNING_ID}": (200, repo),
-        f"/v2/repos/{LIGHTNING_ID}/images": (200, {"images": images}),
-        "/v2/search/catalog/resources/CONTAINER": (
-            200,
-            {"results": [{"groupValue": "CONTAINER", "resources": found}]},
-        ),
-    }
-    for tag in ("2.1.6", "2.1.5"):
-        document = fixture_json("ngc", f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json")
-        routes[f"/v2/nim/metadata?resourceId={LIGHTNING_ID}&tag={tag}"] = (200, document)
-    return routes
-
-
 def reason_codes(value: Any) -> set[str]:
     """Every reason code in a select result: those of each profile record, and those that count
     rejected profiles (rejected.counts, and rejected_counts of each image considered)."""
@@ -1000,7 +977,7 @@ def test_select_on_a_dgx_spark_node_passes_the_vram_check(
     env = ei.inspect_k8s("ctx", "ns1", FakeRunner(nodes=nodes), tools=K8S)
     env_file = tmp_path / "env.json"
     env_file.write_text(json.dumps(env), encoding="utf-8")
-    with serve(lightning_routes()) as server:
+    with serve(lightning_routes("2.1.6", "2.1.5")) as server:
         code, payload = run_cli(
             "nimselect.py",
             "select",
@@ -1181,11 +1158,6 @@ def fake_tool(folder: Path, name: str, body: str) -> str:
     path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return str(path)
-
-
-def on_path(folder: Path) -> str:
-    """A PATH that finds the fake tools in `folder` first (they need /bin for `cat`)."""
-    return str(folder) + os.pathsep + os.defpath
 
 
 @pytest.mark.parametrize("direct", [True, False], ids=["direct", "runner"])

@@ -23,8 +23,10 @@ import pytest
 import registry_labels as rl
 from ns_testkit import (
     CLOSE,
+    GLM51,
     FakeNgc,
     fixture_json,
+    glm_routes,
     run_cli,
     serve,
     set_harbor_base,
@@ -964,30 +966,10 @@ def test_a_tag_a_cnd_lacks_is_tag_not_found(catalogs: dict[str, Any]) -> None:
     assert (caught.value.code, caught.value.exit_code) == ("tag_not_found", ns.EXIT_PRECONDITION)
 
 
-GLM51 = "tgcr-gz.turing-agi.com/public/z-ai/glm5_1:1.0"
-
-
-def glm_routes() -> dict[str, Any]:
-    """TGC as it answers for GLM-5.1, whose name does not hold its image path (z-ai/glm5_1): a
-    search for glm5_1 finds nothing, so every item is read (real answers, the list trimmed to two
-    items); tgcr's Harbor needs a login."""
-    harbor = "/api/v2.0/projects/public/repositories/z-ai%252F{}/artifacts"
-    return {
-        TGC_SEARCH: (200, fx("tgc-search-glm5_1.json")),
-        f"{TGC_SEARCH}?page=1&size=100": (200, fx("tgc-list-glm.json")),
-        f"{TGC_SEARCH}/100332": (200, fx("tgc-detail-glm-5.1.json")),
-        f"{TGC_SEARCH}/100301": (200, fx("tgc-detail-glm-5.json")),
-        harbor.format("glm5_1"): LOGIN,
-        f"{harbor.format('glm5_1')}/1.0": LOGIN,
-        f"{harbor.format('glm5_1')}/9.9": LOGIN,
-        harbor.format("glm9"): LOGIN,
-    }
-
-
 def test_a_tgcr_image_is_found_in_the_catalog_by_its_repository_not_its_name(
     catalogs: dict[str, Any],
 ) -> None:
-    catalogs.update(glm_routes())
+    catalogs.update(glm_routes("1.0", "9.9"))
     ref = rl.parse_image(GLM51)
     assert ref is not None
     reader = cnd.reader("tgcr")

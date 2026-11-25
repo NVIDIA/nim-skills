@@ -23,14 +23,23 @@ import fit
 import ngc_api
 import nimselect
 import ns_common as ns
+import ns_testkit
 import pytest
 from ns_testkit import (
     CLOSE,
+    GLM51,
+    GLM_HARBOR,
+    LIGHTNING_BF16,
+    LIGHTNING_ID,
+    LIGHTNING_NVFP4,
+    LIGHTNING_NVFP4_LORA,
     SCRIPTS,
     FakeNgc,
     fake_docker,
     fixture,
     fixture_json,
+    lightning_routes,
+    on_path,
     run_cli,
     serve,
     set_ngc_base,
@@ -102,11 +111,6 @@ def fake_tool(tmp_path: Path, name: str, body: str) -> Path:
     path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
     path.chmod(0o755)
     return path
-
-
-def on_path(folder: Path) -> str:
-    """A PATH that finds the fake tools in `folder` first (they need /bin for `cat`)."""
-    return str(folder) + os.pathsep + os.defpath
 
 
 def host_tools(tmp_path: Path, smi_csv: str = "nvidia-smi-h100nvl-8.csv") -> dict[str, str]:
@@ -2438,11 +2442,6 @@ def test_select_on_kubernetes_with_hidden_gpus_asks_for_whole_gpus(tmp_path: Pat
 
 # --- a faster profile (facts.alternative), and --profile ---------------------------------------
 
-LIGHTNING_ID = "nim/nvidia/nemotron-3.5-lightning-30b-a3b"
-LIGHTNING_TAGS = ["2.1.6", "2.1.5", "2.1.4", "2.0.13", "latest", "2.0.9-variant"]
-LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
-LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
-
 
 def spark_env() -> dict[str, Any]:
     """The DGX Spark of the report: one GB10 (2e12:10de, compute capability 12.1) that shares the
@@ -2465,30 +2464,6 @@ def spark_env() -> dict[str, Any]:
     docker = {"present": True, "nvidia_runtime": True, "cdi": False}
     return h100_env(groups=[gb10], driver_version="580.95.05", cpu_count=20, memory_gb=128.5,
                     arch="arm64", disk_free_gb=3000.0, docker=docker)  # fmt: skip
-
-
-def lightning_routes(*published: str) -> dict[str, Any]:
-    """NGC's nemotron-3.5-lightning-30b-a3b: its record (Deployment Geography Global), every tag
-    for amd64 and arm64, a search that finds no hardware variant, and the metadata of the tags
-    `published` (2.1.6 alone by default) as NGC published it on 2026-11-18; the other tags answer
-    404."""
-    repo = {
-        "name": "nemotron-3.5-lightning-30b-a3b",
-        "namespace": "nim/nvidia",
-        "latestTag": "latest",
-        "tags": LIGHTNING_TAGS,
-        "canGuestPull": True,
-        "description": "## Deployment Geography:\nGlobal\n",
-    }
-    routes: dict[str, Any] = {
-        f"/v2/repos/{LIGHTNING_ID}": (200, repo),
-        f"/v2/repos/{LIGHTNING_ID}/images": images_body({tag: BOTH for tag in LIGHTNING_TAGS}),
-        SEARCH_PATH: (200, search_body(LIGHTNING_ID)),
-    }
-    for tag in published or ("2.1.6",):
-        document = fixture_json("ngc", f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json")
-        routes[meta_key(LIGHTNING_ID, tag)] = (200, document)
-    return routes
 
 
 def run_on_spark(
@@ -2546,7 +2521,6 @@ def test_select_on_a_dgx_spark_offers_the_faster_profile_not_tested_there(tmp_pa
 SPARK_215 = ("2.1.6", "2.1.5")  # the documents NGC published on 2026-11-18
 
 
-LIGHTNING_NVFP4_LORA = "15766f03e594ee013d9328b909c1b4bbd432f7f7fcdb5503372b354e34d14662"
 CARRIED_WHY = (
     "Tested on this GPU (2e12:10de) in 2.1.5 (same profile id); this image's metadata records no "
     "test"
@@ -4398,23 +4372,14 @@ def test_cnd_without_ngc_metadata_offers_no_ngc_tags(tmp_path: Path) -> None:
         assert "tags_to_try" not in payload["facts"]
 
 
-GLM51 = "tgcr-gz.turing-agi.com/public/z-ai/glm5_1:1.0"
 GLM51_ID = "nim/zai-org/glm-51"
-GLM_HARBOR = "/api/v2.0/projects/public/repositories/z-ai%252F{}/artifacts"
 
 
 def glm_routes() -> dict[str, Any]:
-    """TGC's GLM-5.1, whose name does not hold its image path (z-ai/glm5_1): a search for glm5_1
-    finds nothing, so every item is read (real answers, the list trimmed); tgcr's Harbor answering
-    401; and NGC's nim/zai-org/glm-51, the build the catalog names."""
+    """TGC's GLM-5.1 and tgcr's Harbor answering 401 (ns_testkit.glm_routes), and NGC's
+    nim/zai-org/glm-51, the build the catalog names."""
     return {
-        TGC: (200, cnd_fixture("tgc-search-glm5_1.json")),
-        f"{TGC}?page=1&size=100": (200, cnd_fixture("tgc-list-glm.json")),
-        f"{TGC}/100332": (200, cnd_fixture("tgc-detail-glm-5.1.json")),
-        f"{TGC}/100301": (200, cnd_fixture("tgc-detail-glm-5.json")),
-        GLM_HARBOR.format("glm5_1"): LOGIN,
-        f"{GLM_HARBOR.format('glm5_1')}/1.0": LOGIN,
-        GLM_HARBOR.format("glm9"): LOGIN,
+        **ns_testkit.glm_routes(),
         f"/v2/repos/{GLM51_ID}": (200, {"name": "glm-51", "tags": ["1.8.0-turbo", "latest"]}),
         f"/v2/repos/{GLM51_ID}/images": images_body({"1.8.0-turbo": ["amd64"]}),
         meta_key(GLM51_ID, "1.8.0-turbo"): FITS,

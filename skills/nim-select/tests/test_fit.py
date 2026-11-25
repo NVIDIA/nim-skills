@@ -12,7 +12,14 @@ from typing import Any
 import fit
 import ns_common as ns
 import pytest
-from ns_testkit import SCRIPTS, fixture_json, run_cli
+from ns_testkit import (
+    LIGHTNING_BF16,
+    LIGHTNING_NVFP4,
+    LIGHTNING_NVFP4_LORA,
+    SCRIPTS,
+    fixture_json,
+    run_cli,
+)
 
 H100_NVL = "2321:10de"
 H100_SXM = "2330:10de"
@@ -24,9 +31,6 @@ NEMOTRON = "metadata-llama-3.3-nemotron-super-49b-v1-1.10.1.json"
 # nemotron-3.5-lightning-30b-a3b:2.1.6 and 2.1.5 as NGC published them on 2026-11-18
 LIGHTNING = "metadata-nemotron-3.5-lightning-30b-a3b-2.1.6.json"
 LIGHTNING_215 = "metadata-nemotron-3.5-lightning-30b-a3b-2.1.5.json"
-LIGHTNING_BF16 = "aa2e5b4037abde0c64186023f4ffcd5947d1a40654dcd7b735e66ee3fcda34bd"
-LIGHTNING_NVFP4 = "920207996e4ec77b396e25f4e360ac80331a67dcae0fec428803f556afe1d47c"
-LIGHTNING_NVFP4_LORA = "15766f03e594ee013d9328b909c1b4bbd432f7f7fcdb5503372b354e34d14662"
 LIGHTNING_BF16_TP4 = "cd20534b2bb51e6aebdc98f62d3b16fa7addf820454a1ce04b3ba53e2ad6d710"
 LIGHTNING_BF16_TP8 = "c4360e990fe29363cddc4588704948a60153060e878159bca67b247206613a5a"
 
