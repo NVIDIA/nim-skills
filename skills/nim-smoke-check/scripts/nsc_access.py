@@ -596,7 +596,8 @@ def pick_binding(bindings: list[tuple[str, int]]) -> tuple[str, int, str | None]
     ranked: list[tuple[int, str, int, str | None]] = []
     for host_ip, port in bindings:
         bare = host_ip.strip("[]")
-        if bare in ("", "0.0.0.0"):
+        # Docker's published address, read to pick a URL; nothing binds here.
+        if bare in ("", "0.0.0.0"):  # nosec B104
             ranked.append((0, "127.0.0.1", port, None))
             continue
         if bare == "::":
