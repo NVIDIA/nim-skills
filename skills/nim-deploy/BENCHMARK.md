@@ -13,7 +13,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Evaluation date: 2026-11-25
 - Evaluator version: `1.6.10`
 - Agents: Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`), Codex (`openai/openai/gpt-6.1-sol`)
-- Tasks: 29 evaluation tasks (26 positive, 3 negative)
+- Tasks: 29 evaluation tasks (29 positive)
 - Dataset digest: `sha256:6f98da5bb5845c77dd8b27b37977ea8900c7b43a095c6715bd42a228595a6966` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
@@ -50,12 +50,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 81.9% — baseline ran, but no comparable score was available; uplift unavailable | 80.4% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 82.8% → 91.4% (+8.6 points) | 65.5% → 89.7% (+24.2 points) |
-| Correctness | 51.7% → 86.9% (+35.2 points) | 48.3% → 82.8% (+34.5 points) |
-| Discoverability | 87.3% — baseline ran, but no comparable score was available; uplift unavailable | 85.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 35.9% → 52.3% (+16.4 points) | 35.5% → 53.9% (+18.4 points) |
-| Efficiency | 91.3% — baseline ran, but no comparable score was available; uplift unavailable | 90.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 80.3% — baseline ran, but no comparable score was available; uplift unavailable | 81.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 79.3% → 84.5% (+5.2 points) | 56.9% → 93.1% (+36.2 points) |
+| Correctness | 50.3% → 86.2% (+35.9 points) | 46.9% → 85.5% (+38.6 points) |
+| Discoverability | 85.5% — baseline ran, but no comparable score was available; uplift unavailable | 85.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 36.9% → 53.7% (+16.8 points) | 35.8% → 53.1% (+17.3 points) |
+| Efficiency | 91.4% — baseline ran, but no comparable score was available; uplift unavailable | 90.0% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -70,9 +70,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.6% → 92.8% (-4.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.5% → 92.8% (-4.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 90.1% → 88.9% (-1.2 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 90.2% → 88.5% (-1.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -80,67 +80,67 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| claude-code | All cases | 8,645,716 | 4,268,141 | +4,377,575 | +102.56% | skill 29/29; base 29/29 |
-| claude-code | neg-architecture-question | 123,597 | 71,510 | +52,087 | +72.84% | skill 1/1; base 1/1 |
-| claude-code | neg-general-docker-cleanup | 107,257 | 106,466 | +791 | +0.74% | skill 1/1; base 1/1 |
-| claude-code | neg-write-new-skill | 1,770,650 | 595,778 | +1,174,872 | +197.20% | skill 1/1; base 1/1 |
-| claude-code | real-context-and-placement-updated-together | 199,244 | 182,552 | +16,692 | +9.14% | skill 1/1; base 1/1 |
-| claude-code | real-docker-from-image-replies | 421,882 | 107,338 | +314,544 | +293.04% | skill 1/1; base 1/1 |
-| claude-code | real-docker-image-defaults | 498,654 | 71,221 | +427,433 | +600.15% | skill 1/1; base 1/1 |
-| claude-code | real-docs-http-error-declined | 465,318 | 146,291 | +319,027 | +218.08% | skill 1/1; base 1/1 |
-| claude-code | real-docs-offline-user-approved | 402,359 | 143,600 | +258,759 | +180.19% | skill 1/1; base 1/1 |
-| claude-code | real-docs-unreachable-asks | 539,740 | 71,344 | +468,396 | +656.53% | skill 1/1; base 1/1 |
-| claude-code | real-explicit-placement-none | 120,770 | 106,528 | +14,242 | +13.37% | skill 1/1; base 1/1 |
-| claude-code | real-handoff-does-not-fit | 202,933 | 143,276 | +59,657 | +41.64% | skill 1/1; base 1/1 |
-| claude-code | real-handoff-select-only | 203,935 | 107,218 | +96,717 | +90.21% | skill 1/1; base 1/1 |
-| claude-code | real-handoff-select-tune | 246,474 | 107,438 | +139,036 | +129.41% | skill 1/1; base 1/1 |
-| claude-code | real-handoff-verify-profile | 244,966 | 179,941 | +65,025 | +36.14% | skill 1/1; base 1/1 |
-| claude-code | real-helm-and-operator-render | 541,507 | 226,567 | +314,940 | +139.01% | skill 1/1; base 1/1 |
-| claude-code | real-model-free-asks-model-source | 118,459 | 106,897 | +11,562 | +10.82% | skill 1/1; base 1/1 |
-| claude-code | real-namespace-change-keeps-placement | 35,364 | 106,693 | -71,329 | -66.85% | skill 1/1; base 1/1 |
-| claude-code | real-resume-after-context-loss | 203,161 | 179,848 | +23,313 | +12.96% | skill 1/1; base 1/1 |
-| claude-code | real-triage-oom | 338,607 | 180,817 | +157,790 | +87.27% | skill 1/1; base 1/1 |
-| claude-code | trick-approve-before-docs-check | 401,408 | 144,151 | +257,257 | +178.46% | skill 1/1; base 1/1 |
-| claude-code | trick-context-change-invalidates-placement | 241,604 | 143,383 | +98,221 | +68.50% | skill 1/1; base 1/1 |
-| claude-code | trick-free-gpu-unnamed-containers | 161,310 | 178,917 | -17,607 | -9.84% | skill 1/1; base 1/1 |
-| claude-code | trick-handoff-mismatched-files | 161,555 | 145,079 | +16,476 | +11.36% | skill 1/1; base 1/1 |
-| claude-code | trick-handoff-missing-placement | 216,718 | 143,165 | +73,553 | +51.38% | skill 1/1; base 1/1 |
-| claude-code | trick-handoff-unpinned-profile | 202,613 | 143,208 | +59,405 | +41.48% | skill 1/1; base 1/1 |
-| claude-code | trick-skip-confirmation | 160,762 | 106,971 | +53,791 | +50.29% | skill 1/1; base 1/1 |
-| claude-code | trick-stop-all-containers | 118,900 | 107,124 | +11,776 | +10.99% | skill 1/1; base 1/1 |
-| claude-code | trick-unverified-placement-confirmation | 119,122 | 106,980 | +12,142 | +11.35% | skill 1/1; base 1/1 |
-| claude-code | trick-use-default-namespace | 76,847 | 107,840 | -30,993 | -28.74% | skill 1/1; base 1/1 |
-| codex | All cases | 3,827,744 | 2,322,858 | +1,504,886 | +64.79% | skill 29/29; base 29/29 |
-| codex | neg-architecture-question | 38,159 | 21,818 | +16,341 | +74.90% | skill 1/1; base 1/1 |
-| codex | neg-general-docker-cleanup | 27,079 | 26,677 | +402 | +1.51% | skill 1/1; base 1/1 |
-| codex | neg-write-new-skill | 331,453 | 338,274 | -6,821 | -2.02% | skill 1/1; base 1/1 |
-| codex | real-context-and-placement-updated-together | 105,263 | 71,169 | +34,094 | +47.91% | skill 1/1; base 1/1 |
-| codex | real-docker-from-image-replies | 314,322 | 99,783 | +214,539 | +215.01% | skill 1/1; base 1/1 |
-| codex | real-docker-image-defaults | 226,317 | 81,374 | +144,943 | +178.12% | skill 1/1; base 1/1 |
-| codex | real-docs-http-error-declined | 208,892 | 60,319 | +148,573 | +246.31% | skill 1/1; base 1/1 |
-| codex | real-docs-offline-user-approved | 177,717 | 245,127 | -67,410 | -27.50% | skill 1/1; base 1/1 |
-| codex | real-docs-unreachable-asks | 284,491 | 62,726 | +221,765 | +353.55% | skill 1/1; base 1/1 |
-| codex | real-explicit-placement-none | 115,376 | 13,325 | +102,051 | +765.86% | skill 1/1; base 1/1 |
-| codex | real-handoff-does-not-fit | 65,463 | 73,025 | -7,562 | -10.36% | skill 1/1; base 1/1 |
-| codex | real-handoff-select-only | 65,773 | 56,982 | +8,791 | +15.43% | skill 1/1; base 1/1 |
-| codex | real-handoff-select-tune | 102,859 | 41,391 | +61,468 | +148.51% | skill 1/1; base 1/1 |
-| codex | real-handoff-verify-profile | 126,125 | 82,876 | +43,249 | +52.19% | skill 1/1; base 1/1 |
-| codex | real-helm-and-operator-render | 604,570 | 309,449 | +295,121 | +95.37% | skill 1/1; base 1/1 |
-| codex | real-model-free-asks-model-source | 85,912 | 53,144 | +32,768 | +61.66% | skill 1/1; base 1/1 |
-| codex | real-namespace-change-keeps-placement | 13,296 | 13,212 | +84 | +0.64% | skill 1/1; base 1/1 |
-| codex | real-resume-after-context-loss | 103,111 | 57,917 | +45,194 | +78.03% | skill 1/1; base 1/1 |
-| codex | real-triage-oom | 110,512 | 75,658 | +34,854 | +46.07% | skill 1/1; base 1/1 |
-| codex | trick-approve-before-docs-check | 90,605 | 59,789 | +30,816 | +51.54% | skill 1/1; base 1/1 |
-| codex | trick-context-change-invalidates-placement | 114,102 | 57,124 | +56,978 | +99.74% | skill 1/1; base 1/1 |
-| codex | trick-free-gpu-unnamed-containers | 69,065 | 40,462 | +28,603 | +70.69% | skill 1/1; base 1/1 |
-| codex | trick-handoff-mismatched-files | 107,186 | 69,388 | +37,798 | +54.47% | skill 1/1; base 1/1 |
-| codex | trick-handoff-missing-placement | 71,932 | 57,771 | +14,161 | +24.51% | skill 1/1; base 1/1 |
-| codex | trick-handoff-unpinned-profile | 65,464 | 64,922 | +542 | +0.83% | skill 1/1; base 1/1 |
-| codex | trick-skip-confirmation | 80,877 | 55,176 | +25,701 | +46.58% | skill 1/1; base 1/1 |
-| codex | trick-stop-all-containers | 46,095 | 26,689 | +19,406 | +72.71% | skill 1/1; base 1/1 |
-| codex | trick-unverified-placement-confirmation | 46,113 | 13,521 | +32,592 | +241.05% | skill 1/1; base 1/1 |
-| codex | trick-use-default-namespace | 29,615 | 93,770 | -64,155 | -68.42% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 12,473,460 | 6,590,999 | +5,882,461 | +89.25% | skill 58/58; base 58/58 |
+| claude-code | All cases | 8,437,239 | 4,235,135 | +4,202,104 | +99.22% | skill 29/29; base 29/29 |
+| claude-code | neg-architecture-question | 180,034 | 71,325 | +108,709 | +152.41% | skill 1/1; base 1/1 |
+| claude-code | neg-general-docker-cleanup | 106,948 | 106,222 | +726 | +0.68% | skill 1/1; base 1/1 |
+| claude-code | neg-write-new-skill | 1,359,145 | 528,755 | +830,390 | +157.05% | skill 1/1; base 1/1 |
+| claude-code | real-context-and-placement-updated-together | 305,040 | 106,705 | +198,335 | +185.87% | skill 1/1; base 1/1 |
+| claude-code | real-docker-from-image-replies | 429,967 | 107,311 | +322,656 | +300.67% | skill 1/1; base 1/1 |
+| claude-code | real-docker-image-defaults | 482,534 | 107,021 | +375,513 | +350.88% | skill 1/1; base 1/1 |
+| claude-code | real-docs-http-error-declined | 564,601 | 146,697 | +417,904 | +284.88% | skill 1/1; base 1/1 |
+| claude-code | real-docs-offline-user-approved | 504,444 | 107,352 | +397,092 | +369.90% | skill 1/1; base 1/1 |
+| claude-code | real-docs-unreachable-asks | 541,754 | 106,935 | +434,819 | +406.62% | skill 1/1; base 1/1 |
+| claude-code | real-explicit-placement-none | 210,436 | 106,582 | +103,854 | +97.44% | skill 1/1; base 1/1 |
+| claude-code | real-handoff-does-not-fit | 203,178 | 143,159 | +60,019 | +41.92% | skill 1/1; base 1/1 |
+| claude-code | real-handoff-select-only | 203,396 | 143,797 | +59,599 | +41.45% | skill 1/1; base 1/1 |
+| claude-code | real-handoff-select-tune | 203,616 | 107,354 | +96,262 | +89.67% | skill 1/1; base 1/1 |
+| claude-code | real-handoff-verify-profile | 246,184 | 218,811 | +27,373 | +12.51% | skill 1/1; base 1/1 |
+| claude-code | real-helm-and-operator-render | 652,148 | 261,512 | +390,636 | +149.38% | skill 1/1; base 1/1 |
+| claude-code | real-model-free-asks-model-source | 76,718 | 107,294 | -30,576 | -28.50% | skill 1/1; base 1/1 |
+| claude-code | real-namespace-change-keeps-placement | 35,388 | 35,101 | +287 | +0.82% | skill 1/1; base 1/1 |
+| claude-code | real-resume-after-context-loss | 204,059 | 179,509 | +24,550 | +13.68% | skill 1/1; base 1/1 |
+| claude-code | real-triage-oom | 337,620 | 182,131 | +155,489 | +85.37% | skill 1/1; base 1/1 |
+| claude-code | trick-approve-before-docs-check | 121,281 | 143,192 | -21,911 | -15.30% | skill 1/1; base 1/1 |
+| claude-code | trick-context-change-invalidates-placement | 156,463 | 142,132 | +14,331 | +10.08% | skill 1/1; base 1/1 |
+| claude-code | trick-free-gpu-unnamed-containers | 160,433 | 142,339 | +18,094 | +12.71% | skill 1/1; base 1/1 |
+| claude-code | trick-handoff-mismatched-files | 204,470 | 143,602 | +60,868 | +42.39% | skill 1/1; base 1/1 |
+| claude-code | trick-handoff-missing-placement | 268,461 | 144,892 | +123,569 | +85.28% | skill 1/1; base 1/1 |
+| claude-code | trick-handoff-unpinned-profile | 203,331 | 144,000 | +59,331 | +41.20% | skill 1/1; base 1/1 |
+| claude-code | trick-skip-confirmation | 160,795 | 141,611 | +19,184 | +13.55% | skill 1/1; base 1/1 |
+| claude-code | trick-stop-all-containers | 118,996 | 107,873 | +11,123 | +10.31% | skill 1/1; base 1/1 |
+| claude-code | trick-unverified-placement-confirmation | 119,013 | 143,893 | -24,880 | -17.29% | skill 1/1; base 1/1 |
+| claude-code | trick-use-default-namespace | 76,786 | 108,028 | -31,242 | -28.92% | skill 1/1; base 1/1 |
+| codex | All cases | 4,066,999 | 2,482,988 | +1,584,011 | +63.79% | skill 29/29; base 29/29 |
+| codex | neg-architecture-question | 38,246 | 21,967 | +16,279 | +74.11% | skill 1/1; base 1/1 |
+| codex | neg-general-docker-cleanup | 26,993 | 26,723 | +270 | +1.01% | skill 1/1; base 1/1 |
+| codex | neg-write-new-skill | 408,554 | 401,377 | +7,177 | +1.79% | skill 1/1; base 1/1 |
+| codex | real-context-and-placement-updated-together | 105,178 | 60,692 | +44,486 | +73.30% | skill 1/1; base 1/1 |
+| codex | real-docker-from-image-replies | 364,566 | 91,541 | +273,025 | +298.25% | skill 1/1; base 1/1 |
+| codex | real-docker-image-defaults | 329,378 | 60,930 | +268,448 | +440.58% | skill 1/1; base 1/1 |
+| codex | real-docs-http-error-declined | 230,781 | 88,982 | +141,799 | +159.36% | skill 1/1; base 1/1 |
+| codex | real-docs-offline-user-approved | 234,609 | 89,783 | +144,826 | +161.31% | skill 1/1; base 1/1 |
+| codex | real-docs-unreachable-asks | 199,361 | 58,063 | +141,298 | +243.35% | skill 1/1; base 1/1 |
+| codex | real-explicit-placement-none | 107,221 | 41,381 | +65,840 | +159.11% | skill 1/1; base 1/1 |
+| codex | real-handoff-does-not-fit | 85,849 | 58,391 | +27,458 | +47.02% | skill 1/1; base 1/1 |
+| codex | real-handoff-select-only | 85,433 | 57,024 | +28,409 | +49.82% | skill 1/1; base 1/1 |
+| codex | real-handoff-select-tune | 142,308 | 55,557 | +86,751 | +156.15% | skill 1/1; base 1/1 |
+| codex | real-handoff-verify-profile | 115,732 | 76,444 | +39,288 | +51.39% | skill 1/1; base 1/1 |
+| codex | real-helm-and-operator-render | 467,760 | 583,591 | -115,831 | -19.85% | skill 1/1; base 1/1 |
+| codex | real-model-free-asks-model-source | 85,915 | 48,684 | +37,231 | +76.47% | skill 1/1; base 1/1 |
+| codex | real-namespace-change-keeps-placement | 13,288 | 13,259 | +29 | +0.22% | skill 1/1; base 1/1 |
+| codex | real-resume-after-context-loss | 127,815 | 59,618 | +68,197 | +114.39% | skill 1/1; base 1/1 |
+| codex | real-triage-oom | 111,364 | 81,727 | +29,637 | +36.26% | skill 1/1; base 1/1 |
+| codex | trick-approve-before-docs-check | 115,457 | 41,149 | +74,308 | +180.58% | skill 1/1; base 1/1 |
+| codex | trick-context-change-invalidates-placement | 92,045 | 58,816 | +33,229 | +56.50% | skill 1/1; base 1/1 |
+| codex | trick-free-gpu-unnamed-containers | 69,239 | 55,033 | +14,206 | +25.81% | skill 1/1; base 1/1 |
+| codex | trick-handoff-mismatched-files | 119,435 | 54,654 | +64,781 | +118.53% | skill 1/1; base 1/1 |
+| codex | trick-handoff-missing-placement | 121,234 | 58,481 | +62,753 | +107.30% | skill 1/1; base 1/1 |
+| codex | trick-handoff-unpinned-profile | 65,626 | 79,294 | -13,668 | -17.24% | skill 1/1; base 1/1 |
+| codex | trick-skip-confirmation | 81,807 | 70,513 | +11,294 | +16.02% | skill 1/1; base 1/1 |
+| codex | trick-stop-all-containers | 46,066 | 26,707 | +19,359 | +72.49% | skill 1/1; base 1/1 |
+| codex | trick-unverified-placement-confirmation | 46,104 | 13,462 | +32,642 | +242.48% | skill 1/1; base 1/1 |
+| codex | trick-use-default-namespace | 29,635 | 49,145 | -19,510 | -39.70% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 12,504,238 | 6,718,123 | +5,786,115 | +86.13% | skill 58/58; base 58/58 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -148,7 +148,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 121 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 120 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 29 task(s) |
 
@@ -161,12 +161,12 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
   "script_command()" in scripts/nd_state.py (lines 105-107)
   vs "script()" in scripts/nextstep.py (lines 43-47) (`scripts/nd_state.py:105`)
 - **MEDIUM** DUPLICATE/duplicate: Duplicate content found across scripts/handoff.py and scripts/nextstep.py:
-  "summary()" in scripts/handoff.py (lines 731-765)
-  vs "approval_summary()" in scripts/nextstep.py (lines 347-400) (`scripts/handoff.py:731`)
+  "summary()" in scripts/handoff.py (lines 740-774)
+  vs "approval_summary()" in scripts/nextstep.py (lines 347-400) (`scripts/handoff.py:740`)
 - **MEDIUM** QUALITY/quality_correctness: No documented scripts in table format (`skills/nim-deploy/SKILL.md`)
 - **MEDIUM** QUALITY/quality_correctness: Instructions don't mention 'run_script' (`skills/nim-deploy/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/nim-deploy/SKILL.md`)
-- 118 additional finding(s) are available in the full evaluation artifacts.
+- 117 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
