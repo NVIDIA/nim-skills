@@ -1896,6 +1896,41 @@ def test_serialized_selection_transfers_selected_gpu_placement_to_deployment(
     assert inputs["placement_nodes"] == selected["placement"]["nodes_matched"]
 
 
+def test_shared_memory_placement_survives_the_saved_deployment_handoff(
+    tmp_path: Path,
+) -> None:
+    nodes = tmp_path / "nodes.json"
+    nodes.write_text(json.dumps(fixture_json("env", "kubectl-nodes-gb10.json")))
+    env_file = inspect_k8s_file(tmp_path, nodes)
+    facts = fit_profiles(tmp_path, env_file, profile("shared", pci="2e12:10de"))[
+        "facts"
+    ]
+    select_file = tmp_path / "select.json"
+    select_file.write_text(json.dumps(facts))
+    deploy_script = SCRIPTS.parent.parent / "nim-deploy" / "scripts" / "nimdeploy.py"
+    code, deployment = run_cli(
+        str(deploy_script),
+        "new",
+        "--target",
+        "helm",
+        "--from",
+        str(select_file),
+        "--set",
+        "name=shared",
+        "--set",
+        "ngc_secret=ngc",
+        env={"NIM_DEPLOY_HOME": str(tmp_path / "deploy")},
+        direct=True,
+    )
+    assert code == 0, deployment
+    assert "placement" not in deployment["facts"]["missing"]
+    assert deployment["facts"]["inputs"]["node_selector"] == {
+        "nvidia.com/gpu.product": "NVIDIA-GB10"
+    }
+    # Shared node memory is not a dedicated-GPU memory label to compare live.
+    assert "placement_gpu_memory_mib" not in deployment["facts"]["inputs"]
+
+
 def two_node_fit(
     tmp_path: Path,
     needs: dict[str, Any],

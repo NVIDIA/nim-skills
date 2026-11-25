@@ -838,6 +838,20 @@ def unified_note(env: dict[str, Any]) -> str:
     return message
 
 
+@pytest.mark.parametrize("memory_label", [None, "0", "4096"])
+def test_shared_memory_placement_uses_the_gpu_type_key(
+    memory_label: str | None,
+) -> None:
+    env = ei.inspect_k8s(
+        "ctx", "ns1", FakeRunner(nodes=json.dumps(spark_nodes(memory_label))), tools=K8S
+    )
+    [group] = env["groups"]
+    assert group["memory_mib"] == SPARK_MIB
+    assert group.get("placement", {}).get("selector") == {
+        "nvidia.com/gpu.product": "NVIDIA-GB10"
+    }
+
+
 def test_a_dgx_spark_node_gets_the_pci_id_of_its_gb10() -> None:
     """A DGX Spark node is labelled NVIDIA-GB10. The table gives it 2e12:10de, the id nvidia-smi
     reports on the Spark itself."""

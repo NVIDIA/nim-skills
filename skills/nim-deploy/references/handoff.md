@@ -85,6 +85,9 @@ context. It must match at least one node, and only nodes nim-select recorded for
 and `nvidia.com/gpu.memory` labels to match the selected GPU name and memory carried by the
 handoff. A known mismatch is `placement_other_nodes`. Missing identity or labels is `nodes_only`,
 which does not claim GPU verification; node names alone are not proof of current GPU hardware.
+For groups marked `unified_memory: true`, the recorded capacity is shared node memory.
+It still identifies the selected group, but is not compared with a dedicated-GPU memory label;
+placement remains `nodes_only` rather than claiming that shared capacity was verified live.
 If the nodes cannot be listed for lack of permission the placement is
 shown as `unverified` in the approval summary: ask the user to confirm the labels before using
 their approval token. Only after they explicitly confirm the shown labels, use

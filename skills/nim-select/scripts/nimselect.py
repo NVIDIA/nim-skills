@@ -1202,6 +1202,7 @@ def environment_summary(env: dict[str, Any]) -> dict[str, Any]:
         "idle_indices",
         "memory_gb",
         "memory_mib",
+        "unified_memory",
         "compute_capability",
         "placement",
     )

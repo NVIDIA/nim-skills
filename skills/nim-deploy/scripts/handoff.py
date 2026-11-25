@@ -413,6 +413,9 @@ def map_placement(
                  or group.get("memory_mib") == handoff["gpu_memory_mib"])
     ]
     # Older select files have no memory identity. Never guess between same-name groups.
+    if groups and all(group.get("unified_memory") is True for group in groups):
+        # The saved capacity is shared node memory, not a dedicated-GPU memory label.
+        plan.values.pop("placement_gpu_memory_mib", None)
     found = groups[0].get("placement") if len(groups) == 1 else None
     if not isinstance(found, dict):
         found = None

@@ -13,7 +13,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Evaluation date: 2026-11-25
 - Evaluator version: `1.6.10`
 - Agents: Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`), Codex (`openai/openai/gpt-6.1-sol`)
-- Tasks: 29 evaluation tasks (29 positive)
+- Tasks: 29 evaluation tasks (26 positive, 3 negative)
 - Dataset digest: `sha256:6f98da5bb5845c77dd8b27b37977ea8900c7b43a095c6715bd42a228595a6966` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`

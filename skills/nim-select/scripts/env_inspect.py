@@ -994,7 +994,7 @@ def inspect_k8s(
             group.update(memory_mib=pool, memory_gb=gb(pool))
     group_list = list(groups.values())
     for group in group_list:
-        type_key = (group["name"], group["memory_mib"])
+        type_key = (group["name"], None if group["unified_memory"] else group["memory_mib"])
         members = typed.get(type_key)
         if not members:
             continue
