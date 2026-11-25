@@ -25,7 +25,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 2. Test only with `scripts/nimsmoke.py`. Never send test requests by hand (curl, a script of your own): the script picks the documented features, sets the request budgets and keeps the evidence.
 3. Test only what the model is documented to support. A feature with no source is `not_applicable`, never `fail`, even when the user says anything that does not work should count as failed, or says they are sure it works. Never try a switch from another model family. Ask for a documentation link and rerun with `--documented`.
 4. Report each result exactly as the script gives it: status, reason, evidence file and sources. Never turn `not_applicable` into a fail or a fail into a pass, and never give a verdict the script did not give.
-5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it.
+5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it. Add `--allow-plain-http-key`, which sends the key unencrypted over plain `http://` to another host, only after the user agrees.
 6. Keep it a smoke check: the script's concurrency (4, at most 8; at most 4 on the hosted API). A load test, a latency or throughput number, or an accuracy score is `nim-benchmark`'s job; never send more load by any route.
 7. Never invent the endpoint, model id, kube context or namespace. Ask. Pass the user's context and namespace; the script adds them to every `kubectl` call.
 8. After one retry with the fix, stop and show the user the error and what you tried.
@@ -94,6 +94,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `endpoint_unreachable` | check the URL and port with the user; for Kubernetes, the script's port-forward |
 | `first_request_timeout` | the NIM answers, but slowly: ask whether it is still warming up, then rerun once with the `--timeout` from the fix |
 | `bad_input` for an unset key variable, or a check with `unauthorized` (401 or 403) | ask the user to export the variable (`--api-key-env NAME`, or `NVIDIA_API_KEY` on the hosted API), never to paste the key |
+| `key_over_plain_http` | nothing was sent: the key would cross the network unencrypted. Say so, offer the safer ways in the fix (an `https://` URL, or a run on the machine that serves the endpoint with a loopback URL), and add `--allow-plain-http-key` only when the user agrees |
 | `rbac_missing` | first confirm the context and namespace (a mistyped namespace looks the same); then relay the fix: a role that can read or port-forward, `--k8s svc/NAME`, or a `--url` |
 | `kubectl_failed` | kubectl cannot reach the cluster or get credentials (for example a missing `gke-gcloud-auth-plugin`); the user fixes that |
 | `pod_not_ready` | the NIM is still loading: rerun once with `--wait-ready S` from the fix |

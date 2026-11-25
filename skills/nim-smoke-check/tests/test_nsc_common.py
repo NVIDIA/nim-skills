@@ -843,6 +843,7 @@ def test_parse_json_takes_json_up_to_the_depth_limit() -> None:
         ("http://host:8000/v1/v1", "http://host:8000/v1"),
         ("http://host:8000//", "http://host:8000"),
         ("http://[::1]:8000/v1", "http://[::1]:8000"),
+        ("http://[fe80::1%25eth0]:8000/v1", "http://[fe80::1%25eth0]:8000"),  # an IPv6 zone
         ("http://localhost:8000/V1", "http://localhost:8000/V1"),
     ],
 )
@@ -870,6 +871,11 @@ def test_normalize_base_gives_the_base_the_scripts_append_v1_to(url: str, base: 
         "http://host:8000/#top",
         "http://ho st:8000",
         "http://host\n:8000",
+        # urllib decodes the host: these would reach the names 127.0.0.1.gw.example.com,
+        # gw.example.com. and ::1.gw.example.com; only an IPv6 zone keeps its %
+        "http://127.0.0.1%2Egw.example.com:8000",
+        "http://gw.example.com%2E/v1",
+        "http://[::1%2Egw.example.com]:8000",
     ],
 )
 def test_normalize_base_refuses_what_is_not_a_base_url(url: str) -> None:
@@ -929,6 +935,12 @@ def test_normalize_base_refuses_a_password_and_never_echoes_it(url: str) -> None
         ("http://127.0.0.08", False),  # not an address: 08 is no octal number
         ("http://127.1.example.com", False),
         ("http://0x7f.nim.example", False),
+        # the host as the connection reads it: urllib decodes it, and only IPv6 has a zone
+        ("http://127.0.0.1%2Egw.example.com:8000", False),
+        ("http://0.0.0.0%2Egw.example.com", False),
+        ("http://127.0.0.1%25lo:8000", False),
+        ("http://[::1%25lo]:8000", True),
+        ("http://[fe80::1%25eth0]:8000", False),
     ],
 )
 def test_is_loopback(url: str, loopback: bool) -> None:

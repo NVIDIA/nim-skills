@@ -16,7 +16,9 @@ Read-only: GET on the health, model, version and metadata routes and POST on
 Kubernetes and Docker only read-only kubectl and docker commands run (references/access.md),
 and the script owns its kubectl port-forward and stops it. A key is read only from the variable
 named with --api-key-env (NVIDIA_API_KEY for https://integrate.api.nvidia.com; plain http to it
-is refused) and is masked in everything printed or saved, before any text is cut.
+is refused) and is masked in everything printed or saved, before any text is cut. Over plain
+http it goes only to this machine (loopback): to another host the run stops before any request
+(key_over_plain_http), unless --allow-plain-http-key, which keeps a warning in the results.
 
 Prints one JSON object {"ok", "state", "next", "facts", "errors"} on stdout; logs go to stderr.
 Never prompts. Stdlib only.
@@ -91,6 +93,16 @@ NEXT_BY_EXIT = {
 DEPLOY_WHY = (
     "A check failed because of a server setting; the documented switch is in each hint. "
     "Changing the deployment is nim-deploy's job."
+)
+# The fix of key_over_plain_http: the safe ways first, the flag only once the user agrees. The
+# flag ends the text: the masker reads the word after a flag whose name holds "key" as a key.
+PLAIN_HTTP_FIX = (
+    "Tell the user the key would cross the network unencrypted, and offer the safer ways: an "
+    "https:// URL for this endpoint; a run on the machine that serves it, with a loopback URL "
+    "(Docker: on the Docker host; Kubernetes: --k8s, whose port-forward is loopback); or no "
+    "--api-key-env when nothing in front of the NIM needs a key (a NIM checks none). Only when "
+    "the user agrees to send it over plain http (a private gateway they trust), add "
+    "--allow-plain-http-key"
 )
 
 
@@ -334,7 +346,7 @@ def open_access(args: argparse.Namespace) -> tuple[nsa.Access, nsa.PortForward |
     if args.url is not None:
         return nsa.from_url(args.url, args.health_url), None
     if args.docker is not None:
-        access = nsa.from_docker(args.docker)
+        access = nsa.from_docker(args.docker, keyed=args.api_key_env is not None)
     else:
         access, forward = nsa.from_k8s(args.k8s, args.context, args.namespace,
                                        wait=float(args.wait_ready or 0.0))
@@ -379,6 +391,18 @@ def read_key(
                 "itself. A --dry-run needs no key",
             )
     return None, "none"
+
+
+def key_in_clear(url: str) -> bool:
+    """Whether a key sent to `url` crosses the network unencrypted: plain http to a host that is
+    not this machine. https encrypts it. This machine (nsc.is_loopback) is the name localhost,
+    127.0.0.0/8 and ::1, also in the forms the connection reads as one (127.1,
+    ::ffff:127.0.0.1), so the script's kubectl port-forward too, and 0.0.0.0 and ::, which
+    connect to it. A *.localhost name and a host with a final dot (127.0.0.1., localhost.) are
+    other hosts here, though they skip the proxy: the resolver may look them up in DNS."""
+    host = nsc.connect_host(url)
+    local = nsc.is_loopback(url) and not host.endswith((".", ".localhost"))
+    return urllib.parse.urlsplit(url).scheme.lower() != "https" and not local
 
 
 # --- run: identify the target -------------------------------------------------------------------
@@ -662,6 +686,10 @@ class Run:
             facts["target"] = self.target
         if self.results:
             facts["results"] = [summary_result(r) for r in self.results]
+        # the run's warnings so far, such as a key sent over plain http (check_cleartext)
+        warnings = warnings_of({"warnings": self.warnings, "results": self.results})
+        if warnings:
+            facts["warnings"] = warnings
         return facts
 
     def access_facts(self) -> dict[str, Any]:
@@ -722,25 +750,37 @@ class Run:
             self.access, self.forward = open_access(args)
             self.ep = self.endpoint(key)
             if key:
-                self.warn_cleartext()
+                self.check_cleartext()
             self.probe_and_plan()
         finally:
             if self.forward is not None:
                 self.forward.stop()
         raise AssertionError("unreachable")  # probe_and_plan always emits
 
-    def warn_cleartext(self) -> None:
-        """A warning when the key goes over plain http to a host that is not this machine. The
-        key goes only to the scheme, host and port of the URL (nc.Endpoint.headers_for), so a
-        health URL elsewhere gets neither the key nor a warning."""
+    def check_cleartext(self) -> None:
+        """Before any request, when a key is set: a URL that would send it over plain http to a
+        host that is not this machine (key_in_clear) is refused, key_over_plain_http (exit 2),
+        unless --allow-plain-http-key; then the run keeps a warning, in facts.warnings however
+        it ends (partial_facts too) and in results.json and report.md when it writes them.
+        The key goes only to the scheme, host and port of the URL (nc.Endpoint.headers_for), so
+        a health URL elsewhere gets no key and is not checked."""
         assert self.access is not None
         url = self.access.url
-        if url.startswith("http://") and not nsc.is_loopback(url):
-            host = urllib.parse.urlsplit(url).hostname or "?"
-            text = (f"The key goes to {host} over plain http, so anyone on the network path can "
-                    "read it; use an https URL.")
-            self.warnings.append(text)
-            nsc.log(f"nim-smoke-check: warning: {text}")
+        if not key_in_clear(url):
+            return
+        host = urllib.parse.urlsplit(url).hostname or "?"
+        if not self.args.allow_plain_http_key:
+            raise nsc.ScriptError(
+                "key_over_plain_http",
+                f"the key would go to {host} over plain http, so anyone on the network path "
+                "could read it; the run stopped before any request",
+                PLAIN_HTTP_FIX,
+                nsc.EXIT_INPUT,
+            )
+        text = (f"The key goes to {host} over plain http (--allow-plain-http-key), so anyone on "
+                "the network path can read it; use an https URL.")
+        self.warnings.append(text)
+        nsc.log(f"nim-smoke-check: warning: {text}")
 
     def health_result(self, selected: tuple[str, ...]) -> dict[str, Any] | None:
         if "health" not in selected:
@@ -1224,6 +1264,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api-key-env", metavar="NAME",
                      help="the NAME of the environment variable that holds the key, never the "
                      "key itself")
+    run.add_argument("--allow-plain-http-key", action="store_true",
+                     help="send the key over plain http to a host that is not this machine (a "
+                     "private gateway), only once the user agrees; without it such a run stops "
+                     "before any request (key_over_plain_http). The run keeps a warning")
     run.add_argument("--health-url", metavar="URL", help="the base URL of the health routes")
     run.add_argument("--ca-file", metavar="FILE", help="a PEM file of the endpoint's CA")
     run.add_argument("--client-cert", metavar="FILE", help="a PEM client certificate (mTLS)")

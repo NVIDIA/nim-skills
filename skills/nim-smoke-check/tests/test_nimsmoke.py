@@ -278,16 +278,6 @@ def test_run_refuses_a_named_key_variable_that_is_not_set(tmp_path: Path) -> Non
 HOSTED = "https://integrate.api.nvidia.com/v1"
 
 
-@pytest.fixture
-def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Any name lookup or connection fails the test: the hosted API is never reached."""
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("no network in this test")
-
-    monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(socket, "create_connection", refuse)
-
-
 def test_a_hosted_run_without_a_key_is_refused_before_any_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     no_network: None,

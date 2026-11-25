@@ -582,57 +582,308 @@ def test_a_model_card_whose_id_is_not_text_never_ends_the_run(tmp_path: Path, od
         assert posts == [] or extra  # without --model, nothing names a model to test
 
 
+def run_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+             *argv: str) -> tuple[int, dict, str]:
+    """nimsmoke.main(["run", *argv]) in this process, with a fresh SCRUBBER (the key a run
+    registers masks nothing in another test): (exit code, the JSON object, stderr)."""
+    monkeypatch.setattr(nsc, "SCRUBBER", nsc.Scrubber())
+    with pytest.raises(SystemExit) as info:
+        nimsmoke.main(["run", *argv])
+    printed = capsys.readouterr()
+    payload = json.loads(printed.out)
+    kit.assert_contract(payload)
+    return int(info.value.code), payload, printed.err
+
+
+def wide(text: str) -> str:
+    """`text` in full-width letters, which the name lookup reads as ASCII (the idna codec)."""
+    return "".join(chr(ord(char) + 0xFEE0) for char in text)
+
+
+def test_no_network_fails_every_lookup_and_connection(no_network: None) -> None:
+    """The no_network fixture, which the tests that must send nothing use, fails a name lookup
+    or anything sent out by any route of the socket module, not only the ones the scripts take
+    (getaddrinfo, create_connection); a local fake server still learns its own name."""
+    attempts = [
+        lambda: socket.getaddrinfo("localhost", 80),
+        lambda: socket.gethostbyname("localhost"),
+        lambda: socket.gethostbyname_ex("localhost"),
+        lambda: socket.gethostbyaddr("192.0.2.7"),
+        lambda: socket.getnameinfo(("127.0.0.1", 9), 0),
+        lambda: socket.create_connection(("127.0.0.1", 9)),
+    ]
+    for attempt in attempts:
+        with pytest.raises(AssertionError, match="no network"):
+            attempt()
+    assert socket.gethostbyaddr("127.0.0.1") == ("localhost", [], ["127.0.0.1"])
+    with socket.socket() as sock:
+        with pytest.raises(AssertionError, match="no network"):
+            sock.connect(("127.0.0.1", 9))
+        with pytest.raises(AssertionError, match="no network"):
+            sock.connect_ex(("127.0.0.1", 9))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        with pytest.raises(AssertionError, match="no network"):
+            sock.sendto(b"x", ("127.0.0.1", 9))
+        with pytest.raises(AssertionError, match="no network"):
+            sock.sendmsg([b"x"], [], 0, ("127.0.0.1", 9))
+
+
 def test_the_hosted_api_over_http_is_refused_before_any_key_is_read(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, no_network: None,
 ) -> None:
     """http://integrate.api.nvidia.com would send NVIDIA_API_KEY in clear text: bad input from
     the input checks, before the key is read (the key readers fail when called) or a name is
-    resolved (sockets are blocked)."""
-    def no_network(*args: object, **kwargs: object) -> None:
-        raise AssertionError("no network in this test")
-
+    resolved (sockets are blocked), also in a spelling the name lookup reads as that host
+    (full-width letters, an ideographic full stop). --allow-plain-http-key does not change that,
+    and a percent-encoded final dot is bad input as well."""
     def no_key(*args: object, **kwargs: object) -> None:
         raise AssertionError("the key was read before the URL was refused")
 
-    monkeypatch.setattr(socket, "getaddrinfo", no_network)
-    monkeypatch.setattr(socket, "create_connection", no_network)
     monkeypatch.setattr(nsc, "read_key", no_key)
     monkeypatch.setattr(nimsmoke, "read_key", no_key)
+    spelled = f"{wide('integrate')}.api\u3002nvidia.com"
     for argv in (["--url", "http://integrate.api.nvidia.com/v1"],
                  ["--url", "HTTP://Integrate.API.nvidia.com."],
                  ["--url", "https://integrate.api.nvidia.com/v1", "--health-url",
-                  "http://integrate.api.nvidia.com"]):
+                  "http://integrate.api.nvidia.com"],
+                 ["--url", "http://integrate.api.nvidia.com/v1", "--allow-plain-http-key"],
+                 ["--url", f"http://{spelled}/v1", "--allow-plain-http-key"]):
         args = nimsmoke.build_parser().parse_args(["run", *argv])
         with pytest.raises(nsc.ScriptError) as info:
             nimsmoke.validate(args)
         assert (info.value.code, info.value.exit_code) == ("bad_input", nsc.EXIT_INPUT), argv
         assert "https://integrate.api.nvidia.com" in info.value.fix
+    args = nimsmoke.build_parser().parse_args(
+        ["run", "--url", "http://integrate.api.nvidia.com%2E/v1", "--allow-plain-http-key"])
+    with pytest.raises(nsc.ScriptError) as info:
+        nimsmoke.validate(args)
+    assert info.value.code == "bad_input" and "percent-encoding" in info.value.message
     assert nsa.from_url("https://integrate.api.nvidia.com/v1").place == "hosted"
+    assert nsa.from_url(f"https://{spelled}/v1").place == "hosted"
     with pytest.raises(nsc.ScriptError):
         nsa.from_url("http://integrate.api.nvidia.com:80/v1")
 
 
-def test_a_key_over_plain_http_to_another_host_is_warned_about() -> None:
-    """A key sent over http to a host that is not this machine is named in facts.warnings;
-    loopback (Docker, a port-forward) and https are not. A health URL on another host or port
-    gets neither the key (test_a_health_url_elsewhere_never_gets_the_key) nor a warning."""
-    args = nimsmoke.build_parser().parse_args(["run", "--url", "http://gateway.example.com"])
+def test_a_key_over_plain_http_to_another_host_is_refused_unless_allowed() -> None:
+    """A key that would go over plain http to a host that is not this machine stops the run
+    (key_over_plain_http, exit 2); --allow-plain-http-key lets it go, and the run keeps the
+    warning. This machine (the name localhost, 127.0.0.0/8 and ::1, also as 127.1 or
+    ::ffff:127.0.0.1, and 0.0.0.0 or ::, which connect to it; so a port-forward, and a Docker
+    port published on all addresses or on loopback) and https are neither refused nor warned
+    about. A *.localhost name or a host with a final dot is another host here: the resolver may
+    look it up in DNS. The key goes only to the URL's scheme, host and port, so a health URL on
+    another host, which gets no key (test_a_health_url_elsewhere_never_gets_the_key), is never
+    the reason for a refusal."""
     cases = [
-        (nsa.from_url("http://gateway.example.com:8000", "http://10.0.0.7:8001"),
-         ["gateway.example.com"]),
+        (nsa.from_url("http://gateway.example.com:8000", "http://192.0.2.7:8001"),
+         "gateway.example.com"),
         (nsa.from_url("http://gateway.example.com:8000", "http://gateway.example.com:8000/h"),
-         ["gateway.example.com"]),
-        (nsa.from_url("https://gateway.example.com", "http://10.0.0.7:8001"), []),
-        (nsa.from_url("http://127.0.0.1:8000"), []),
-        (nsa.from_url("https://gateway.example.com"), []),
+         "gateway.example.com"),
+        (nsa.from_url("HTTP://Gateway.Example.com.:8000"), "gateway.example.com."),
+        (nsa.from_url("http://192.0.2.7:8000/v1"), "192.0.2.7"),
+        (nsa.from_url("http://[2001:db8::5]:8000"), "2001:db8::5"),
+        (nsa.from_url("http://[::ffff:192.0.2.7]:8000"), "::ffff:192.0.2.7"),
+        (nsa.from_url("http://gw.localhost:8000"), "gw.localhost"),
+        (nsa.from_url("http://localhost.:8000"), "localhost."),
+        (nsa.from_url("http://127.0.0.1.:8000"), "127.0.0.1."),
+        (nsa.from_url("http://127.1.:8000"), "127.1."),
+        (nsa.from_url("https://gateway.example.com", "http://192.0.2.7:8001"), None),
+        (nsa.from_url("http://127.0.0.1:8000", "http://192.0.2.7:8001"), None),
+        (nsa.from_url("http://127.8.9.10:8000"), None),
+        (nsa.from_url("http://127.1:8000"), None),
+        (nsa.from_url("http://localhost:8000"), None),
+        (nsa.from_url("http://LOCALHOST:8000"), None),
+        (nsa.from_url("http://[::1]:8000"), None),
+        (nsa.from_url("http://[::ffff:127.0.0.1]:8000"), None),
+        (nsa.from_url("http://0.0.0.0:8000"), None),
+        (nsa.from_url("http://[::]:8000"), None),
+        (nsa.from_url("https://gateway.example.com"), None),
     ]
-    for access, hosts in cases:
-        run = nimsmoke.Run(args)
-        run.access = access
-        run.warn_cleartext()
-        assert len(run.warnings) == len(hosts)
-        for warning, host in zip(run.warnings, hosts, strict=True):
-            assert f"to {host} over plain http" in warning and "https" in warning
+    for allow in ([], ["--allow-plain-http-key"]):
+        args = nimsmoke.build_parser().parse_args(["run", "--url", "http://gateway.example.com",
+                                                   *allow])
+        for access, host in cases:
+            run = nimsmoke.Run(args)
+            run.access = access
+            if host is None:
+                run.check_cleartext()
+                assert run.warnings == [], access.url
+            elif not allow:
+                with pytest.raises(nsc.ScriptError) as info:
+                    run.check_cleartext()
+                error = info.value
+                assert (error.code, error.exit_code) == ("key_over_plain_http", nsc.EXIT_INPUT)
+                assert f"to {host} over plain http" in error.message and run.warnings == []
+                assert "https://" in error.fix and "loopback" in error.fix
+                assert error.fix.endswith("add --allow-plain-http-key")
+            else:
+                run.check_cleartext()
+                assert len(run.warnings) == 1, access.url
+                assert f"to {host} over plain http (--allow-plain-http-key)" in run.warnings[0]
+                assert "use an https URL" in run.warnings[0]
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1%2Egw.example.com:8000",
+                                 "http://0.0.0.0%2Egw.example.com:8000",
+                                 "http://localhost%2Egw.example.com:8000",
+                                 "http://gw%2Elocalhost:8000"])
+def test_a_percent_encoded_host_is_refused_before_any_name_is_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    no_network: None, url: str,
+) -> None:
+    """urllib decodes a percent-encoded host before it connects, so 127.0.0.1%2Egw.example.com
+    is the name 127.0.0.1.gw.example.com, which DNS may send anywhere. The URL is bad input
+    before the key is read or a name is looked up (sockets fail when used), with or without
+    --allow-plain-http-key. Behind that check, nsc.is_loopback and key_in_clear read the host
+    as the connection does, so such a host is never this machine."""
+    def no_key(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the key was read before the URL was refused")
+
+    monkeypatch.setattr(nsc, "read_key", no_key)
+    monkeypatch.setenv("SMOKE_KEY", kit.fake_token())
+    for extra in ([], ["--allow-plain-http-key"]):
+        code, payload, _ = run_main(monkeypatch, capsys, "--url", url, "--api-key-env",
+                                    "SMOKE_KEY", "--out", str(tmp_path / "out"), *extra)
+        assert (code, payload["errors"][0]["code"]) == (2, "bad_input"), payload
+        assert "percent-encoding" in payload["errors"][0]["message"]
+    assert not (tmp_path / "out").exists()
+    assert nimsmoke.key_in_clear(url)
+    assert nsc.is_loopback(url) is url.startswith("http://gw%2E")  # gw.localhost skips the proxy
+
+
+@pytest.mark.parametrize("url", ["http://gateway.example.com:8000", "http://192.0.2.7:8000/v1",
+                                 "http://[2001:db8::5]:8000", "http://gw.localhost:8000"])
+def test_a_key_over_plain_http_is_refused_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    no_network: None, url: str,
+) -> None:
+    """A run, or a dry run, with a key and a plain http URL of another host stops with
+    key_over_plain_http (exit 2, ask the user) before any name is looked up or any connection
+    made (sockets fail when used): nothing is sent or written, and the key is in no output."""
+    key = kit.fake_token()
+    monkeypatch.setenv("SMOKE_KEY", key)
+    for extra in ([], ["--dry-run"]):
+        code, payload, stderr = run_main(
+            monkeypatch, capsys, "--url", url, "--api-key-env", "SMOKE_KEY", "--out",
+            str(tmp_path / "out"), *extra,
+        )
+        assert (code, payload["state"], payload["next"]) == (2, "input", "ask_user")
+        error = payload["errors"][0]
+        assert error["code"] == "key_over_plain_http"
+        assert "over plain http" in error["message"] and "before any request" in error["message"]
+        assert error["fix"].endswith("--allow-plain-http-key"), error["fix"]
+        assert payload["facts"]["access"]["auth"] == "bearer from $SMOKE_KEY"
+        assert key not in json.dumps(payload) + stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_flag_sends_the_key_over_plain_http_and_the_run_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The fake NIM stands for a host that is not this machine (key_in_clear says so for every
+    URL). Without --allow-plain-http-key it gets no request; with the flag every request
+    carries the key and the warning is in facts.warnings, results.json and report.md; a run with
+    no key is never refused, as it sends nothing secret."""
+    monkeypatch.setattr(nimsmoke, "key_in_clear", lambda url: True)
+    key = kit.fake_token()
+    monkeypatch.setenv("SMOKE_KEY", key)
+    with kit.FakeNim(LLAMA) as nim:
+        keyed = ["--url", nim.url, "--api-key-env", "SMOKE_KEY", "--checks", "health,models,chat"]
+        code, payload, _ = run_main(monkeypatch, capsys, *keyed, "--out",
+                                    str(tmp_path / "refused"))
+        assert (code, payload["errors"][0]["code"]) == (2, "key_over_plain_http")
+        assert nim.requests == [] and not (tmp_path / "refused").exists()
+        out = tmp_path / "allowed"
+        code, payload, stderr = run_main(monkeypatch, capsys, *keyed, "--allow-plain-http-key",
+                                         "--out", str(out))
+        assert (code, payload["state"]) == (0, "passed"), payload
+        assert nim.posts() and all(
+            seen.headers.get("authorization") == f"Bearer {key}" for seen in nim.requests)
+        nim.reset()
+        code, plain, _ = run_main(monkeypatch, capsys, "--url", nim.url, "--checks",
+                                  "health,models,chat", "--out", str(tmp_path / "nokey"))
+        assert (code, plain["state"]) == (0, "passed"), plain
+        assert nim.posts() and all("authorization" not in s.headers for s in nim.requests)
+    warning = ("The key goes to 127.0.0.1 over plain http (--allow-plain-http-key), so anyone "
+               "on the network path can read it; use an https URL.")
+    assert warning in payload["facts"]["warnings"] and warning in stderr
+    assert warning in json.loads((out / "results.json").read_text(encoding="utf-8"))["warnings"]
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert f"## Warnings\n\n- {warning}" in report
+    assert kit.files_containing(out, key) == [] and key not in json.dumps(payload)
+    assert not any("plain http" in text for text in plain["facts"]["warnings"])
+
+
+def test_the_flag_keeps_its_warning_when_the_run_stops_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A gateway in front of several models stops the run while it finds the model
+    (model_ambiguous), after the key went out over plain http and before any result is
+    written: facts.warnings still names that send. The fake NIM stands for the gateway."""
+    monkeypatch.setattr(nimsmoke, "key_in_clear", lambda url: True)
+    key = kit.fake_token()
+    monkeypatch.setenv("SMOKE_KEY", key)
+    with kit.FakeNim(LLAMA, extra_models=("meta/llama-3.3-70b-instruct",)) as nim:
+        code, payload, _ = run_main(monkeypatch, capsys, "--url", nim.url, "--api-key-env",
+                                    "SMOKE_KEY", "--allow-plain-http-key", "--out",
+                                    str(tmp_path / "out"))
+        assert nim.requests and all(
+            seen.headers.get("authorization") == f"Bearer {key}" for seen in nim.requests)
+    assert (code, payload["errors"][0]["code"]) == (3, "model_ambiguous"), payload
+    assert [text for text in payload["facts"]["warnings"] if "plain http" in text] == [
+        "The key goes to 127.0.0.1 over plain http (--allow-plain-http-key), so anyone on the "
+        "network path can read it; use an https URL."]
+    assert not (tmp_path / "out").exists() and key not in json.dumps(payload)
+
+
+def test_a_key_over_plain_http_from_docker_is_refused_like_any_other_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    no_network: None,
+) -> None:
+    """--docker is treated like any other URL. A remote daemon (DOCKER_HOST tcp://) stops the
+    run with docker_remote (exit 3) before docker runs, with or without the flag; with a key its
+    fix says that the --url it names is plain http to that host, refused with a key unless the
+    user agrees to the flag, and prefers the Docker host. A container that publishes its port
+    on one address that is not loopback gives that URL, refused too, after only the read-only
+    docker reads and before any request."""
+    key = kit.fake_token()
+    record = kit.docker_container("llama", f"nvcr.io/nim/{LLAMA}:2.1.5", host_port=8008,
+                                  host_ip="192.0.2.100")
+    tools = kit.make_fake_tools(tmp_path, docker_fixtures={
+        "container inspect llama": record, "context inspect": kit.docker_context()})
+    for allow in ([], ["--allow-plain-http-key"]):
+        code, payload, _ = kit.run_cli(
+            "nimsmoke.py", "run", "--docker", "llama", "--api-key-env", "SMOKE_KEY", *allow,
+            "--out", str(tmp_path / "remote"),
+            env=tools.env({"DOCKER_HOST": "tcp://192.0.2.5:2376", "SMOKE_KEY": key}),
+        )
+        assert (code, payload["errors"][0]["code"]) == (3, "docker_remote"), payload
+        fix = payload["errors"][0]["fix"]
+        assert "--url" in fix and "http://192.0.2.5:8000" in fix and "Docker host" in fix
+        assert "key_over_plain_http" in fix and "the key stays on loopback" in fix
+        assert fix.endswith("only when the user agrees, add --allow-plain-http-key"), fix
+        assert nsc.MASK not in fix and tools.calls() == []
+    code, payload, _ = kit.run_cli(
+        "nimsmoke.py", "run", "--docker", "llama", "--out", str(tmp_path / "remote"),
+        env=tools.env({"DOCKER_HOST": "tcp://192.0.2.5:2376"}),
+    )
+    assert (code, payload["errors"][0]["code"]) == (3, "docker_remote"), payload
+    assert "key_over_plain_http" not in payload["errors"][0]["fix"]
+    monkeypatch.setenv("SMOKE_KEY", key)
+    code, payload, _ = run_main(monkeypatch, capsys, "--url", "http://192.0.2.5:8000",
+                                "--api-key-env", "SMOKE_KEY", "--out", str(tmp_path / "url"))
+    assert (code, payload["errors"][0]["code"]) == (2, "key_over_plain_http")
+    assert "Docker host" in payload["errors"][0]["fix"]
+    monkeypatch.setenv("PATH", str(tools.bin))
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    code, payload, _ = run_main(monkeypatch, capsys, "--docker", "llama", "--api-key-env",
+                                "SMOKE_KEY", "--out", str(tmp_path / "local"))
+    assert (code, payload["errors"][0]["code"]) == (2, "key_over_plain_http"), payload
+    assert payload["facts"]["url"] == "http://192.0.2.100:8008"
+    tools.assert_read_only()
+    assert [argv[:2] for argv in tools.argvs("docker")] == [["context", "inspect"],
+                                                            ["container", "inspect"]]
+    assert not any((tmp_path / name).exists() for name in ("remote", "url", "local"))
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")

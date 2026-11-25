@@ -18,7 +18,7 @@ the scripts changes where requests go or which programs run. The settings of Pyt
 | methods and routes | `GET` on `/v1/health/live`, `/v1/health/ready`, `/health`, `/v1/models`, `/v1/models/ID` (hosted), `/v1/version`, `/v1/metadata`; `POST` on `/v1/chat/completions` only |
 | request fields | the allow-list in `scripts/nsc_checks.py` (`REQUEST_FIELDS`); never `nvext`, `guided_*`, `chat_template` or `structured_outputs` |
 | redirects | never followed: a 3xx is reported as `redirect_refused`, and the host it names gets no request |
-| key | sent as `Authorization: Bearer`, added unredirected, only to the scheme, host and port of the user's URL, with the host as written (`gw.example.com.`, with a final dot, is another host than `gw.example.com`): a `--health-url` (or a published `NIM_HEALTH_PORT`) on another host, port or scheme gets its health `GET`s without it; `http://integrate.api.nvidia.com` is refused (`bad_input`) before the key is read, and a key sent over plain `http://` to a host that is not this machine is named in `facts.warnings` |
+| key | sent as `Authorization: Bearer`, added unredirected, only to the scheme, host and port of the user's URL, with the host as written (`gw.example.com.`, with a final dot, is another host than `gw.example.com`): a `--health-url` (or a published `NIM_HEALTH_PORT`) on another host, port or scheme gets its health `GET`s without it; `http://integrate.api.nvidia.com`, in any spelling the name lookup reads as it, is refused (`bad_input`) before the key is read, and so is a host with a `%` (percent-encoding), which the connection would decode into another name; a key that would go over plain `http://` to a host that is not this machine (the name `localhost`, 127.x, `::1`, a port-forward, and `0.0.0.0` or `::`, which connect to it; not a `*.localhost` name or a host with a final dot, which the resolver may look up in DNS) stops the run before any request (`key_over_plain_http`, exit 2), unless the user agreed to `--allow-plain-http-key`, and then the warning is in `facts.warnings` however the run ends, and in `results.json` and `report.md` when it writes them |
 | other hosts | none: no telemetry, no update check, no download, no NGC or registry request |
 | the target URL | taken only from the command line, never from an environment variable |
 
@@ -149,11 +149,15 @@ are opened only in `nsc_common.open_url`, programs start only in `nsc_access.run
 environment variables read are the ones in the table above. At run time it checks that a
 redirect is not followed, that the key never reaches another host or any output (also when the
 endpoint echoes it across a cut), that a `--health-url` on another port, or on the same host
-with a final dot, gets no key, that `http://` to the hosted API is refused, that a key passed as
-a value or after a short form of a flag (`--api-key=KEY`) is refused, that a key too short to be
-masked is refused, that `--out` refuses a shared folder, that JSON nested too deeply or a model
-id that is not text never ends a run, and that the scripts run under `python3 -I`. It also
-checks that no case in `evals/evals.json` holds a key-shaped value.
+with a final dot, gets no key, that `http://` to the hosted API is refused, that a
+percent-encoded host is refused before any name is looked up, that a key over plain `http://` to
+another host (also one `--docker` gives, a `*.localhost` name or a host with a final dot) stops
+the run before any request unless `--allow-plain-http-key` is given, which keeps the warning
+however the run ends, that a key passed as a value or after a short form of a flag
+(`--api-key=KEY`) is refused, that a key too short to be masked is refused, that `--out` refuses
+a shared folder, that JSON nested too deeply or a model id that is not text never ends a run,
+and that the scripts run under `python3 -I`. It also checks that no case in `evals/evals.json`
+holds a key-shaped value.
 
 The tests write their runs under pytest's temporary folder. When that folder fails the
 `--out` check (a sandbox or a user namespace can show `/tmp` as owned by `nobody`),

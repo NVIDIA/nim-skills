@@ -521,16 +521,28 @@ class Access:
         }
 
 
+def _lookup_name(url: str) -> str:
+    """The host of a base URL as the name lookup reads it: socket encodes a name with the idna
+    codec, so full-width letters or an ideographic full stop spell the same ASCII name; in lower
+    case and without a final dot."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:  # not a name the codec takes (an empty or a too long label)
+        pass
+    return host.rstrip(".").lower()
+
+
 def from_url(url: str, health_url: str | None = None) -> Access:
     """A URL as given (nsc_common.normalize_base: http or https, no user:pass@, a trailing / and
-    /v1 trimmed). place "hosted" when the host is integrate.api.nvidia.com, which has no
-    /v1/health routes; else "url". ScriptError bad_input (exit 2) for a bad URL, and for the
-    hosted host over http: its key would cross the network in clear text."""
+    /v1 trimmed). place "hosted" when the host is integrate.api.nvidia.com, in any spelling the
+    name lookup reads as it (_lookup_name), which has no /v1/health routes; else "url".
+    ScriptError bad_input (exit 2) for a bad URL, and for the hosted host over http: its key
+    would cross the network in clear text."""
     base = nsc.normalize_base(url)
     health = nsc.normalize_base(health_url) if health_url else base
     for given in (base, health):
-        parts = urllib.parse.urlsplit(given)
-        if (parts.hostname or "").rstrip(".").lower() == HOSTED_HOST and parts.scheme != "https":
+        if _lookup_name(given) == HOSTED_HOST and urllib.parse.urlsplit(given).scheme != "https":
             raise nsc.ScriptError(
                 "bad_input",
                 f"{HOSTED_HOST} takes https only; an http:// URL would send its key in clear "
@@ -538,8 +550,7 @@ def from_url(url: str, health_url: str | None = None) -> Access:
                 f"Pass --url https://{HOSTED_HOST}/v1",
                 nsc.EXIT_INPUT,
             )
-    host = (urllib.parse.urlsplit(base).hostname or "").rstrip(".").lower()
-    if host == HOSTED_HOST:
+    if _lookup_name(base) == HOSTED_HOST:
         notes = [
             "The NVIDIA API catalog: it has no /v1/health routes, and /v1/models lists the "
             "whole catalog, not one served model."
@@ -637,29 +648,38 @@ def _local_endpoint(endpoint: str) -> bool:
     return endpoint.startswith(("unix://", "npipe://"))
 
 
-def _docker_remote(endpoint: str, where: str) -> nsc.ScriptError:
+def _docker_remote(endpoint: str, where: str, keyed: bool = False) -> nsc.ScriptError:
+    """docker_remote. With a key (`keyed`), the fix also says that the http:// URL it names would
+    send the key over the network, which key_over_plain_http refuses unless the user agrees. The
+    flag ends the text: the masker reads the word after a flag whose name holds "key" as a key."""
     shown = nsc.clip(nsc.strip_userinfo(endpoint), MAX_SHOWN)
     try:
         host = urllib.parse.urlsplit(shown).hostname or "HOST"
     except ValueError:
         host = "HOST"
+    fix = (f"Pass --url with the address where the NIM answers, for example http://{host}:8000 "
+           "(ask the user for the published port), or run the check on the Docker host")
+    if keyed:
+        fix += ("; with --api-key-env, that http:// URL would send the key over the network "
+                "unencrypted and stops with key_over_plain_http: prefer the Docker host, where "
+                "the key stays on loopback, or leave the key out (a NIM checks none); only when "
+                "the user agrees, add --allow-plain-http-key")
     return nsc.ScriptError(
         "docker_remote",
         f"{where} points to a remote Docker daemon ({shown}): the container's published port is "
         "on that host, not on this machine",
-        f"Pass --url with the address where the NIM answers, for example http://{host}:8000 "
-        "(ask the user for the published port), or run the check on the Docker host",
+        fix,
         nsc.EXIT_PRECONDITION,
     )
 
 
-def _refuse_remote_docker(docker: str) -> None:
+def _refuse_remote_docker(docker: str, keyed: bool = False) -> None:
     host = os.environ.get("DOCKER_HOST", "").strip()
     if host and not _local_endpoint(host):
-        raise _docker_remote(host, "DOCKER_HOST")
+        raise _docker_remote(host, "DOCKER_HOST", keyed)
     endpoint = docker_endpoint(docker)
     if endpoint and not _local_endpoint(endpoint):
-        raise _docker_remote(endpoint, "The active Docker context")
+        raise _docker_remote(endpoint, "The active Docker context", keyed)
 
 
 def _docker_error(proc: subprocess.CompletedProcess[str], what: str) -> nsc.ScriptError:
@@ -739,7 +759,7 @@ def _require_running(name: str, info: dict[str, Any]) -> None:
         )
 
 
-def from_docker(name: str) -> Access:
+def from_docker(name: str, *, keyed: bool = False) -> Access:
     """The URL of a NIM container on this machine, from one `docker container inspect NAME`.
 
     The API port is NIM_SERVER_PORT (default 8000); health moves to NIM_HEALTH_PORT when set;
@@ -748,8 +768,9 @@ def from_docker(name: str) -> Access:
     no port table, `docker port NAME` is read instead. Only the four NIM_ENV variables are read
     from the container's environment, which may hold an NGC key; nothing else is kept.
     ScriptError: bad_input (exit 2) for a bad name; docker_remote (DOCKER_HOST or the active
-    context names a remote daemon), tool_missing, target_not_found, container_not_running
-    (stopped, restarting or paused) and port_not_published (exit 3); docker_failed (exit 4)."""
+    context names a remote daemon; its fix speaks of the key when `keyed`), tool_missing,
+    target_not_found, container_not_running (stopped, restarting or paused) and
+    port_not_published (exit 3); docker_failed (exit 4)."""
     if not isinstance(name, str) or not CONTAINER.fullmatch(name):
         raise nsc.ScriptError(
             "bad_input",
@@ -758,7 +779,7 @@ def from_docker(name: str) -> Access:
             nsc.EXIT_INPUT,
         )
     docker = tool("docker")
-    _refuse_remote_docker(docker)
+    _refuse_remote_docker(docker, keyed)
     info = _inspect_container(docker, name)
     config = _dict(info.pop("Config", None))
     env = _env_values(config.pop("Env", None))  # the rest of the environment is dropped here

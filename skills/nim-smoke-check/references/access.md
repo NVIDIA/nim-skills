@@ -45,8 +45,20 @@ Never guess the context or the namespace; ask. The script never uses the current
   there says so in the health result. The host counts as written: `gw.example.com.`, with a
   final dot, is another host than `gw.example.com`.
 - No redirect is followed. A 3xx is reported, and the host it names gets no request.
-- A key sent over plain `http://` to a host that is not this machine is named in
-  `facts.warnings`: anyone on the network path can read it. Use an `https://` URL.
+- Over plain `http://`, which anyone on the network path can read, a key goes only to this
+  machine: the name `localhost`, 127.x (also as `127.1` and the other forms the resolver
+  takes), `::1`, a port-forward, and `0.0.0.0` or `::`, which connect to this machine. A
+  `*.localhost` name or a host with a final dot (`127.0.0.1.`) is not one: the resolver may
+  look it up in DNS. To any other host the run stops before any request with
+  `key_over_plain_http` (exit 2), also for a `--docker` port published on one address that is
+  not loopback (the URL names that address). Use an `https://` URL, or run the check on the
+  machine that serves the endpoint, with a loopback URL. For a private gateway that answers
+  only plain http, the user can agree to `--allow-plain-http-key`: the key is sent, and the
+  warning is in `facts.warnings` however the run ends, and in `results.json` and `report.md`
+  when it writes them. A run with no key sends nothing secret and needs no flag.
+- A host with a `%` (percent-encoding) is refused (`bad_input`): the connection decodes it, so
+  `127.0.0.1%2Egw.example.com` would reach the name `127.0.0.1.gw.example.com`. Only an IPv6
+  zone keeps its `%` (`[fe80::1%25eth0]`).
 - A loopback URL (`localhost`, `127.0.0.1` and the rest of 127.x, also in the short or numeric
   forms the resolver takes, such as `127.1` or `2130706433`, `::1`, a port-forward) never goes
   through `HTTP_PROXY`. Other URLs use the environment's proxy settings. Each URL decides for
@@ -54,8 +66,8 @@ Never guess the context or the namespace; ask. The script never uses the current
   so a host it reaches directly, such as a container IP, belongs in `NO_PROXY`.
 
 A NIM does not check client keys: its API reference sets `api_key="not-used"` and says NIM does
-not validate the `x-api-key` header. So a bearer token belongs to a gateway in front of the NIM,
-and sending one to a bare NIM is harmless. A gateway can also:
+not validate the `x-api-key` header. So a bearer token belongs to a gateway in front of the NIM:
+a bare NIM ignores one and needs no `--api-key-env`. A gateway can also:
 - route only the inference paths, so a 404 on `/v1/health/*` does not prove the NIM is down;
 - cut long requests: "Also check any proxy timeout between the client and the service".
 
@@ -115,8 +127,11 @@ only `NIM_SERVER_PORT` (default 8000), `NIM_HEALTH_PORT`, `NIM_SSL_MODE` and
   `health_port_not_reached` (exit 3). Pass `--health-url` with an address that reaches the port.
 - **Remote daemon.** When `DOCKER_HOST`, or the active context (`docker context inspect`), names
   anything other than a local `unix://` or `npipe://` socket, the port is on that host. The
-  script stops with `docker_remote` (exit 3): pass `--url http://HOST:PORT`, or run the check on
-  the Docker host.
+  script stops with `docker_remote` (exit 3) before it reads the container, with or without
+  `--allow-plain-http-key`: pass `--url http://HOST:PORT`, or run the check on the Docker host.
+  With `--api-key-env`, the fix also says that this `http://` URL sends the key to another host,
+  so it stops with `key_over_plain_http` unless the user agrees to the flag; on the Docker host
+  the key stays on loopback.
 - **Older inspect output.** When the record has no port table, `docker port NAME` is read
   (`8000/tcp -> 0.0.0.0:8005`, `8000/tcp -> [::]:8005`). If docker fails or times out there, the
   run stops with `docker_failed` (exit 4), not `port_not_published`.
@@ -249,6 +264,7 @@ but `config get-contexts` names `--context CTX -n NS`. Anything else is refused 
 |---|---|---|---|
 | `bad_input` | 2 | a bad container name, target, context, namespace or URL; `http://` to the hosted API; a key variable that is not set or holds a key shorter than 6 characters, or a hosted run of chat checks with no key | fix the flag; for a key, ask the user to export it |
 | `concurrency_too_high` | 2 | `--concurrency` above 8, or above 4 on the hosted API | a lower value; a load test is `nim-benchmark`'s |
+| `key_over_plain_http` | 2 | a key would go over plain `http://` to a host that is not this machine, without `--allow-plain-http-key`; nothing is sent | tell the user the risk; an `https://` URL, or a run on the machine that serves the endpoint; the flag only when the user agrees |
 | `tool_missing` | 3 | no `kubectl` or `docker` in an absolute `PATH` folder | install it, or pass `--url` |
 | `docker_remote` | 3 | the Docker daemon is on another host | `--url http://HOST:PORT` |
 | `target_not_found` | 3 | no such container, NIMService, Service, release or pod (for `pod/NAME`, after `--wait-ready S`, when given); a Service with no selector or no TCP port | check the name and namespace with the user |

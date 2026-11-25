@@ -455,10 +455,19 @@ def _bad_url(message: str, fix: str = BASE_URL_FIX) -> ScriptError:
     return ScriptError("bad_input", message, fix, EXIT_INPUT)
 
 
+def _ipv6_zone(host: str) -> bool:
+    """Whether `host` is an IPv6 address with a zone (fe80::1%eth0)."""
+    try:
+        return ipaddress.IPv6Address(host).scope_id is not None
+    except ValueError:
+        return False
+
+
 def normalize_base(url: str) -> str:
     """The base URL that the scripts append /v1/... to: http or https only, no user:pass@, no
-    query or fragment; the surrounding white space, the trailing "/" and one trailing "/v1" are
-    removed (https://integrate.api.nvidia.com/v1 -> https://integrate.api.nvidia.com).
+    query or fragment, no percent-encoded host (only an IPv6 zone, [fe80::1%25eth0]); the
+    surrounding white space, the trailing "/" and one trailing "/v1" are removed
+    (https://integrate.api.nvidia.com/v1 -> https://integrate.api.nvidia.com).
     ScriptError bad_input (exit 2) otherwise. An error never shows the URL as given, as it may
     hold a password; at most its scheme and host."""
     text = url.strip() if isinstance(url, str) else ""
@@ -486,6 +495,16 @@ def normalize_base(url: str) -> str:
         raise _bad_url(f"the URL has a bad port or host: {exc}") from exc
     if not host:
         raise _bad_url("the URL names no host")
+    # urllib.request decodes the host before it connects, so with a % the host checked here
+    # is not the one reached: 127.0.0.1%2Egw.example.com is the name 127.0.0.1.gw.example.com.
+    # Only an IPv6 address with a zone keeps its % once decoded ([fe80::1%25eth0]).
+    if "%" in host and not _ipv6_zone(urllib.parse.unquote(host)):
+        raise _bad_url(
+            "the host of the URL holds a % (percent-encoding), which the connection decodes "
+            "into another host name",
+            "Pass --url with the host written out, without percent-encoding, for example "
+            "http://127.0.0.1:8000 or https://gw.example.com",
+        )
     if parts.query or parts.fragment:
         where = f"{scheme}://{host}" + (f":{port}" if port else "")
         raise _bad_url(f"the URL of {where} has a query or a fragment (? or #)")
@@ -511,24 +530,33 @@ def _legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
         return None
 
 
+def connect_host(url: str) -> str:
+    """The host a request to `url` connects to, as urllib reads it: without brackets,
+    percent-decoded (urllib.request decodes the host, so 127.0.0.1%2Egw.example.com is the name
+    127.0.0.1.gw.example.com, not an address) and in lower case; "" when the URL has no host or
+    cannot be read."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return ""
+    return urllib.parse.unquote(host or "").lower()
+
+
 def is_loopback(url: str) -> bool:
     """Whether the URL's host is this machine, by name or address, without a DNS lookup:
     localhost (and *.localhost), 127.0.0.0/8, ::1 (also as ::ffff:127.x.x.x), and the unspecified
     0.0.0.0 and ::, which reach this host too; an IPv4 address also in the short, decimal, octal
-    or hex forms the connection accepts (127.1, 2130706433, 0x7f000001). A port-forward URL is
-    loopback."""
-    try:
-        host = urllib.parse.urlsplit(url).hostname
-    except ValueError:
-        return False
+    or hex forms the connection accepts (127.1, 2130706433, 0x7f000001). The host is read as the
+    connection reads it (connect_host), and only an IPv6 literal has a zone (::1%lo). A
+    port-forward URL is loopback."""
+    host = connect_host(url).rstrip(".")
     if not host:
         return False
-    host = host.rstrip(".").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return True
     address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
     try:
-        address = ipaddress.ip_address(host.split("%", 1)[0])
+        address = ipaddress.ip_address(host.split("%", 1)[0] if ":" in host else host)
     except ValueError:
         address = _legacy_ipv4(host)
         if address is None:

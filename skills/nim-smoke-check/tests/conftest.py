@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Put the skill's scripts/ and tests/ folders on sys.path, register the `network` mark, and stop
-the run at once when pytest's temporary folder fails the scripts' private-folder check."""
+"""Put the skill's scripts/ and tests/ folders on sys.path, register the `network` mark, give
+the `no_network` fixture, and stop the run at once when pytest's temporary folder fails the
+scripts' private-folder check."""
 
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 
@@ -23,6 +25,28 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "network: calls a live endpoint; opt-in, never part of the offline run"
     )
+
+
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any name lookup (getaddrinfo, gethostbyname, getnameinfo, a reverse lookup of an
+    address other than 127.0.0.1 or ::1) and anything sent out (create_connection, connect
+    or sendto on any socket) fails the test: no request leaves this process. A local fake
+    server still starts: HTTPServer.server_bind looks up the name of its own 127.0.0.1."""
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("no network in this test")
+
+    def local_name(address: str) -> tuple[str, list[str], list[str]]:
+        if address not in ("127.0.0.1", "::1"):
+            raise AssertionError("no network in this test")
+        return "localhost", [], [address]
+
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "getnameinfo",
+                 "create_connection"):
+        monkeypatch.setattr(socket, name, refuse)
+    monkeypatch.setattr(socket, "gethostbyaddr", local_name)
+    for name in ("connect", "connect_ex", "sendto", "sendmsg"):  # sendmsg: POSIX only
+        monkeypatch.setattr(socket.socket, name, refuse, raising=False)
 
 
 def private_temp_problem(base: Path) -> str | None:
