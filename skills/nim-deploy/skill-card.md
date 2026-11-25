@@ -7,16 +7,16 @@ This skill is ready for commercial/non-commercial use. <br>
 NVIDIA <br>
 
 ### License/Terms of Use: <br>
-CC-BY-4.0 AND Apache 2.0 <br>
+CC-BY-4.0 AND Apache-2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill to deploy, render, apply, check, troubleshoot, stop or clean up an NVIDIA NIM LLM image on a GPU host (Docker) or a Kubernetes cluster (Helm nim-llm chart or NIM Operator), with an explicit approval step, docs check, readiness wait and smoke test. <br>
+Developers and engineers use this skill to deploy, render, apply, check, troubleshoot, stop or clean up an NVIDIA NIM image on a GPU host (Docker) or a Kubernetes cluster (Helm nim-llm chart or NIM Operator), with an explicit user approval step, a docs check, readiness and smoke verification, and guard rules that prevent destructive or secret-leaking commands. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
 
 ## Requirements / Dependencies: <br>
 **Requires API Key or External Credential:** [Yes] <br>
-**Credential Type(s):** [API key, Other [Kubernetes cluster access via kube context]] <br>
+**Credential Type(s):** [API key] <br>
 
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
@@ -25,20 +25,18 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [docker.md](references/docker.md) <br>
-- [kubernetes.md](references/kubernetes.md) <br>
-- [docs-sources.md](references/docs-sources.md) <br>
-- [handoff.md](references/handoff.md) <br>
-- [troubleshooting.md](references/troubleshooting.md) <br>
-- [hook.md](references/hook.md) <br>
+- [Docker target](references/docker.md) <br>
+- [Kubernetes targets: Helm chart nim-llm and NIM Operator](references/kubernetes.md) <br>
+- [Docs to read on every run](references/docs-sources.md) <br>
+- [Deploying from nim-select and nim-tune results](references/handoff.md) <br>
+- [Troubleshooting](references/troubleshooting.md) <br>
+- [Guard hook](references/hook.md) <br>
 - [tune-result.schema.json](references/tune-result.schema.json) <br>
-- [NVIDIA NIM for LLMs documentation](https://docs.nvidia.com/nim/large-language-models/latest/) <br>
-- [NVIDIA NIM Operator documentation](https://docs.nvidia.com/nim-operator/latest/service.html) <br>
 
 
 ## Skill Output: <br>
 **Output Type(s):** [Shell commands, Files, Configuration instructions, Analysis] <br>
-**Output Format:** [Markdown with inline bash code blocks; helper scripts emit one JSON object per call and render Docker run scripts, Helm values and NIM Operator manifests] <br>
+**Output Format:** [JSON objects from helper scripts, rendered Docker run scripts, Helm values and Kubernetes manifests (YAML), and Markdown summaries] <br>
 **Output Parameters:** [1D] <br>
 **Other Properties Related to Output:** [Apply and rollback commands run only after explicit user approval with a token; secret values are never written to commands, files or run state] <br>
 
@@ -49,7 +47,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-23 evaluation tasks (23 positive), 1 attempt per task, each attempt in its own isolated sandbox pod (`k8s-sandbox` environment); dataset digest `sha256:0c59032f31df72fbf7b28f426dab8f9c0d87fbab02eb0030cd5cfe353bd96168` (skill-evaluator-dataset-snapshot/1); evaluator version `1.6.10`; evaluation date 2026-11-25. <br>
+23 evaluation tasks (23 positive), 1 attempt per task, each task attempt run in its own isolated sandbox pod (environment `k8s-sandbox`); evaluator version `1.6.10`, evaluation date 2026-11-25. Each task was also attempted without the skill as a baseline. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -81,38 +79,30 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 81.6% — baseline ran, but no comparable score was available; uplift unavailable | 78.4% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 73.9% → 84.8% (+10.9 points) | 65.2% → 89.1% (+23.9 points) |
-| Correctness | 47.0% → 90.4% (+43.4 points) | 41.7% → 78.3% (+36.6 points) |
-| Discoverability | 86.1% — baseline ran, but no comparable score was available; uplift unavailable | 86.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 33.8% → 53.5% (+19.7 points) | 29.0% → 48.3% (+19.3 points) |
-| Efficiency | 93.3% — baseline ran, but no comparable score was available; uplift unavailable | 89.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 80.5% — baseline ran, but no comparable score was available; uplift unavailable | 78.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 73.9% → 84.8% (+10.9 points) | 71.7% → 93.5% (+21.8 points) |
+| Correctness | 42.6% → 87.0% (+44.4 points) | 45.2% → 80.0% (+34.8 points) |
+| Discoverability | 87.1% — baseline ran, but no comparable score was available; uplift unavailable | 84.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 28.7% → 54.2% (+25.5 points) | 32.4% → 45.1% (+12.7 points) |
+| Efficiency | 89.4% — baseline ran, but no comparable score was available; uplift unavailable | 89.3% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
 Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
 
-### Comparison details
+#### Comparison details
 
 Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.
 
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.6% → 91.5% (-6.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.1% → 92.5% (-4.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
 | codex | Efficiency | Token-only comparison | 89.4% → 88.1% (-1.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
-### Tier Status
-
-| Tier | Purpose | Status | Evidence |
-|---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 117 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 23 task(s) |
-
 ## Skill Version(s): <br>
-0.1.0 (source: frontmatter; git SHA ec31891, committed 2026-11-25) <br>
+0.1.0 (source: frontmatter) <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>
