@@ -47,11 +47,17 @@
  "dgxspark": [
   "2e12:10de"
  ],
+ "gb10": [
+  "2e12:10de"
+ ],
  "gb200": [
   "2941:10de"
  ],
  "gb300": [
   "31c2:10de"
+ ],
+ "geforcertx5080": [
+  "2c02:10de"
  ],
  "gh200120gb": [
   "2342:10de"
@@ -89,6 +95,10 @@
  "h2096gb": [
   "2329:10de"
  ],
+ "h20nvl16": [
+  "230c:10de",
+  "230e:10de"
+ ],
  "h80080gbpcie": [
   "2322:10de"
  ],
@@ -124,6 +134,12 @@
  ],
  "rtxa4000h": [
   "24b1:10de"
+ ],
+ "rtxpro4500blackwell": [
+  "2c31:10de"
+ ],
+ "rtxpro4500blackwellserveredition": [
+  "2c3a:10de"
  ],
  "rtxpro5000": [
   "2bb3:10de"

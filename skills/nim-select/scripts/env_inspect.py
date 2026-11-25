@@ -6,7 +6,9 @@
 
 Builds the Environment object that `fit` reads: GPU groups (PCI id, memory, compute capability,
 count, idle GPUs and, on a host, their indices and the GPUs whose memory use is unknown), driver,
-CPU, memory, disk, Docker GPU access and the namespace GPU quota.
+CPU, memory, disk, Docker GPU access and the namespace GPU quota. A GPU that shares its host's
+memory (the GB10 of DGX Spark, Jetson) gets that memory as its own: the host's total memory, or on
+Kubernetes (GB10) the node's allocatable memory.
 It only runs `nvidia-smi --query-gpu`, `docker context inspect`, `docker info`,
 `kubectl config get-contexts -o name` (it reads the local kubeconfig only), `kubectl get nodes` and
 `kubectl get resourcequota`, each with a timeout. It never pulls, runs or applies anything. The
@@ -52,7 +54,10 @@ IDLE_USED_FRACTION = 0.05  # NIM treats a GPU with at most 5% of its memory in u
 # it. A GPU with no memory size shares it only on evidence: its PCI id (the GB10 of DGX Spark), or
 # a compute capability that only such GPUs have (8.7 Jetson Orin, 11.0 Jetson Thor, 12.1 GB10).
 # Any other GPU with no memory size, such as an H100 whose nvidia-smi shows [N/A], has unknown
-# memory, not the host's.
+# memory, not the host's. On Kubernetes the PCI id alone says it (inspect_k8s): the GB10's
+# nvidia.com/gpu.memory label is missing (GPU Feature Discovery leaves it out when NVML reports no
+# memory), 0, or at most the host's total memory. The Grace superchips (GH200, GB200, GB300) have
+# memory of their own and report it.
 UNIFIED_MEMORY_GPUS = frozenset({"2e12:10de"})
 UNIFIED_MEMORY_CAPABILITIES = frozenset({"8.7", "11.0", "12.1"})
 SMI_FIELDS = (
@@ -65,6 +70,7 @@ _GPU = "nvidia.com/gpu"
 _SHARED = "nvidia.com/gpu.shared"
 _MIG_PREFIX = "nvidia.com/mig-"
 _PRODUCT = "nvidia.com/gpu.product"
+_GPU_MEMORY = "nvidia.com/gpu.memory"
 _QUOTA_GPU = "requests.nvidia.com/gpu"
 
 
@@ -722,7 +728,13 @@ def inspect_k8s(
 ) -> dict[str, Any]:
     """Inspect the GPU nodes of a Kubernetes context and the GPU quota of one namespace. The
     context must be one of the kubeconfig's (context_not_found), checked before any cluster
-    call and before a missing namespace is reported, so the user is asked for both at once."""
+    call and before a missing namespace is reported, so the user is asked for both at once.
+
+    GPU memory comes from the nvidia.com/gpu.memory label, except on a unified-memory GPU
+    (UNIFIED_MEMORY_GPUS), which has no memory of its own. As a host gives such a GPU the
+    host's total memory (nvidia-smi reports none), a node gives it its allocatable memory, the
+    memory a pod can have, whatever the label says: missing, 0 or the node's total memory
+    (condition unified_memory)."""
     if not context:
         raise ns.ScriptError(
             "context_required",
@@ -769,9 +781,10 @@ def inspect_k8s(
     memories: list[float | None] = []
     arches: set[str | None] = set()
     drivers: list[str | None] = []
-    # Per GPU group: its own nodes' CPU counts, memory and CPU architectures. A cluster can mix
-    # Grace (arm64) and x86 GPU nodes, so the cluster-wide values say nothing about one group.
-    group_nodes: dict[tuple[Any, ...], tuple[list[Any], list[Any], set[str | None]]] = {}
+    # Per GPU group: its own nodes' CPU counts, memory (GB, and MiB for a unified-memory GPU) and
+    # CPU architectures. A cluster can mix Grace (arm64) and x86 GPU nodes, so the cluster-wide
+    # values say nothing about one group.
+    group_nodes: dict[tuple[Any, ...], tuple[list[Any], list[Any], list[Any], set[str | None]]] = {}
     for node in nodes.get("items") or []:
         if not isinstance(node, dict):
             continue
@@ -796,7 +809,11 @@ def inspect_k8s(
         if _mig_resource(allocatable):
             counts["mig_mixed"] += 1  # whole GPUs next to MIG slices: the slices are not counted
         product = labels.get(_PRODUCT, "").strip() or None
-        memory = _int_label(labels, "nvidia.com/gpu.memory") if product else None
+        ids = sorted(table.get(normalise_product(product), [])) if product else []
+        unified = bool(ids) and set(ids) <= UNIFIED_MEMORY_GPUS
+        # A unified-memory GPU gets its node's memory below; its label neither counts nor splits
+        # its nodes into groups.
+        memory = _int_label(labels, _GPU_MEMORY) if product and not unified else None
         major = _int_label(labels, "nvidia.com/gpu.compute.major")
         minor = _int_label(labels, "nvidia.com/gpu.compute.minor")
         cc = f"{major}.{minor}" if major is not None and minor is not None else None
@@ -806,6 +823,7 @@ def inspect_k8s(
         mem_q = parse_quantity(allocatable.get("memory"))
         cpus.append(None if cpu_q is None else int(cpu_q))
         memories.append(None if mem_q is None else _gb_from_bytes(int(mem_q)))
+        node_mib = int(mem_q) // 1048576 if mem_q is not None and mem_q > 0 else None
         arches.add(arch)
         drivers.append(driver)
         if product is None:
@@ -815,7 +833,6 @@ def inspect_k8s(
         key = (product, memory, cc, count, driver)
         group = groups.get(key)
         if group is None:
-            ids = sorted(table.get(normalise_product(product), [])) if product else []
             group = {
                 "name": product,
                 "pci_device_id": ids[0] if len(ids) == 1 else None,
@@ -823,7 +840,7 @@ def inspect_k8s(
                 "pci_source": "product-table" if ids else None,
                 "memory_mib": memory,
                 "memory_gb": gb(memory),
-                "unified_memory": False,
+                "unified_memory": unified,
                 "compute_capability": cc,
                 "count": count,
                 "idle": count,
@@ -835,9 +852,12 @@ def inspect_k8s(
             }
             groups[key] = group
         group["node_count"] += 1
-        own_cpus, own_memories, own_arches = group_nodes.setdefault(key, ([], [], set()))
+        own_cpus, own_memories, own_mib, own_arches = group_nodes.setdefault(
+            key, ([], [], [], set())
+        )
         own_cpus.append(cpus[-1])
         own_memories.append(memories[-1])
+        own_mib.append(node_mib)
         own_arches.add(arch)
 
     conditions: list[dict[str, str]] = []
@@ -875,14 +895,15 @@ def inspect_k8s(
                 "Discovery); their GPU model and memory are unknown",
             )
         )
-    for key, (own_cpus, own_memories, own_arches) in group_nodes.items():
+    for key, (own_cpus, own_memories, own_mib, own_arches) in group_nodes.items():
         # A NIM pod needs one node, and one with room is enough: the group records
         # the largest CPU count and memory of its nodes, so a smaller node never hides a larger one,
         # and each node's two values as a pair, since the two largest can be on different nodes.
         # The smallest of each say whether every node has room: a pod that requests only GPUs can
         # be placed on any node with enough of them, of this group or another (the hand-off's
         # `placement`).
-        groups[key].update(
+        group = groups[key]
+        group.update(
             arch=next(iter(own_arches)) if len(own_arches) == 1 else None,
             cpu_count=_largest(own_cpus),
             host_memory_gb=_largest(own_memories),
@@ -890,6 +911,10 @@ def inspect_k8s(
             smallest_cpu_count=_minimum(own_cpus),
             smallest_host_memory_gb=_minimum(own_memories),
         )
+        if group["unified_memory"]:
+            # the smallest of its nodes, as the scheduler can place the pod on any of them
+            pool = _minimum(own_mib)
+            group.update(memory_mib=pool, memory_gb=gb(pool))
     group_list = list(groups.values())
     inferred = sorted({g["name"] for g in group_list if g["pci_source"] == "product-table"})
     if inferred:
@@ -903,7 +928,18 @@ def inspect_k8s(
     unknown = sorted({g["name"] for g in group_list if g["name"] and not g["pci_device_ids"]})
     if unknown:
         conditions.append(condition("pci_unknown", f"No PCI id is known for the product {unknown}"))
-    if len({(g["name"], g["memory_mib"]) for g in group_list}) > 1:
+    shared = sorted({g["name"] for g in group_list if g["unified_memory"]})
+    if shared:
+        conditions.append(
+            condition(
+                "unified_memory",
+                f"GPU memory of {shared} is shared with the node; the VRAM check uses the node's "
+                "allocatable memory, not the nvidia.com/gpu.memory label",
+            )
+        )
+    # A unified-memory GPU's memory is its node's, not part of the GPU type.
+    kinds = {(g["name"], None if g["unified_memory"] else g["memory_mib"]) for g in group_list}
+    if len(kinds) > 1:
         conditions.append(
             condition(
                 "mixed_gpus",

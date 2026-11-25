@@ -420,6 +420,29 @@ def test_pick_keeps_the_first_unknown_when_the_gpu_build_leaves_other_checks_ope
     assert choose.pick(nemotron) == 0
 
 
+def test_a_test_recorded_in_another_image_is_a_note_not_an_open_check() -> None:
+    """tested_in_other_image (fit.TESTED_ELSEWHERE) says where the record of a `tested` profile
+    comes from: like pci_inferred it leaves no check open, so an image whose profile counts as
+    tested on this GPU by another image's record confirms as much as one tested by its own."""
+    carried = ["tested_in_other_image", "vram_not_recorded"]
+    assert choose.open_checks({"reasons": carried}) == ["vram_not_recorded"]
+    checked = [
+        item("2.1.6", "newest", "unknown", tier="agnostic", reasons=["gpu_not_tested", "x"]),
+        item("2.1.5", "older", "unknown", tier="tested", reasons=["tested_in_other_image", "x"]),
+    ]
+    assert choose.pick(checked) == 1
+    assert choose.reason(checked, 1) == (
+        "older version: no image is confirmed to fit, and its profile was tested on this GPU and "
+        "leaves fewer checks open than that of 2.1.6 (2.1.6: fit could not be confirmed "
+        "(gpu_not_tested, x))"
+    )
+    newest = [item("2.1.6", "newest", "unknown", tier="tested", reasons=carried)]
+    assert choose.reason(newest, 0) == (
+        "newest version: no image is confirmed to fit and this one comes first"
+    )
+    assert choose.short_status(newest[0]) == "fit could not be confirmed (vram_not_recorded)"
+
+
 def test_reason_sentences() -> None:
     newest_fits = [item("2.1.4", "newest", "fits")]
     assert choose.reason(newest_fits, 0) == "newest version that fits"
@@ -478,3 +501,21 @@ def test_reason_names_the_repository_of_images_from_another_repo() -> None:
     assert "2.1.4: no profile runs here (x)" in text
     assert "llama-3.1-8b-instruct-dgx-spark:1.1.0: no published profiles" in text
     assert choose.label(checked[1]) == "1.1.0"
+
+
+def test_an_image_without_the_profile_asked_for_is_passed_over_and_named() -> None:
+    """select --profile: an image whose metadata lacks that profile gets no verdict."""
+    lacking = item("2.1.6", "newest", None, metadata="published", error_code="profile_not_found")
+    variant = [lacking, item("1.0", "variant", "fits")]
+    assert choose.pick(variant) == 1
+    assert choose.reason(variant, 1) == (
+        "hardware variant for this GPU; the newest image has no profile with the id asked for "
+        "(--profile)"
+    )
+    older = [lacking, item("2.1.5", "older", "unknown", reasons=["gpu_not_tested"])]
+    assert choose.pick(older) == 1
+    assert choose.reason(older, 1) == (
+        "older version: no image is confirmed to fit and this one comes first (2.1.6: no profile "
+        "with the id asked for (--profile))"
+    )
+    assert choose.pick([lacking]) is None

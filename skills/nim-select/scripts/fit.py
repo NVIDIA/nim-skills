@@ -6,22 +6,29 @@
 
 Pure functions, no I/O: `evaluate(metadata, env, options)` takes a NIM Metadata API document and an
 Environment object (what `nimselect.py inspect --out` saves) and returns the verdict, the
-recommended profile, a shortlist and why every other profile was rejected or left unconfirmed.
+recommended profile, a shortlist, why every other profile was rejected or left unconfirmed, and
+an alternative to offer beside the recommended profile: one with a faster precision (more accurate
+with --prefer accuracy) that was only not tested on this GPU. `faster_fit` finds the profile that
+select offers instead when another image it checked has one that fits with such a precision.
 
 The checks follow the Metadata API "Choose a Profile for Your Hardware" procedure, plus the
 precision limits the NIM runtime applies to GPU-agnostic profiles. An absent VRAM need is unknown,
 never a pass, and so is a profile that was neither built for nor tested on the GPU: the metadata
 screens profiles before the pull, and only the image's `list-model-profiles`, after it, can confirm
 one. An absent host requirement (driver, CPUs, memory, disk) is not checked; `not_recorded` lists
-those that no candidate records. Run directly, this module prints a notice: `nimselect.py fit` is
-the command.
+those that no candidate records. select and fit also give `evaluate` what the other images of the
+same repository that a select checks record for the same profile ids (`other_records`): a profile
+whose own record does not name this GPU, but whose exact id, with the same workspace_hash recorded
+in both images, another of those images records as built for or tested on it, counts as tested
+here (note `tested_in_other_image`, and a why line naming that image). Run directly, this module
+prints a notice: `nimselect.py fit` is the command.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -57,11 +64,43 @@ NVFP4_NOTE = (
     "that, so they are treated as unsupported here."
 )
 PCI_INFERRED_NOTE = "matched on a PCI id inferred from the product name"
+# The note code of a profile that counts as tested on this GPU because another image of the same
+# repository records its exact id and workspace_hash as built for or tested on it
+# (FitOptions.other_records).
+TESTED_ELSEWHERE = "tested_in_other_image"
+TESTED_ELSEWHERE_NOTE = (
+    "Some profiles count as tested on this GPU (tested_in_other_image): this image's metadata "
+    "records no test of them here, but another image of the same repository that select checks "
+    "records the same profile id and workspace hash as built for or tested on this GPU; their why "
+    "lines name that image."
+)
 UNTESTED_NOTE = (
     "A GPU-agnostic profile that was not tested on this GPU is unknown, not a fit: the metadata "
     "screens profiles before the pull, and only the image's list-model-profiles, after the pull, "
     "can confirm it."
 )
+# What a precision that ranks first in each --prefer order gives (the alternative's `offer`).
+BETTER = {"throughput": "faster", "accuracy": "more accurate"}
+# Bits per weight of each precision in the --prefer orders: fewer are faster, more are more
+# accurate. The alternative must differ in this from every profile that fits, not only rank ahead
+# in the order: bf16 is no faster than fp16, nor nvfp4 than mxfp4, nor fp8 than int8.
+PRECISION_BITS = {
+    "nvfp4": 4, "mxfp4": 4, "fp4": 4, "int4_awq": 4, "fp8": 8, "int8": 8, "bf16": 16, "fp16": 16,
+    "fp32": 32,
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class OtherRecord:
+    """What another image of the same repository records for one profile id: that image (its tag,
+    as a why line names it), the PCI ids its metadata records the profile as built for
+    (`gpu_device`) and tested on (`tested_gpu_devices`), and the profile's `workspace_hash` there
+    (None when not recorded: the record then never counts)."""
+
+    image: str
+    built_for: tuple[str, ...]
+    tested_on: tuple[str, ...]
+    workspace_hash: str | None = None
 
 
 @dataclass
@@ -79,6 +118,16 @@ class FitOptions:
     # architectures come from NGC's image list, which a NIM that is not public does not show,
     # or from the repository record, which describes the image tagged latestTag only.
     arch_required: bool = False
+    # select --profile: the GPU type is chosen on every profile, as without it, and then only this
+    # profile is reported, so a profile taken from a select is checked on the GPUs it named.
+    profile: str | None = None
+    # select and fit: by profile id, what the other images of this image's repository that a
+    # select checks record (other_records), in the order a why line names them. A profile whose
+    # own record names neither this GPU's id as built for nor as tested on counts as tested when
+    # one of them does (TESTED_ELSEWHERE). Only a record with the profile's own workspace_hash
+    # counts, and only when both images record one: never records of another repository, of
+    # another profile id, or of other files.
+    other_records: Mapping[str, Sequence[OtherRecord]] | None = None
 
 
 @dataclass
@@ -171,7 +220,41 @@ def _group_ids(group: dict[str, Any]) -> list[str]:
     return ids or single
 
 
-def _check_target(check: _Check, group: dict[str, Any], ours: list[str]) -> None:
+def _workspace(profile: dict[str, Any]) -> str | None:
+    value = profile.get("workspace_hash")
+    return value if isinstance(value, str) and value else None
+
+
+def _recorded_elsewhere(
+    profile: dict[str, Any],
+    ours: list[str],
+    records: Mapping[str, Sequence[OtherRecord]] | None,
+) -> tuple[OtherRecord, str, bool] | None:
+    """The first record of another image (FitOptions.other_records) that names one of our PCI ids
+    for this profile's exact id and workspace_hash: (that record, the id, whether it was built
+    for it rather than only tested on it). The id identifies the profile's configuration and the
+    workspace_hash its files: a record counts only when both images record the same hash, so one
+    of other files under the same id, or with no hash on either side, never does. None when none
+    does."""
+    pid = profile.get("profile_id")
+    workspace = _workspace(profile)
+    if not records or not isinstance(pid, str) or not pid or workspace is None:
+        return None
+    for record in records.get(pid, ()):
+        if record.workspace_hash != workspace:
+            continue
+        for gpu_id in ours:
+            if gpu_id in record.built_for or gpu_id in record.tested_on:
+                return record, gpu_id, gpu_id in record.built_for
+    return None
+
+
+def _check_target(
+    check: _Check,
+    group: dict[str, Any],
+    ours: list[str],
+    records: Mapping[str, Sequence[OtherRecord]] | None = None,
+) -> None:
     profile = check.profile
     gpu_device = _ids(profile.get("gpu_device"))
     tested = _ids(profile.get("tested_gpu_devices"))
@@ -203,6 +286,17 @@ def _check_target(check: _Check, group: dict[str, Any], ours: list[str]) -> None
     elif matched:
         check.tier = "tested"
         check.why.append(f"Tested on this GPU ({matched[0]})")
+    elif (elsewhere := _recorded_elsewhere(profile, ours, records)) is not None:
+        # Only when its own record names none of our ids. The same profile id and workspace_hash
+        # are the same configuration and files: another image's record of them is evidence here
+        # too, as its own would be (the precision limits are skipped, as for `tested`).
+        record, gpu_id, built = elsewhere
+        check.tier = "tested"
+        check.notes.append(TESTED_ELSEWHERE)
+        check.why.append(
+            f"{'Built for' if built else 'Tested on'} this GPU ({gpu_id}) in {record.image} "
+            "(same profile id); this image's metadata records no test"
+        )
     elif not gpu_device and not gpu_names:
         check.tier = "agnostic"
         where = f"tested on {', '.join(tested)}" if tested else "no tested GPU is recorded"
@@ -498,6 +592,8 @@ def _sort_key(check: _Check, options: FitOptions) -> tuple[Any, ...]:
         _rank(PRECISION_ORDER[options.prefer], profile.get("precision")),
         _rank(BACKEND_ORDER, profile.get("inference_backend")),
         lora,
+        # Among otherwise equal profiles, the image's own test outranks another image's record.
+        TESTED_ELSEWHERE in check.notes,
         -check.required,
         str(profile.get("profile_id", "")),
     )
@@ -564,6 +660,48 @@ def usable_profiles(metadata: dict[str, Any]) -> list[dict[str, Any]]:
     return [p for p in metadata.get("profiles") or [] if isinstance(p, dict)]
 
 
+def other_records(
+    documents: Iterable[tuple[str, dict[str, Any]]],
+) -> dict[str, list[OtherRecord]]:
+    """FitOptions.other_records from the Metadata API documents of other images of one repository,
+    given as (image tag, document) in the order a why line should name them: by profile id, each
+    record that names a GPU the profile was built for or tested on, with its workspace_hash."""
+    found: dict[str, list[OtherRecord]] = {}
+    for image, metadata in documents:
+        for profile in usable_profiles(metadata):
+            pid = profile.get("profile_id")
+            built = tuple(_ids(profile.get("gpu_device")))
+            tested = tuple(_ids(profile.get("tested_gpu_devices")))
+            if isinstance(pid, str) and pid and (built or tested):
+                record = OtherRecord(image, built, tested, _workspace(profile))
+                found.setdefault(pid, []).append(record)
+    return found
+
+
+def recorded_everywhere(
+    metadata: dict[str, Any], env: dict[str, Any]
+) -> dict[str, list[OtherRecord]]:
+    """FitOptions.other_records as if another image recorded every profile of `metadata`, by its
+    id and workspace_hash, as tested on every GPU of `env`: the most that the records of other
+    images can change in what `evaluate` gives (a record only makes a profile `tested`, and never
+    one with no workspace_hash). The list compares the two to know whether it must read the other
+    images select reads."""
+    ours = tuple(
+        dict.fromkeys(
+            gpu_id
+            for group in env.get("groups") or []
+            if isinstance(group, dict)
+            for gpu_id in _group_ids(group)
+        )
+    )
+    found: dict[str, list[OtherRecord]] = {}
+    for profile in usable_profiles(metadata):
+        pid, workspace = profile.get("profile_id"), _workspace(profile)
+        if isinstance(pid, str) and pid and workspace:
+            found.setdefault(pid, []).append(OtherRecord("another image", (), ours, workspace))
+    return found
+
+
 def _evaluate_group(
     metadata: dict[str, Any], env: dict[str, Any], group: dict[str, Any], options: FitOptions
 ) -> _GroupResult:
@@ -573,7 +711,7 @@ def _evaluate_group(
     checks: list[_Check] = []
     for profile in profiles:
         check = _Check(profile=profile)
-        _check_target(check, group, ours)
+        _check_target(check, group, ours, options.other_records)
         _check_precision(check, group)
         _check_vram(check, group)
         _check_gpus(check, available, possible)
@@ -600,6 +738,97 @@ def _group_key(result: _GroupResult, options: FitOptions) -> tuple[Any, ...]:
     else:
         return (2, (), -result.available)
     return (status, _sort_key(best, options)[:-1], -result.available)
+
+
+def _bits(precision: object) -> int | None:
+    """Bits per weight of a precision of the --prefer orders; None for one they do not list."""
+    return PRECISION_BITS.get(precision.lower()) if isinstance(precision, str) else None
+
+
+def _beats(bits: int | None, fitting: Sequence[int | None], prefer: Prefer) -> bool:
+    """Whether a precision of `bits` is faster (fewer bits; with --prefer accuracy, more accurate:
+    more bits) than every one of `fitting`, the precisions of the profiles that fit. Every
+    precision compared must be in the --prefer order: one it does not list ranks last, but says
+    nothing of speed or accuracy. False when nothing fits."""
+    if bits is None or not fitting or None in fitting:
+        return False
+    sign = 1 if prefer == "throughput" else -1  # the better precision has the lower key
+    return all(sign * bits < sign * other for other in fitting if other is not None)
+
+
+def _alternative(result: _GroupResult, options: FitOptions) -> _Check | None:
+    """The profile to offer beside the recommended one, as an explicit choice that stays
+    unconfirmed: the best-ranked profile of the same GPU group whose only open check is
+    gpu_not_tested (no failure and no other unknown; notes such as pci_inferred are fine), and
+    whose precision has fewer bits (--prefer throughput; more with accuracy) than that of every
+    profile that fits (_beats). --max-gpus, --need-lora and --backend apply as to any profile: one
+    that fails them, or leaves them unknown, is never offered. None when nothing fits or no
+    profile qualifies."""
+    fitting = [_bits(check.profile.get("precision")) for check in result.fits]
+    for check in result.unknown:  # in rank order: the first that qualifies is the best
+        bits = _bits(check.profile.get("precision"))
+        if check.unknowns == ["gpu_not_tested"] and _beats(bits, fitting, options.prefer):
+            return check
+    return None
+
+
+def _alternative_record(check: _Check, recommended: _Check, options: FitOptions) -> dict[str, Any]:
+    """The record of the alternative, `confirmed` false, with `offer`: what it gives over the
+    recommended profile and what is not known, in words the agent can say (`faster (nvfp4) than the
+    recommended bf16, but this image's NGC metadata records no test of it on this GPU`). Both
+    precisions are in the --prefer order."""
+    order = PRECISION_ORDER[options.prefer]
+    precision = order[_rank(order, check.profile.get("precision"))]
+    theirs = order[_rank(order, recommended.profile.get("precision"))]
+    if check.required == recommended.required:
+        better = f"({precision}) than the recommended {theirs}"
+    else:
+        ours, gpus = _plural(check.required, "GPU"), _plural(recommended.required, "GPU")
+        better = f"({precision}, on {ours}) than the recommended {theirs} (on {gpus})"
+    offer = (
+        f"{BETTER[options.prefer]} {better}, but this image's NGC metadata records no test of it "
+        "on this GPU"
+    )
+    return {"confirmed": False, **_record(check), "offer": offer}
+
+
+def faster_fit(
+    chosen: list[dict[str, Any]], fits: list[dict[str, Any]], prefer: Prefer
+) -> dict[str, Any] | None:
+    """For select, the alternative found in another image it checked, on the same GPU type: the
+    first record of `fits` (that image's profiles that fit, in rank order, every one of them) whose
+    precision is faster (more accurate with --prefer accuracy) than that of the recommended profile
+    (chosen[0]) and of every other profile that fits in the image select chose (`chosen`, every one
+    of them too, in rank order), as `_beats` judges. A precision the --prefer order does not list
+    (`int4`) says nothing of speed or accuracy: such a profile of the chosen image is left out of
+    the comparison, unless it is the recommended one, which then gets no alternative. A profile
+    that fits was built for or tested on this GPU, so it needs no other test; but not one that
+    fits there only by the record of a third image (TESTED_ELSEWHERE): the offer says it was
+    built for or tested on this GPU in that image, which only that image's own record shows.
+    None when none is."""
+    if not chosen or _bits(chosen[0].get("precision")) is None:
+        return None
+    fitting = [bits for record in chosen if (bits := _bits(record.get("precision"))) is not None]
+    for record in fits:
+        bits = _bits(record.get("precision"))
+        own = TESTED_ELSEWHERE not in (record.get("reasons") or ())
+        if record.get("verdict") == "fits" and own and _beats(bits, fitting, prefer):
+            return record
+    return None
+
+
+def faster_fit_offer(
+    record: dict[str, Any], recommended: dict[str, Any], prefer: Prefer, where: str
+) -> str:
+    """The `offer` of a profile faster_fit found, in words the agent can say: `faster (nvfp4) and
+    tested on this GPU, but in the older image 2.1.5`, with the GPU counts when they differ.
+    `where` names the image (`the older image 2.1.5`)."""
+    order = PRECISION_ORDER[prefer]
+    precision = order[_rank(order, record.get("precision"))]
+    ours, theirs = int(record["gpus_required"]), int(recommended["gpus_required"])
+    gpus = f", on {_plural(ours, 'GPU')} instead of {theirs}" if ours != theirs else ""
+    evidence = "built for" if record.get("tier") == "direct" else "tested on"
+    return f"{BETTER[prefer]} ({precision}{gpus}) and {evidence} this GPU, but in {where}"
 
 
 def evaluate(metadata: dict[str, Any], env: dict[str, Any], options: FitOptions) -> dict[str, Any]:
@@ -633,6 +862,12 @@ def evaluate(metadata: dict[str, Any], env: dict[str, Any], options: FitOptions)
 
     results = [_evaluate_group(metadata, env, group, options) for group in groups]
     order = sorted(range(len(results)), key=lambda i: (_group_key(results[i], options), i))
+    if options.profile is not None:
+        # The GPU type stays the one chosen on every profile: chosen on this profile alone, a tie
+        # would go to the type with the most GPUs, which the user never confirmed.
+        only = [p for p in usable_profiles(metadata) if p.get("profile_id") == options.profile]
+        pinned = {**metadata, "profiles": only}
+        results = [_evaluate_group(pinned, env, group, options) for group in groups]
     best = results[order[0]]
     top = max(options.top, 0)
 
@@ -640,6 +875,8 @@ def evaluate(metadata: dict[str, Any], env: dict[str, Any], options: FitOptions)
     all_best = best.fits + best.unknown + best.rejected
     if any("pci_inferred" in c.notes for c in best.fits + best.unknown):
         notes.append(f"Some profiles {PCI_INFERRED_NOTE}.")
+    if any(TESTED_ELSEWHERE in c.notes for c in best.fits + best.unknown):
+        notes.append(TESTED_ELSEWHERE_NOTE)
     if env.get("target") == "k8s":
         notes.append(
             "GPU usage is unknown on Kubernetes; available GPUs are the allocatable GPUs of "
@@ -679,6 +916,7 @@ def evaluate(metadata: dict[str, Any], env: dict[str, Any], options: FitOptions)
         verdict = "unknown"
     else:
         verdict = "does_not_fit"
+    alternative = _alternative(best, options)
 
     return {
         "verdict": verdict,
@@ -687,6 +925,8 @@ def evaluate(metadata: dict[str, Any], env: dict[str, Any], options: FitOptions)
             {
                 "name": r.group.get("name"),
                 "pci_device_id": r.group.get("pci_device_id"),
+                # more than one id (a product label two ids share): pci_device_id is None
+                "pci_device_ids": _group_ids(r.group),
                 "count": r.group.get("count"),
                 "available_gpus": r.available,
                 "fits": len(r.fits),
@@ -698,6 +938,9 @@ def evaluate(metadata: dict[str, Any], env: dict[str, Any], options: FitOptions)
         "shortlist": [_record(c) for c in best.fits[:top]],
         "best_unconfirmed": _record(best.unknown[0]) if best.unknown and not best.fits else None,
         "unconfirmed": [_record(c) for c in best.unknown[:top]],
+        "alternative": (
+            _alternative_record(alternative, best.fits[0], options) if alternative else None
+        ),
         "rejected": {
             "total": len(best.rejected),
             "counts": dict(sorted(counts.items())),

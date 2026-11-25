@@ -7,8 +7,9 @@
 
 nimselect.py runs the list: it reads the catalog of the source (NGC, or one China NIM distributor)
 and checks the images select checks for every model (on NGC the newest; when it does not fit, the
-hardware variants and older versions) with select's own tag, fit and ranking code. This module
-holds the parts that send no request:
+hardware variants and older versions; and every image of the repository select checks when the
+tests they record for the same profile ids could change the row, as select counts them) with
+select's own tag, fit and ranking code. This module holds the parts that send no request:
 - which catalog entries are models to list: the skill's own name lists (NON_LLM, MODEL_FREE,
   NOT_A_NIM, written from the NGC, TGC, TuringCM and Lichan catalogs of 2026-11-11), the catalog's
   or the labels' category, and production branches; after the metadata read, the profiles'
@@ -193,10 +194,10 @@ def _term_in(term: str, text: str) -> bool:
 
 
 def query_matches(query: str | None, texts: Sequence[str]) -> bool:
-    """Every word of the query is in one of the texts (_term_in), ignoring case (no query:
-    True)."""
+    """ns.every_word_in on query_terms(query), each word tested by _term_in (stricter than
+    ns.in_text for a word with a digit); no query: True."""
     terms = query_terms(query)
-    return not terms or any(all(_term_in(term, text) for term in terms) for text in texts)
+    return not terms or ns.every_word_in(terms, texts, _term_in)
 
 
 # --- hardware variants ------------------------------------------------------------------------
@@ -451,11 +452,9 @@ def trimmed(key: str, status: int, body: dict[str, Any]) -> dict[str, Any]:
 
 class NgcCache:
     """NGC answers kept between list runs (ngc_api.AnswerCache), in ~/.cache/nim-select/
-    ngc-cache.json: read only when ns.read_private_json accepts the file (this user's, not
-    writable by others, no symlink, in a private folder), written with ns.write_json_file (a
-    private folder, mode 0600, a new file that replaces the old one). Only answers `cacheable`
-    accepts are kept; an entry of the wrong shape, with an unknown status or past its lifetime is
-    dropped. Thread-safe."""
+    ngc-cache.json: read only when ns.read_private_json accepts the file, written with
+    ns.write_json_file. Only answers `cacheable` accepts are kept, and an entry `_valid` refuses
+    is dropped (the policy: references/list-mode.md, The cache). Thread-safe."""
 
     def __init__(self, path: Path | None, now: Callable[[], float] = time.time) -> None:
         self.path = path
@@ -710,13 +709,13 @@ FITS_FIELDS = ("precision", "backend")
 def brief(row: dict[str, Any]) -> dict[str, Any]:
     """A row as the list prints it: model, image, verdict, reasons, gpus_min and gpu_type (fits:
     also precision and backend), and only the marks that say something: needs_ngc_key,
-    needs_busy_gpus and region_excluded when true; kind when it is not newest; variant_of;
-    pinned when false; geography when it is not Global; on a CND, ngc_image and registry_gpus.
-    The --out file has every field."""
+    needs_busy_gpus, region_excluded and records_unread when true; kind when it is not newest;
+    variant_of; pinned when false; geography when it is not Global; on a CND, ngc_image and
+    registry_gpus. The --out file has every field."""
     kept = {name: row.get(name) for name in BRIEF_FIELDS}
     if row.get("verdict") == "fits":
         kept.update({name: row.get(name) for name in FITS_FIELDS})
-    for name in ("needs_ngc_key", "needs_busy_gpus", "region_excluded"):
+    for name in ("needs_ngc_key", "needs_busy_gpus", "region_excluded", "records_unread"):
         if row.get(name) is True:
             kept[name] = True
     if row.get("kind") not in (None, "newest"):

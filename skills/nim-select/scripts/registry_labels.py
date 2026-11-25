@@ -41,10 +41,10 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ns_common as ns
@@ -82,7 +82,6 @@ _TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _LABEL_VERSION = re.compile(r"^v?\d[0-9A-Za-z_.\-]{0,127}$")
 # The message of Harbor's 404 when the repository itself is missing (not just the tag).
 _NO_REPOSITORY = re.compile(r"^repository \S+ not found$", re.IGNORECASE)
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -184,24 +183,10 @@ def list_url(ref: ImageRef) -> str:
     )
 
 
-def within(budget: float, work: Callable[[], T], late: Callable[[str], T]) -> T:
-    """work() run in a daemon thread, or late(why) when it takes longer than `budget` seconds or
-    fails: a thread still waiting is left behind and ends with the process."""
-    box: list[T] = []
-    failed: list[str] = []
-
-    def run() -> None:
-        try:
-            box.append(work())
-        except Exception as exc:  # a bug or an odd answer must not fail the command
-            failed.append(f"failed ({type(exc).__name__}: {exc})")
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(budget)
-    if box:
-        return box[0]
-    return late(failed[0] if failed else f"did not answer within {budget:g} s")
+# within(budget, work, late): work() run in a daemon thread, or late(why) when it takes longer
+# than `budget` seconds or fails, so a read never raises (a thread still waiting is left behind
+# and ends with the process): ns.within without reraise, which locality.py calls by this name.
+within = ns.within
 
 
 def http_get_json(url: str, timeout: float = TIMEOUT) -> tuple[int | None, Any, str | None]:

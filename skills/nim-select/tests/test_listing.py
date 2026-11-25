@@ -23,8 +23,18 @@ from typing import Any
 import listing
 import ngc_api
 import ns_common as ns
+import ns_testkit
 import pytest
-from ns_testkit import CLOSE, fixture, fixture_json, run_cli, serve
+from ns_testkit import (
+    CLOSE,
+    LIGHTNING_BF16,
+    LIGHTNING_ID,
+    LIGHTNING_NVFP4,
+    fixture,
+    fixture_json,
+    run_cli,
+    serve,
+)
 
 H100 = "2321:10de"
 GB10 = "2e12:10de"
@@ -788,16 +798,17 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
         "variant_of": None,
         "next": "select",
     }
-    # llama's newest, 2.1.6, has no profile tested on the H100 NVL (unknown); its DGX Spark
-    # build does not fit, and the next image, 2.1.5 (the build before 2.1.6), fits
+    # llama's newest, 2.1.6, records no profile as tested on the H100 NVL, but 2.1.5 and 2.1.4
+    # record the same fp8 profile ids as tested there: as in select, they count in 2.1.6, which
+    # fits (tested_in_other_image)
     llama = rows["meta/llama-3.1-8b-instruct"]
     assert (llama["verdict"], llama["reasons"], llama["kind"], llama["tier"]) == (
         "fits",
-        [],
-        "older",
+        ["tested_in_other_image"],
+        "newest",
         "tested",
     )
-    assert llama["image"] == f"nvcr.io/{LLAMA}:2.1.5" and llama["variant_of"] is None
+    assert llama["image"] == f"nvcr.io/{LLAMA}:2.1.6" and llama["variant_of"] is None
     assert (llama["gpus_min"], llama["precision"], llama["backend"]) == (1, "fp8", "vllm")
     qwen = rows["qwen/qwen3-32b"]
     assert (qwen["verdict"], qwen["reasons"][0], qwen["needs_ngc_key"]) == (
@@ -814,14 +825,13 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
     assert facts["rows"] == [
         {
             "model": "meta/llama-3.1-8b-instruct",
-            "image": f"nvcr.io/{LLAMA}:2.1.5",
+            "image": f"nvcr.io/{LLAMA}:2.1.6",
             "verdict": "fits",
-            "reasons": [],
+            "reasons": ["tested_in_other_image"],
             "gpus_min": 1,
             "gpu_type": "NVIDIA H100 NVL",
             "precision": "fp8",
             "backend": "vllm",
-            "kind": "older",
         },
         {
             "model": "openai/gpt-oss-20b",
@@ -855,16 +865,18 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
     # the list names no profile to deploy, and hands nothing off
     assert all("profile_id" not in row and "handoff" not in row for row in saved["rows"])
     assert "handoff" not in facts and "recommended" not in facts
-    # as select: when the newest does not fit, the hardware variants (llama's DGX Spark build)
-    # and the older versions are checked too, in select's order, up to the first that fits; the
-    # branch, the embedding and the model-free NIMs are never read
-    assert meta_key(f"{LLAMA}-dgx-spark", "1.0.0-variant") in requested
-    assert meta_key(LLAMA, "2.1.5") in requested
-    assert not {meta_key(LLAMA, tag) for tag in ("2.1.4", "2.0.13", "1.15.5")} & set(requested)
+    # as select: the records of llama's other images could change what 2.1.6 gives, so the list
+    # reads every llama image select checks (2.1.5 and 2.1.4, then the older lines); with them
+    # 2.1.6 fits, so its DGX Spark build, checked after it, is not needed. The branch, the
+    # embedding and the model-free NIMs are never read
+    llama_tags = ("2.1.6", "2.1.5", "2.1.4", "2.0.13", "1.15.5")
+    assert {meta_key(LLAMA, tag) for tag in llama_tags} <= set(requested)
+    assert meta_key(f"{LLAMA}-dgx-spark", "1.0.0-variant") not in requested
     assert not any("-pb6" in path for path in requested)
     assert not any("embedqa" in path or "model-free" in path for path in requested)
     assert not any("nvidia/nemo-microservices" in path for path in requested)
-    # a model that fits at its newest image needs no other check
+    # a model that fits at its newest image, which no record of another image could change (were
+    # every profile tested here, the same profiles would rank first), needs no other check
     assert not any("gpt-oss-20b&tag=2.1.4" in path for path in requested)
     # an image list only for the NIMs that can be pulled without a key, as NGC shows no other
     assert sorted(p for p in requested if p.endswith("/images")) == [
@@ -914,7 +926,8 @@ GB10_ONLY = {
     "min_vram_per_device_gb": 60.0,
 }
 # A profile of llama-3.1-8b-instruct:2.0.13 built for the H100 NVL: with no build of the 2.1 line
-# that fits (NO_LLAMA_LINE_BUILDS), the newest build of the next older line fits.
+# that fits (NO_LLAMA_LINE_BUILDS), the newest build of the next older line fits. Its
+# workspace_hash, which NGC records for every profile, lets another image's record of its id count.
 OLDER_FITS = {
     "profile_id": "h100-nvl-fp8",
     "gpu_device": H100,
@@ -922,7 +935,45 @@ OLDER_FITS = {
     "inference_backend": "vllm",
     "tensor_parallel_size": 1,
     "min_vram_per_device_gb": 20.0,
+    "workspace_hash": "aaa",
 }
+
+
+def select_row_profile(facts: dict[str, Any], state: str) -> dict[str, Any] | None:
+    """The profile a list row shows, from a select's facts (run with a --top that keeps every
+    profile): fits, the first of the fewest GPUs in the shortlist; unknown, the same among the
+    unconfirmed profiles with the best one's tier and reasons."""
+    if state == "fits":
+        records = facts["shortlist"]
+    elif state == "unknown":
+        best = facts["best_unconfirmed"]
+        records = [
+            record
+            for record in facts["unconfirmed"]
+            if (record["tier"], record["reasons"]) == (best["tier"], best["reasons"])
+        ]
+    else:
+        return None
+    return listing.smallest(records)
+
+
+def assert_row_is_selects(row: dict[str, Any], selected: dict[str, Any]) -> None:
+    """The row shows select's image, verdict and kind, and the profile select ranks as the row
+    does, with its tier, reasons, GPU count, precision and backend."""
+    facts, state = selected["facts"], selected["state"]
+    assert (row["image"], row["verdict"], row["kind"]) == (
+        facts["image"],
+        state,
+        facts["image_choice"]["kind"],
+    )
+    shown = select_row_profile(facts, state)
+    if shown is not None:
+        assert (row["tier"], row["reasons"], row["gpus_min"]) == (
+            shown["tier"],
+            shown["reasons"],
+            shown["gpus_required"],
+        )
+        assert (row["precision"], row["backend"]) == (shown["precision"], shown["backend"])
 
 
 @pytest.mark.parametrize(
@@ -939,8 +990,9 @@ OLDER_FITS = {
 )
 def test_the_list_and_select_agree(tmp_path: Path, model: str, older_fits: bool) -> None:
     """For the same model and environment, the row shows the image select picks, with its
-    verdict and kind: the list checks the images select checks (an older version or a hardware
-    variant when the newest does not fit)."""
+    verdict and kind, and the profile select ranks as the row does: the list checks the images
+    select checks (an older version or a hardware variant when the newest does not fit), and
+    fits them with the records of the other images of the repository when select's would."""
     routes = ngc_routes(catalog_body((QWEN36, "Qwen3.6 35B A3B")))
     routes[meta_key(QWEN36, "1.7.1-variant")] = (200, {"profiles": [GB10_ONLY]})
     if older_fits:
@@ -957,6 +1009,8 @@ def test_the_list_and_select_agree(tmp_path: Path, model: str, older_fits: bool)
             model,
             "--env",
             str(write_env(tmp_path, gpu_env())),
+            "--top",
+            "1000",
             env={"TEST_NGC_BASE": server.base, "NIM_SELECT_RETRY_DELAY": "0"},
         )
     facts = selected["facts"]
@@ -968,17 +1022,16 @@ def test_the_list_and_select_agree(tmp_path: Path, model: str, older_fits: bool)
             "newest",
         )
         return
-    assert (row["image"], row["verdict"], row["kind"]) == (
-        facts["image"],
-        selected["state"],
-        facts["image_choice"]["kind"],
-    )
+    assert_row_is_selects(row, selected)
     chosen = next(item for item in facts["images_considered"] if item["image"] == row["image"])
     if row["verdict"] == "unknown":
         assert chosen["reasons"] == row["reasons"]
-    if model == LLAMA:  # 2.1.6 is unknown: the build before it, else the next line's newest
-        tag = "2.0.13" if older_fits else "2.1.5"
-        assert (row["image"], row["kind"]) == (f"nvcr.io/{LLAMA}:{tag}", "older")
+    if model == LLAMA:
+        # 2.1.6 fits with the tests 2.1.5 and 2.1.4 record for its profile ids; without those
+        # builds it is unknown, and the next line's newest fits
+        tag, kind = ("2.0.13", "older") if older_fits else ("2.1.6", "newest")
+        assert (row["image"], row["kind"]) == (f"nvcr.io/{LLAMA}:{tag}", kind)
+        assert (row["reasons"] == ["tested_in_other_image"]) == (not older_fits)
     if model == QWEN36:  # the arm64-only newest gives way to the build for amd64 and arm64
         assert (row["image"], row["kind"]) == (f"nvcr.io/{QWEN36}:1.7.0-variant", "older")
         assert "1.7.1-variant" in facts["image_choice"]["reason"]
@@ -1041,11 +1094,11 @@ def test_select_of_a_global_model_asks_no_country(tmp_path: Path) -> None:
 def test_select_checks_the_builds_before_the_newest_before_the_older_lines(
     tmp_path: Path,
 ) -> None:
-    """llama-3.1-8b-instruct on 8x H100 NVL, with NGC's answers of 2026-11-11: no profile of the
-    newest, 2.1.6, was tested on the H100 NVL (unknown), its DGX Spark build does not fit, and
-    2.1.5 and 2.1.4, the builds before 2.1.6, have four profiles tested there. select checks them,
-    newest first, before the older lines and takes 2.1.5, not 2.0.13; its reason speaks only of
-    the images checked."""
+    """llama-3.1-8b-instruct on 8x H100 NVL, with NGC's answers of 2026-11-11: the metadata of the
+    newest, 2.1.6, records no profile as tested on the H100 NVL, its DGX Spark build does not fit,
+    and 2.1.5 and 2.1.4, the builds before 2.1.6, record four profiles as tested there, with the
+    same ids as in 2.1.6. select checks them, newest first, before the older lines, and counts
+    their tests in 2.1.6: it takes the newest image, whose fp8 profile's why line names 2.1.5."""
     routes = ngc_routes()
     routes["/v2/search/catalog/resources/CONTAINER"] = routes[catalog_key()]
     with serve(routes) as server:
@@ -1062,7 +1115,7 @@ def test_select_checks_the_builds_before_the_newest_before_the_older_lines(
     assert (payload["state"], payload["next"]) == ("fits", "confirm_with_user")
     facts = payload["facts"]
     assert [(i["tag"], i["kind"], i["verdict"]) for i in facts["images_considered"]] == [
-        ("2.1.6", "newest", "unknown"),
+        ("2.1.6", "newest", "fits"),
         ("1.0.0-variant", "variant", "does_not_fit"),
         ("2.1.5", "older", "fits"),
         ("2.1.4", "older", "fits"),
@@ -1070,11 +1123,9 @@ def test_select_checks_the_builds_before_the_newest_before_the_older_lines(
         ("1.15.5", "older", None),
     ]
     assert facts["image_choice"] == {
-        "image": f"nvcr.io/{LLAMA}:2.1.5",
-        "kind": "older",
-        "reason": "older version: the newer images checked are not confirmed to fit (2.1.6: fit "
-        "could not be confirmed (gpu_not_tested); llama-3.1-8b-instruct-dgx-spark:1.0.0-variant: "
-        "no profile runs here (gpu_mismatch))",
+        "image": f"nvcr.io/{LLAMA}:2.1.6",
+        "kind": "newest",
+        "reason": "newest version that fits",
     }
     recommended = facts["recommended"]
     assert recommended["profile_id"].startswith("c4789f7a")
@@ -1083,14 +1134,267 @@ def test_select_checks_the_builds_before_the_newest_before_the_older_lines(
         "fp8",
         "vllm",
     )
+    assert recommended["reasons"] == ["tested_in_other_image"]
+    assert recommended["why"][0] == (
+        f"Tested on this GPU ({H100}) in 2.1.5 (same profile id); this image's metadata records "
+        "no test"
+    )
     assert (facts["handoff"]["image"], facts["handoff"]["gpus"]) == (
-        f"nvcr.io/{LLAMA}:2.1.5",
+        f"nvcr.io/{LLAMA}:2.1.6",
         "device=0",
     )
     # every newer image was checked, so no note names one that was not
     assert not any(note.startswith("Newer version tags") for note in facts["notes"])
     # one metadata request per image, at most --max-images (6)
     assert sum(path.startswith("/v2/nim/metadata") for path in requested) == 6
+    # without the builds before it (and 2.0.13 and 1.15.5 publish no profiles here), nothing
+    # records a test on the H100 NVL: 2.1.6 is unknown
+    routes.update(NO_LLAMA_LINE_BUILDS)
+    with serve(routes) as server:
+        code, payload = run_cli(
+            "nimselect.py",
+            "select",
+            LLAMA,
+            "--env",
+            str(write_env(tmp_path, gpu_env())),
+            env={"TEST_NGC_BASE": server.base, "NIM_SELECT_RETRY_DELAY": "0"},
+        )
+    assert code == 0, payload
+    assert (payload["state"], payload["facts"]["image"]) == ("unknown", f"nvcr.io/{LLAMA}:2.1.6")
+    assert payload["facts"]["best_unconfirmed"]["reasons"] == ["gpu_not_tested"]
+
+
+def lightning_routes(*published: str) -> dict[str, Any]:
+    """The catalog fixture with nemotron-3.5-lightning-30b-a3b added, and the model's answers
+    (ns_testkit.lightning_routes): a select search answers the catalog page, which holds no
+    hardware variant of it."""
+    routes = ngc_routes(catalog_body((LIGHTNING_ID, "Nemotron 3.5 Lightning 30B A3B")))
+    routes.update(ns_testkit.lightning_routes(*published, catalog=routes[catalog_key()]))
+    return routes
+
+
+def select_on(tmp_path: Path, routes: dict[str, Any], model: str, env: dict[str, Any]) -> Any:
+    """select for `model`, with --top lifted so the profile a row shows is among its facts."""
+    with serve(routes) as server:
+        _, selected = run_cli(
+            "nimselect.py",
+            "select",
+            model,
+            "--env",
+            str(write_env(tmp_path, env)),
+            "--top",
+            "1000",
+            env={"TEST_NGC_BASE": server.base, "NIM_SELECT_RETRY_DELAY": "0"},
+        )
+    return selected
+
+
+def test_the_dgx_spark_row_counts_the_gb10_test_2_1_5_records_as_select_does(
+    tmp_path: Path,
+) -> None:
+    """nemotron-3.5-lightning-30b-a3b on a DGX Spark, NGC on 2026-11-18: 2.1.6 fits with its bf16
+    profile, and 2.1.5 records its nvfp4 profiles, with the same ids, as tested on the GB10. The
+    records of the other images could change what 2.1.6 gives, so the list reads every image of
+    the repository select checks, though 2.1.6 fits without them, and shows select's choice:
+    2.1.6 with the nvfp4 profile. With 2.1.6 alone published, both show its bf16 profile."""
+    routes = lightning_routes("2.1.6", "2.1.5")
+    args = ("--source", "ngc", "--query", "lightning")
+    code, listed, requested = run_list(tmp_path, routes, *args, env=gb10_env())
+    assert code == 0, listed
+    [row] = every_row(listed)
+    assert (row["model"], row["image"], row["verdict"], row["kind"]) == (
+        LIGHTNING_ID.removeprefix("nim/"),
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "fits",
+        "newest",
+    )
+    assert (row["precision"], row["gpus_min"], row["tier"], row["reasons"]) == (
+        "nvfp4",
+        1,
+        "tested",
+        ["tested_in_other_image"],
+    )
+    [shown] = listed["facts"]["rows"]
+    assert (shown["precision"], shown["reasons"]) == ("nvfp4", ["tested_in_other_image"])
+    assert {meta_key(LIGHTNING_ID, tag) for tag in ("2.1.6", "2.1.5", "2.1.4", "2.0.13")} <= set(
+        requested
+    )
+    selected = select_on(tmp_path, routes, LIGHTNING_ID, gb10_env())
+    assert selected["facts"]["recommended"]["profile_id"] == LIGHTNING_NVFP4
+    assert_row_is_selects(row, selected)
+    # 2.1.6 alone: no record of another image, so its own bf16 profile, in the list and select
+    # (the cache of the first list holds 2.1.5's metadata)
+    alone = lightning_routes("2.1.6")
+    code, listed, _ = run_list(tmp_path, alone, *args, "--no-cache", env=gb10_env())
+    assert code == 0, listed
+    [row] = every_row(listed)
+    assert (row["image"], row["precision"], row["reasons"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "bf16",
+        [],
+    )
+    assert_row_is_selects(row, select_on(tmp_path, alone, LIGHTNING_ID, gb10_env()))
+
+
+TOO_MANY = (429, {"requestStatus": {"statusCode": "TOO_MANY_REQUESTS", "requestId": "r-429"}})
+
+
+@pytest.mark.parametrize(
+    ("stop", "exit_code"), [(CLOSE, 0), (TOO_MANY, 4)], ids=["unreachable", "rate_limited"]
+)
+def test_a_row_that_fits_is_kept_when_ngc_stops_while_records_are_read(
+    tmp_path: Path, stop: Any, exit_code: int
+) -> None:
+    """2.1.6 fits the DGX Spark with its bf16 profile; the list reads 2.1.5 only for the records
+    it could lend, and NGC stops there. 2.1.6 is select's pick whatever 2.1.5 records, so the row
+    is kept as the images read give it, marked records_unread, with a note; the stop still counts
+    for the list as before: a 429 stops it (exit 4), one model's timeout does not. The model used
+    to be not_checked."""
+    routes = {**lightning_routes("2.1.6"), meta_key(LIGHTNING_ID, "2.1.5"): stop}
+    args = ("--source", "ngc", "--query", "lightning")
+    code, listed, requested = run_list(tmp_path, routes, *args, env=gb10_env())
+    assert code == exit_code, listed
+    [row] = every_row(listed)
+    assert (row["image"], row["verdict"], row["precision"], row["records_unread"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "fits",
+        "bf16",
+        True,
+    )
+    [shown] = listed["facts"]["rows"]
+    assert shown["records_unread"] is True
+    assert listed["facts"]["not_checked"] == []
+    assert any("(records_unread)" in note for note in listed["facts"]["notes"])
+    assert meta_key(LIGHTNING_ID, "2.1.4") not in requested
+
+
+@pytest.mark.parametrize(
+    ("stopped", "profile", "precision", "reasons"),
+    [
+        ("2.1.5", LIGHTNING_BF16, "bf16", []),
+        ("2.1.4", LIGHTNING_NVFP4, "nvfp4", ["tested_in_other_image"]),
+    ],
+    ids=["first_lender", "later_lender"],
+)
+def test_a_row_kept_when_ngc_stops_is_fitted_with_the_records_read(
+    tmp_path: Path, stopped: str, profile: str, precision: str, reasons: list[str]
+) -> None:
+    """2.1.5 records 2.1.6's nvfp4 profile as tested on the GB10, and NGC stops (a 429) while the
+    list reads the other images of the repository for their records. Stopped at 2.1.5, the first
+    of them, the row keeps 2.1.6's own bf16 profile; stopped at 2.1.4, after 2.1.5 was read, the
+    row is 2.1.6 fitted with 2.1.5's record: its nvfp4 profile. Either way it is the profile a
+    select of 2.1.6 gives with the same answers (judged with the records read), and the row is
+    marked records_unread. A stop after 2.1.5 used to keep the bf16 profile too."""
+    routes = {**lightning_routes("2.1.6", "2.1.5"), meta_key(LIGHTNING_ID, stopped): TOO_MANY}
+    args = ("--source", "ngc", "--query", "lightning")
+    code, listed, _ = run_list(tmp_path, routes, *args, env=gb10_env())
+    assert code == 4, listed
+    [row] = every_row(listed)
+    assert (row["image"], row["verdict"], row["records_unread"]) == (
+        f"nvcr.io/{LIGHTNING_ID}:2.1.6",
+        "fits",
+        True,
+    )
+    assert (row["precision"], row["reasons"]) == (precision, reasons)
+    selected = select_on(tmp_path, routes, f"{LIGHTNING_ID}:2.1.6", gb10_env())
+    shown = select_row_profile(selected["facts"], selected["state"])
+    assert shown is not None and shown["profile_id"] == profile
+    assert (row["tier"], row["reasons"], row["gpus_min"], row["precision"]) == (
+        shown["tier"],
+        shown["reasons"],
+        shown["gpus_required"],
+        shown["precision"],
+    )
+
+
+@pytest.mark.parametrize("newer", [False, True], ids=["unknown_newest", "unknown_after_newer"])
+@pytest.mark.parametrize(
+    ("vram", "kept"), [(None, True), (20.0, False)], ids=["no_vram_need", "vram_need"]
+)
+def test_a_fitting_row_is_kept_when_ngc_stops_unless_a_record_could_make_an_earlier_image_fit(
+    tmp_path: Path, newer: bool, vram: float | None, kept: bool
+) -> None:
+    """2.1.6's profile records no test on the H100 NVL (unknown), 2.1.5 fits by its own metadata,
+    and NGC stops (a 429) at 2.1.4, read for its records; with `newer`, a 2.1.7 that needs 16 GPUs
+    whatever the records comes first. A test 2.1.4 records could change 2.1.6's tier and reasons,
+    but with no VRAM need recorded 2.1.6 stays unknown whatever the records, so 2.1.5 is select's
+    pick: the row is kept, marked records_unread (it used to be not_checked). With its VRAM need
+    recorded, 2.1.4's test could make 2.1.6 fit, and select would take it: the model is
+    not_checked. A select that reads 2.1.4 with that test agrees."""
+    unknown = {**OLDER_FITS, "profile_id": "agnostic", "gpu_device": None}
+    unknown["min_vram_per_device_gb"] = vram
+    tags = ["2.1.7", "2.1.6", "2.1.5", "2.1.4"] if newer else ["2.1.6", "2.1.5", "2.1.4"]
+    catalog = catalog_body((RTX_BASE, "Chat 8B"))
+    routes = ngc_routes(catalog)
+    routes.update(
+        {
+            **public("chat-8b", tags),
+            meta_key(RTX_BASE, "2.1.6"): (200, {"profiles": [unknown]}),
+            meta_key(RTX_BASE, "2.1.5"): (200, {"profiles": [OLDER_FITS]}),
+            meta_key(RTX_BASE, "2.1.4"): TOO_MANY,
+            "/v2/search/catalog/resources/CONTAINER": (200, catalog),
+        }
+    )
+    if newer:
+        too_big = {**OLDER_FITS, "profile_id": "tp16", "tensor_parallel_size": 16}
+        routes[meta_key(RTX_BASE, "2.1.7")] = (200, {"profiles": [too_big]})
+    code, listed, _ = run_list(tmp_path, routes, "--source", "ngc", "--query", "chat")
+    assert code == 4, listed
+    rows = every_row(listed)
+    tested = {**unknown, "tested_gpu_devices": [H100]}
+    routes[meta_key(RTX_BASE, "2.1.4")] = (200, {"profiles": [tested]})
+    selected = select_on(tmp_path, routes, RTX_BASE, gpu_env())
+    if kept:
+        [row] = rows
+        assert (row["image"], row["verdict"], row["kind"], row["records_unread"]) == (
+            f"nvcr.io/{RTX_BASE}:2.1.5",
+            "fits",
+            "older",
+            True,
+        )
+        assert listed["facts"]["not_checked"] == []
+        assert_row_is_selects(row, selected)
+    else:
+        assert rows == []
+        assert [item["model"] for item in listed["facts"]["not_checked"]] == ["acme/chat-8b"]
+        assert selected["facts"]["image"] == f"nvcr.io/{RTX_BASE}:2.1.6"
+
+
+def test_an_earlier_build_that_fits_by_the_record_of_the_next_one_is_the_row(
+    tmp_path: Path,
+) -> None:
+    """The newest build needs more GPUs than the host has, whatever the records; 2.1.5's fp8
+    profile was tested on a B200 only, and 2.1.4 records the same id as tested on the H100 NVL.
+    As select, the row is 2.1.5, which fits by 2.1.4's record, not 2.1.4, which comes after it."""
+    def chat(*profiles: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        return 200, {"profiles": list(profiles)}
+
+    shared = {**OLDER_FITS, "profile_id": "shared", "gpu_device": None}
+    routes = ngc_routes(catalog_body((RTX_BASE, "Chat 8B")))
+    routes.update(
+        {
+            **public("chat-8b", ["2.1.6", "2.1.5", "2.1.4"]),
+            meta_key(RTX_BASE, "2.1.6"): chat({**OLDER_FITS, "tensor_parallel_size": 16}),
+            meta_key(RTX_BASE, "2.1.5"): chat({**shared, "tested_gpu_devices": ["2901:10de"]}),
+            meta_key(RTX_BASE, "2.1.4"): chat({**shared, "tested_gpu_devices": [H100]}),
+            "/v2/search/catalog/resources/CONTAINER": (200, catalog_body((RTX_BASE, "Chat 8B"))),
+        }
+    )
+    code, listed, _ = run_list(tmp_path, routes, "--source", "ngc", "--query", "chat")
+    assert code == 0, listed
+    [row] = every_row(listed)
+    assert (row["image"], row["verdict"], row["kind"], row["reasons"]) == (
+        f"nvcr.io/{RTX_BASE}:2.1.5",
+        "fits",
+        "older",
+        ["tested_in_other_image"],
+    )
+    selected = select_on(tmp_path, routes, RTX_BASE, gpu_env())
+    assert_row_is_selects(row, selected)
+    assert selected["facts"]["recommended"]["why"][0] == (
+        f"Tested on this GPU ({H100}) in 2.1.4 (same profile id); this image's metadata records no "
+        "test"
+    )
 
 
 def test_a_variant_is_checked_on_its_hardware_and_shown_with_variant_of(tmp_path: Path) -> None:

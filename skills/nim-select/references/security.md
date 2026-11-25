@@ -97,14 +97,12 @@ JSON goes to a new temporary file that then replaces the named file, so a symlin
 name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
 `--metadata-file` read the file the user names, such as an environment file from another host.
 
-`list` keeps the NGC answers it reads in `~/.cache/nim-select/ngc-cache.json` (metadata 24 h;
-repository records, image lists, the catalog and 401, 403 or 404 answers 1 h; never a 5xx or a
-429; only answers in the shape their reader accepts, and a 401, 403 or 404 only with NGC's error
-envelope), written the same way, with mode `0600`. It reads the file back only when it is a regular file
-of this user that neither the group nor others can write, not a symlink, in a folder no other user
-can change, and opened without following a symlink; otherwise, or when the file is not a cache of
-this shape, the list runs without it and says why in `facts.cache.problem`. An entry of the wrong
-shape or past its lifetime is dropped. `--no-cache` neither reads nor writes it.
+`list` keeps the NGC answers it reads in `~/.cache/nim-select/ngc-cache.json`, written the same
+way as an `--out` file, with mode `0600`. It reads the file back only when it is a regular file of
+this user that neither the group nor others can write, not a symlink, in a folder no other user can
+change, and opened without following a symlink; otherwise the list runs without it and says why in
+`facts.cache.problem`. What the cache keeps, for how long, and `--no-cache`:
+`references/list-mode.md`, The cache.
 
 ## Trust
 The environment is still a trusted input: `PATH` picks the programs, `KUBECONFIG` and the Docker

@@ -44,8 +44,16 @@ runs and hands off nothing.
    fit, the hardware variants, the repository's tag for this GPU (`1.8.0-RTX` on an RTX GPU), and
    the older versions: the earlier builds of the newest's major.minor line, newest first, in the
    places left after the newest build of the two older major.minor lines, which keep theirs; at
-   most 6, and no more after the first that fits. Each repository record gives the tags, CPU
-   architectures, `canGuestPull` and the card's Deployment Geography; the image list is read when
+   most 6, and no more after the first that fits, unless the tests the repository's other images
+   record for the same profile ids could change the row: then it reads every image of the
+   repository that select checks and fits each with the others' records, as select does
+   (`tested_in_other_image`, `references/fit-rules.md`). When NGC stops answering during those
+   reads, the images read are fitted with the records read, as select fits them; when one that
+   fits is select's pick whatever the others record (no image before it could fit by a record:
+   one whose metadata records no VRAM need cannot), the row is kept, with `records_unread` true,
+   and the stop still counts as a model that failed (Time and failures). Each repository record
+   gives the tags, CPU architectures, `canGuestPull` and the
+   card's Deployment Geography; the image list is read when
    the NIM can be pulled without a key. The row
    shows the image select would pick (choose.pick), with its verdict and `kind`, so a row and
    select agree (a test holds them to that). When the newest image's metadata cannot be read, only
@@ -57,8 +65,8 @@ runs and hands off nothing.
 | `model` | NGC: `TEAM/REPO` of the base model; select takes it at the pick. CND: the image without its tag (`io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b`) |
 | `image` | the image the row shows, with its tag: select's choice. A CND image with no tag but latest is shown with no tag (`pinned` false) |
 | `verdict` | `fits`, `unknown`, `does_not_fit`, `no_metadata` (NGC publishes no profiles for the images checked) or `ngc_build_unknown` (CND: no known NGC build) |
-| `kind` | `newest`; `variant` (a hardware build: another repository or a tag such as `1.8.0-RTX`; `variant_of` names the newest image); `older` (an older version: the newer images checked are not confirmed to fit; on 2026-11-11, on 8x H100 NVL, llama-3.1-8b-instruct shows 2.1.5, as no profile of 2.1.6 was tested there). An older build whose metadata records less (no VRAM need, no CPU architectures) is `unknown` where a newer image's own records rule it out, and is then the row (`references/fit-rules.md`, Image choice): on 2026-11-11 one GB10 row and two L40S rows, which did not fit with only the newest checked |
-| `reasons` | `unknown`: the checks the profile shown left open (`gpu_not_tested`, `vram_not_recorded` ...). `does_not_fit`: the rejection codes, the most frequent first. `fits`: notes only, such as `pci_inferred` on Kubernetes. `ngc_build_unknown`: that code |
+| `kind` | `newest`; `variant` (a hardware build: another repository or a tag such as `1.8.0-RTX`; `variant_of` names the newest image); `older` (an older version: the newer images checked are not confirmed to fit, even with the tests the repository's other images record for the same profile ids; on 2026-11-19, on 8x H100 NVL, llama-3.1-8b-instruct shows 2.1.7, the newest, whose fp8 profile 2.1.5 records as tested there). An older build whose metadata records less (no VRAM need, no CPU architectures) is `unknown` where a newer image's own records rule it out, and is then the row (`references/fit-rules.md`, Image choice): on 2026-11-11 one GB10 row and two L40S rows, which did not fit with only the newest checked |
+| `reasons` | `unknown`: the checks the profile shown left open (`gpu_not_tested`, `vram_not_recorded` ...), and any of the notes below. `does_not_fit`: the rejection codes, the most frequent first. `fits`: notes only. The notes are `pci_inferred` on Kubernetes, and `tested_in_other_image` (the row's image records no test of the profile on this GPU; another image of its repository records one for the same profile id): a note is no open check, so never report one as a check left to confirm. `ngc_build_unknown`: that code |
 | `tier` | how the profile shown matched the GPU: `direct`, `tested` or `agnostic` |
 | `gpus_min` | `fits`: the fewest GPUs among the profiles that fit; `unknown`: among the best unconfirmed ones; null for the other verdicts |
 | `gpu_type` | the GPU type the row judged; null when no profile was read |
@@ -68,6 +76,7 @@ runs and hands off nothing.
 | `needs_busy_gpus` | host: the row needs more GPUs than are idle now (How rows are judged) |
 | `geography`, `region_excluded` | the card's Deployment Geography, and whether it excludes `--region` (Region) |
 | `variant_of` | the base model's newest image, when the row shows a hardware variant |
+| `records_unread` | only on a row kept when NGC stopped answering while the list read the repository's other images for their records: true. The image is select's pick, but select reads them all and may recommend another of its profiles; a note says so |
 | `next` | `select`: the step for the row the user picks |
 | `ngc_image`, `registry_gpus` | CND rows only (A CND list) |
 
@@ -79,8 +88,9 @@ order: `fits` (fewest GPUs first), `unknown` (grouped by `reasons`), `does_not_f
 To keep the agent's context small, the JSON object on stdout carries every fact but, in `rows`,
 only the `fits` and `unknown` rows, brief: `model`, `image`, `verdict`, `reasons`, `gpus_min`,
 `gpu_type` (`fits`: also `precision`, `backend`), and only the marks that say something
-(`needs_ngc_key`, `needs_busy_gpus` and `region_excluded` when true, `kind` when not `newest`,
-`variant_of`, `pinned` when false, `geography` when not `Global`, `ngc_image`, `registry_gpus`).
+(`needs_ngc_key`, `needs_busy_gpus`, `region_excluded` and `records_unread` when true, `kind` when
+not `newest`, `variant_of`, `pinned` when false, `geography` when not `Global`, `ngc_image`,
+`registry_gpus`).
 `facts.other_rows` names the models of the other rows, by verdict. `--out FILE` saves every row
 with every field, and `facts.rows_file` names that file: read it only when the user asks about a
 row that was not printed, or for a list from before this conversation (SKILL.md, Locality). On
@@ -142,12 +152,14 @@ repository records, image lists, the catalog and 401, 403 or 404 answers for 1 h
 429. It keeps only answers their reader accepts: a 200 in another shape (a catalog page with no
 results list, metadata with no profiles list) is an error (`ngc_bad_response`), never kept, so the
 next list asks again; a 401, 403 or 404 is kept only with NGC's error envelope. CND answers are not
-kept. The file is written private (folder `0700`, file `0600`) and read back only when it is this
-user's regular file that no one else can write, not a symlink, in a private folder
-(`references/security.md`); otherwise the list runs without it and `facts.cache.problem` says why.
-`facts.cache` also counts `hits`, `misses`, `dropped` (entries of the wrong shape or past their
-lifetime) and says whether it was `saved`. `--no-cache` neither reads nor writes it: use it only
-when the user wants answers fresher than an hour, such as a NIM published minutes ago.
+kept. The file is written private (folder `0700`, file `0600`), as a new file that replaces the old
+one, and read back only when it is this user's regular file that no one else can write, not a
+symlink, in a private folder (`references/security.md`, Files); otherwise, or when it is not a
+nim-select cache, the list runs without it and `facts.cache.problem` says why. `facts.cache` also
+counts `hits`, `misses`, `dropped` (entries of the wrong shape, with a status the cache does not
+keep, or past their lifetime) and says whether it was `saved`. `--no-cache` neither reads nor
+writes it: use it only when the user wants answers fresher than an hour, such as a NIM published
+minutes ago.
 
 ## Time and failures
 The whole list stops after 120 s, the catalog read included, and keeps the rows read; each NGC
@@ -156,9 +168,9 @@ read (a reset, a timeout, an odd answer) is in `facts.not_checked` with its erro
 goes on; three models in a row that NGC or the CND does not answer stop it (exit 4), and so does
 NGC's first 429 left after the retries (`ngc_rate_limited`): no model starts after it. Models the
 120 s cut are in `facts.not_checked` with `why` `deadline`, and those not started after a stop with
-`stopped`. Listing again is faster, as the cache answers what NGC answered. On 2026-11-11 a full NGC
-list (152 models) took 20 to 70 s and 464 requests with an empty cache, and under a second with a
-full one.
+`stopped`. Listing again is faster, as the cache answers what NGC answered. On 2026-11-19 a full NGC
+list (154 models) took 78 to 94 s and 434 to 539 requests with an empty cache, by GPU type, and
+under a second with a full one.
 
 ## A CND list (`--source tgcr`, `turingcm` or `lichan`)
 - Only the chosen CND, never NGC's catalog or another CND: TGC's resource list (page by page),
