@@ -3624,7 +3624,8 @@ def test_fit_offers_the_alternative_with_the_select_that_pins_it(tmp_path: Path)
         False,
     )
     pinned = f"run select {LIGHTNING_ID} --tag 2.1.6 --profile={LIGHTNING_NVFP4}"
-    assert sum(f"{pinned} with the other options as before, and" in n for n in facts["notes"]) == 1
+    taken = f"{pinned} with the other options as before but --out {nimselect.ALTERNATIVE_OUT} ("
+    assert sum(taken in n for n in facts["notes"]) == 1  # the first select's file stays
     # With --metadata-file nothing is offered: that select reads the metadata NGC publishes, not
     # the file. Here NGC publishes none for 2.1.6, so it would check no profile at all.
     document = fixture("ngc", "metadata-nemotron-3.5-lightning-30b-a3b-2.1.6.json")

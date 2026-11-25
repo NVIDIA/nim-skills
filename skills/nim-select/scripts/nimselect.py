@@ -1510,6 +1510,11 @@ def image_relation(chosen: dict[str, Any], other: dict[str, Any]) -> str:
     return str(other.get("kind"))
 
 
+# Where the select of a taken alternative writes, so the first select's file stays as it was: the
+# user may still go back to the recommended profile, whose hand-off reads that first file.
+ALTERNATIVE_OUT = "~/.cache/nim-select/select-alternative.json"
+
+
 def pinnable(entry: dict[str, Any]) -> bool:
     """Whether the note on facts.alternative can name the image of an images_considered entry in
     a select command: a fixed build (never a moving alias such as `1.7`, or latest: hard rule 5),
@@ -1550,7 +1555,8 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
             "it in the confirm question beside the recommended profile, as a choice; it fits, but "
             f"in {where}, so ask whether that image is acceptable. On a yes, run select "
             f"{entry['resource_id']} --tag {entry['tag']} --profile={pid} with the other options "
-            "as before, and hand off that result (verdict fits, with that image)."
+            f"as before but --out {ALTERNATIVE_OUT} (the first select's file stays), and hand off "
+            "that result and its file (verdict fits, with that image)."
         )
     offer = (
         f"facts.alternative, the profile {pid}, is {alternative['offer']}: offer it in the "
@@ -1559,8 +1565,9 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
     if not facts.get("pinned", True):  # a CND image listed only as latest: no tag to pin yet
         return (
             f"{offer} On a yes, once the user gives the image's own version tag, select again "
-            f"with it and --profile={pid}, and hand off that result (verdict unknown: say the "
-            "profile is unconfirmed)."
+            f"with it, --profile={pid} and --out {ALTERNATIVE_OUT} (the first select's file "
+            "stays), and hand off that result and its file (verdict unknown: say the profile is "
+            "unconfirmed)."
         )
     on_cnd = facts.get("source") in cnd.CNDS
     model = facts["cnd_repository"] if on_cnd else facts["resource_id"]
@@ -1571,7 +1578,8 @@ def alternative_note(facts: dict[str, Any]) -> str | None:
         return None  # the command line could not carry them: never offered
     return (
         f"{offer} On a yes, run select {model} --tag {tag} --profile={pid} with the other options "
-        "as before, and hand off that result (verdict unknown: say the profile is unconfirmed)."
+        f"as before but --out {ALTERNATIVE_OUT} (the first select's file stays), and hand off that "
+        "result and its file (verdict unknown: say the profile is unconfirmed)."
     )
 
 

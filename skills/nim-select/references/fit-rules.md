@@ -385,10 +385,13 @@ so it could hand the profile off on another GPU type than the one the user confi
   repository and version tag (a hardware variant's repository, `...-dgx-spark`, is not the MODEL
   first given); for `confirmed` false, the chosen image's (`facts.resource_id` and `facts.tag`; on a
   CND, `facts.cnd_repository` and `facts.cnd_tag`). ID is the alternative's full `profile_id`. Keep
-  `--env`, `--out` and the other options of the first select. That select checks only that profile
+  `--env` and the other options of the first select, but write to its own file, `--out
+  ~/.cache/nim-select/select-alternative.json`, so the first select's file stays as it was (the user
+  may still take the recommended profile). That select checks only that profile
   of that image, on the GPU type the first select chose, and gives `fits` for `confirmed` true
   (`next: confirm_with_user`) or `unknown` for false (`next: ask_user`). The user has already
-  chosen, so ask nothing more: hand off its `facts.handoff` as SKILL.md's Hand-off says (for
+  chosen, so ask nothing more: hand off its `facts.handoff`, and its file, as SKILL.md's Hand-off
+  says (for
   `unknown`, saying the profile is unconfirmed and that the NIM's start is its first real check).
   When its GPUs differ from the ones the user confirmed (the alternative needs another count), or
   on Kubernetes its `facts.handoff.placement` is set, first ask the confirm question for its
@@ -396,4 +399,5 @@ so it could hand the profile off on another GPU type than the one the user confi
   `latest` (`facts.pinned` false): first ask for its own version tag, as for any hand-off. Another
   verdict, or an error such as `profile_not_found` (exit 2, which leaves the `--out` file as it
   was): report it and ask again before any hand-off.
-- The user takes the recommended profile: hand off the first select's `facts.handoff`, as usual.
+- The user takes the recommended profile: hand off the first select's `facts.handoff` and its file
+  (`select.json`), as usual.
