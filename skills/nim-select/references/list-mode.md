@@ -158,8 +158,10 @@ symlink, in a private folder (`references/security.md`, Files); otherwise, or wh
 nim-select cache, the list runs without it and `facts.cache.problem` says why. `facts.cache` also
 counts `hits`, `misses`, `dropped` (entries of the wrong shape, with a status the cache does not
 keep, or past their lifetime) and says whether it was `saved`. `--no-cache` neither reads nor
-writes it: use it only when the user wants answers fresher than an hour, such as a NIM published
-minutes ago.
+writes it: use it only when the user wants answers fresher than the cache keeps: a NIM or tag
+published within the hour, or profile metadata changed within the last 24 h (a profile or a GPU
+test added to a tag the list read earlier that day). Without it, such a change shows only once the
+entry expires. select and fit never read the cache, so they always see NGC's current metadata.
 
 ## Time and failures
 The whole list stops after 120 s, the catalog read included, and keeps the rows read; each NGC
