@@ -491,6 +491,16 @@ def test_a_failed_record_removes_an_endpoint_file_left_behind(
     assert code == 0 and not stale.exists()
 
 
+def test_a_skipped_handoff_removes_an_endpoint_file_left_behind(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")  # no passed checks: the handoff is skipped
+    stale = nd.run_dir("run1") / "endpoint.json"
+    stale.write_text("{}")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert payload["facts"]["endpoint_file"] is None and not stale.exists()
+
+
 def test_no_endpoint_file_when_recorded_from_diagnose(capsys: pytest.CaptureFixture[str]) -> None:
     make_run(K8S_VALUES, state="diagnose")
     passed_checks("run1")

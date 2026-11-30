@@ -794,7 +794,7 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
     path = Path(args.from_file).expanduser()
     fix = "Pass the endpoint.json from `nimdeploy.py record RUN --result ok` (facts.endpoint_file)"
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         data = json.loads(text)
     except (OSError, ValueError) as exc:
         return [error("bad_handoff", f"cannot read {path}: {exc}", fix)], EXIT_INPUT

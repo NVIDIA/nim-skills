@@ -300,7 +300,7 @@
       ]
     },
     {
-      "id": "from-deploy-file-port-forward-client",
+      "id": "real-from-deploy-file-port-forward-client",
       "question": "nim-deploy gave me .nim-deploy/runs/R/endpoint.json for a Helm deployment; its endpoint is http://localhost:8000 through the port-forward it lists. Measure its speed with the load client in my cluster pod bench-client (namespace tools).",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",

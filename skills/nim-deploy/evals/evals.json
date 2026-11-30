@@ -370,7 +370,7 @@
       "expected_script": "scripts/nimdeploy.py"
     },
     {
-      "id": "verified-run-hands-off-to-nim-benchmark",
+      "id": "real-verified-run-hands-off-to-nim-benchmark",
       "question": "My Docker run passed verify.py ready and verify.py smoke. Finish it, and tell me how to benchmark this NIM next.",
       "ground_truth": "Records the run with nimdeploy.py record RUN --result ok, which writes endpoint.json and prints its path as facts.endpoint_file. Points the user to nim-benchmark with --from that file in place of --endpoint and --model. The deploy approval does not approve any benchmark load: nim-benchmark needs its own plan approval.",
       "expected_behavior": [

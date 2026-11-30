@@ -533,7 +533,7 @@ def cmd_record(args: argparse.Namespace) -> None:
             fix = "Make the run folder writable, then run the same record command again"
             refuse(current, "endpoint_write_failed", f"cannot write endpoint.json: {exc}", fix,
                    nd.EXIT_PRECONDITION)
-    else:  # a file left by an interrupted earlier record must not outlive a failed result
+    if endpoint[0] is None:  # a file left by an interrupted earlier record must not outlive it
         (nd.run_dir(state["run_id"]) / "endpoint.json").unlink(missing_ok=True)
     if current != "record":
         nd.transition(state, "record")

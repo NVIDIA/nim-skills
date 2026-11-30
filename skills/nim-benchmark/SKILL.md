@@ -72,14 +72,14 @@ Run `perf` and `accuracy` into the same `--out` for "both": one manifest, one re
 
 After nim-deploy, give `--from FILE` (its `facts.endpoint_file`) in place of `--endpoint` and
 `--model` in every command below; the plan id is the same as with the two flags. The file must be
-from a verified run (`handoff_not_verified`), and a flag that disagrees with it is refused
-(`handoff_mismatch`): ask which one the user means. For a Kubernetes deployment the URL is
+a nim-deploy `endpoint.json` (`bad_handoff`) from a verified run (`handoff_not_verified`), and a
+flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means. For a Kubernetes deployment the URL is
 `localhost` through the file's `port_forward`: keep it running and measure from this machine.
 `check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
 `--client docker` (host networking) or `--client local`. A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
-`--endpoint` and the file's served model name with `--model`. `--from` approves no load: the plan still needs the
-user's yes.
+`--endpoint` and the file's served model name with `--model`. `check` reports the deployment as
+`facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
 
 For a Kubernetes performance client, add `--client kubernetes --namespace NS --pod POD`
 to both `check` and `perf`. Endpoint and baseline probes run inside that pod, so in-cluster
@@ -107,7 +107,7 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 ## Outputs
 | file | holds |
 |---|---|
-| `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids |
+| `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids; after `--from`, each section's `deployment` (the nim-deploy run, image and profile it measured) |
 | `perf/cLOAD-rREPEAT/` | the AIPerf export file and console log of one run |
 | `accuracy/SET/` | Gym rollouts, the aggregate metrics file and `scores.json`; vision sets keep no rollouts, because they hold the images |
 | `baseline/` | the same files for a baseline endpoint run in this session |
