@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 CC-BY-4.0 AND Apache-2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill to have an agent deploy an NVIDIA NIM LLM on a GPU host with Docker or on a Kubernetes cluster with the nim-llm Helm chart or the NIM Operator, including rendering, approval-gated apply, readiness and smoke verification, troubleshooting, and rollback. <br>
+Developers and engineers use this skill to have an agent deploy an NVIDIA NIM LLM on a local GPU host with Docker or on a Kubernetes cluster with Helm or the NIM Operator, with an explicit user approval step, readiness and smoke-test verification, failure triage, rollback, and a verified endpoint handoff to benchmarking. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,20 +25,20 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [Docker target](references/docker.md) <br>
-- [Kubernetes targets: Helm chart nim-llm and NIM Operator](references/kubernetes.md) <br>
-- [Docs to read on every run](references/docs-sources.md) <br>
-- [Deploying from nim-select and nim-tune results](references/handoff.md) <br>
-- [Troubleshooting](references/troubleshooting.md) <br>
-- [Guard hook](references/hook.md) <br>
+- [docker.md](references/docker.md) <br>
+- [kubernetes.md](references/kubernetes.md) <br>
+- [docs-sources.md](references/docs-sources.md) <br>
+- [handoff.md](references/handoff.md) <br>
+- [troubleshooting.md](references/troubleshooting.md) <br>
+- [hook.md](references/hook.md) <br>
 - [tune-result.schema.json](references/tune-result.schema.json) <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [Shell commands, Files, Configuration instructions, Analysis] <br>
-**Output Format:** [JSON objects from helper scripts; rendered Docker run scripts, Helm values and NIM Operator YAML manifests; Markdown summaries] <br>
+**Output Type(s):** [Shell commands, Configuration instructions, Files, Analysis] <br>
+**Output Format:** [JSON status objects from bundled scripts, rendered Docker/Helm/NIM Operator files, and Markdown summaries] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Apply and rollback commands run only after explicit user approval with a token; secret values are never written to commands, files or run state.] <br>
+**Other Properties Related to Output:** [Apply and rollback commands run only after an explicit user approval token; secret values are never written to commands, files or runs.] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -47,7 +47,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-29 evaluation tasks (29 positive), 1 attempt per task, run in the `k8s-sandbox` environment with each task attempt in its own isolated sandbox pod (dataset digest `sha256:6f98da5bb5845c77dd8b27b37977ea8900c7b43a095c6715bd42a228595a6966`, skill-evaluator-dataset-snapshot/1; evaluator version `1.6.10`; evaluation date 2026-11-25). Baseline is the same task attempted without the target skill. <br>
+30 evaluation tasks (30 positive), 1 attempt per task, each task attempt run in its own isolated sandbox pod in the `k8s-sandbox` environment, with and without the skill (baseline). Evaluated with evaluator version `1.6.10` on 2026-11-30 across three tiers: static validation, semantic deduplication, and live agent evaluation. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -69,7 +69,7 @@ Underlying evaluation signals used in this run: <br>
 
 
 ## Evaluation Results: <br>
-> ✅ **Overall verdict: PASS — Recommended for publication**
+✅ **Overall verdict: PASS — Recommended for publication**
 
 ### Publication Recommendation
 
@@ -79,12 +79,12 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 80.3% — baseline ran, but no comparable score was available; uplift unavailable | 81.4% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 79.3% → 84.5% (+5.2 points) | 56.9% → 93.1% (+36.2 points) |
-| Correctness | 50.3% → 86.2% (+35.9 points) | 46.9% → 85.5% (+38.6 points) |
-| Discoverability | 85.5% — baseline ran, but no comparable score was available; uplift unavailable | 85.2% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 36.9% → 53.7% (+16.8 points) | 35.8% → 53.1% (+17.3 points) |
-| Efficiency | 91.4% — baseline ran, but no comparable score was available; uplift unavailable | 90.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 81.1% — baseline ran, but no comparable score was available; uplift unavailable | 80.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 76.7% → 85.0% (+8.3 points) | 68.3% → 86.7% (+18.4 points) |
+| Correctness | 49.3% → 92.7% (+43.4 points) | 49.3% → 88.7% (+39.4 points) |
+| Discoverability | 86.2% — baseline ran, but no comparable score was available; uplift unavailable | 83.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 35.5% → 51.6% (+16.1 points) | 33.4% → 52.6% (+19.2 points) |
+| Efficiency | 90.2% — baseline ran, but no comparable score was available; uplift unavailable | 89.5% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -99,17 +99,17 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.5% → 92.8% (-4.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.2% → 92.7% (-4.5 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 90.2% → 88.5% (-1.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 90.3% → 88.6% (-1.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 120 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 121 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 29 task(s) |
+| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 30 task(s) |
 
 ## Skill Version(s): <br>
 0.1.0 (source: frontmatter) <br>
