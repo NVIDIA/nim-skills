@@ -133,3 +133,21 @@ a live NIM, so any key such as `activeProfile`, `selected_profile`, `profile_id`
 | `profile_check.status: confirmed` | the server names the pinned id; the name counts only when the server gave no id (coarse names such as `vllm-bf16-tp1-pp1` are shared by several profiles) |
 | `mismatch` | it names another profile, or another 64-hex id next to a matching name: ready fails, the run goes to diagnose; ask the user |
 | `not_confirmed` | no endpoint or no profile field: `facts.warnings` says PROFILE NOT CONFIRMED; tell the user |
+
+## To nim-benchmark
+
+`nimdeploy.py record RUN --result ok` writes `endpoint.json` in the run folder and prints its path
+as `facts.endpoint_file`. It is written only when `verify.py ready` and `verify.py smoke` both
+passed in this run; otherwise `facts.endpoint_file_skipped` says why. It holds what the checks
+proved and where it came from, and no key:
+
+| field | value |
+|---|---|
+| `schema` | `nim-deploy/endpoint-v1` |
+| `endpoint`, `model` | the URL that answered `verify.py ready`, and the served model that answered `verify.py smoke` |
+| `run_id`, `target`, `image`, `model_profile`, `profile_check` | the run, so a benchmark report can say what it measured |
+| `context`, `namespace`, `port_forward` | Kubernetes only: the URL is `localhost` through `port_forward`, which must be running while the benchmark runs; a nim-benchmark client pod cannot use it |
+
+nim-benchmark takes it with `nimbench.py check|perf|accuracy --from FILE` in place of `--endpoint`
+and `--model`, and records the run in its manifest. Its plan still needs its own approval: this
+file approves no load.

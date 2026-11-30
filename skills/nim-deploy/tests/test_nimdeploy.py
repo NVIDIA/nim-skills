@@ -260,6 +260,85 @@ def test_record_finishes_the_run_and_appends_a_history_line(
     assert (line["run_id"], line["result"]) == ("run1", "ok")
 
 
+def passed_checks(run: str, url: str = "http://localhost:8000") -> None:
+    """Store what verify.py ready and smoke record when both pass."""
+    state = nd.load_state(run)
+    state["verify"] = {
+        "ready": {
+            "ready": True,
+            "url": url,
+            "models": ["meta/llama-3.1-8b-instruct"],
+            "profile_check": {"status": "confirmed"},
+        },
+        "smoke": {"model": "meta/llama-3.1-8b-instruct", "latency_ms": 12.0},
+    }
+    nd.save_state(state)
+
+
+def test_record_ok_writes_the_endpoint_file_for_nim_benchmark(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run({**K8S_VALUES, "model_profile": "abc123"}, state="verify")
+    passed_checks("run1")
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0
+    path = Path(payload["facts"]["endpoint_file"])
+    assert path == nd.run_dir("run1") / "endpoint.json"
+    assert "nimbench.py check --from" in payload["facts"]["benchmark"]
+    data = json.loads(path.read_text())
+    assert data["schema"] == nimdeploy.ENDPOINT_SCHEMA and data["result"] == "ok"
+    assert (data["endpoint"], data["model"]) == (
+        "http://localhost:8000",
+        "meta/llama-3.1-8b-instruct",
+    )
+    assert (data["model_profile"], data["profile_check"]) == ("abc123", "confirmed")
+    assert (data["context"], data["namespace"]) == ("prod-a", "nim-prod")
+    assert data["port_forward"].startswith("kubectl port-forward svc/llama 8000:")
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_docker_endpoint_file_has_no_kubernetes_fields(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(DOCKER_VALUES, "docker", state="verify")
+    passed_checks("run1", "http://127.0.0.1:8000")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    data = json.loads(Path(payload["facts"]["endpoint_file"]).read_text())
+    assert data["endpoint"] == "http://127.0.0.1:8000"
+    assert (data["context"], data["namespace"], data["port_forward"]) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "verify",
+    [
+        {},
+        {"ready": {"ready": False, "url": "http://localhost:8000"}},
+        {
+            "ready": {"ready": True, "url": "http://localhost:8000", "models": ["m"]},
+            "smoke": {"model": "m", "latency_ms": 3.0, "status": 500},
+        },
+    ],
+)
+def test_no_endpoint_file_without_passed_checks(
+    capsys: pytest.CaptureFixture[str], verify: dict[str, Any]
+) -> None:
+    state = make_run(K8S_VALUES, state="verify")
+    state["verify"] = verify
+    nd.save_state(state)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and payload["facts"]["endpoint_file"] is None
+    assert "did not pass" in payload["facts"]["endpoint_file_skipped"]
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
+def test_a_failed_run_writes_no_endpoint_file(capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "fail", "--reason", "x")
+    assert "endpoint_file" not in payload["facts"]
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
 def test_record_is_illegal_early(capsys: pytest.CaptureFixture[str]) -> None:
     make_run(K8S_VALUES, state="render")
     code, payload = call(capsys, "record", "run1", "--result", "ok")
