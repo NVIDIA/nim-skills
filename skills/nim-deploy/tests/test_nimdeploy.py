@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -467,6 +468,27 @@ def test_a_failed_endpoint_write_leaves_the_run_to_record_again(
     monkeypatch.setattr(nd, "write_atomic", write_atomic)
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and Path(payload["facts"]["endpoint_file"]).exists()
+
+
+def test_the_benchmark_hint_quotes_a_path_with_spaces(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NIM_DEPLOY_HOME", str(tmp_path / "my runs"))
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    words = shlex.split(payload["facts"]["benchmark"].split(": ", 1)[1])
+    assert words[-2:] == ["--from", payload["facts"]["endpoint_file"]]
+
+
+def test_a_failed_record_removes_an_endpoint_file_left_behind(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    stale = nd.run_dir("run1") / "endpoint.json"
+    stale.write_text("{}")  # as an interrupted earlier record --result ok could leave it
+    code, _ = call(capsys, "record", "run1", "--result", "fail", "--reason", "smoke failed")
+    assert code == 0 and not stale.exists()
 
 
 def test_no_endpoint_file_when_recorded_from_diagnose(capsys: pytest.CaptureFixture[str]) -> None:

@@ -573,6 +573,8 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
     pid = finish_plan(args, plan, need_docker=True)
     out = Path(args.out)
     run_plan = {**plan, "plan_id": pid}
+    if args.deploy_handoff:  # not in the plan id: resume only sets measured on this deployment
+        run_plan["deployment"] = args.deploy_handoff["sha256"]
     names, _ = check_endpoint(
         args, nb_common.split_endpoint(args.endpoint)[0], args.model, args.api_key_env
     )
@@ -585,6 +587,7 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
     if spec and spec["kind"] == "endpoint" and not client_not_stopped:
         side = out / "baseline"
         base_plan = with_endpoint(run_plan, spec)
+        base_plan.pop("deployment", None)  # the baseline endpoint is not the handed-off one
         base_plan["endpoint"] = nb_common.split_endpoint(spec["endpoint"])[1]
         base_result = nb_accuracy.run_plan(base_plan, side)
         nb_common.write_json(side / "accuracy" / "summary.json", {"sets": base_result["sets"]})

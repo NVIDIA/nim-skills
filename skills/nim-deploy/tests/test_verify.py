@@ -207,6 +207,8 @@ def test_smoke_failure_moves_to_diagnose(capsys: pytest.CaptureFixture[str]) -> 
     with endpoint(routes) as url:
         code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
     assert (code, payload["state"], payload["errors"][0]["code"]) == (4, "diagnose", "smoke_failed")
+    assert payload["facts"]["url"] == url
+    assert nd.load_state("run1")["verify"]["smoke"]["url"] == url
 
 
 # --- triage ---------------------------------------------------------------------------------

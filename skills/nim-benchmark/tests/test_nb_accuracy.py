@@ -231,6 +231,21 @@ def test_a_finished_set_with_the_same_plan_id_is_not_run_again(
     assert len(fake.calls) == 2  # a changed plan runs again
 
 
+def test_a_finished_set_from_another_deployment_is_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGym(lambda _n: items(20))
+    monkeypatch.setattr(nb_common, "run_command", fake)
+    first = {**make_plan(sets=["gsm8k"], limits={"gsm8k": None}), "deployment": "a" * 64}
+    nb_accuracy.run_plan(first, tmp_path)
+    saved = json.loads((tmp_path / "accuracy" / "gsm8k" / "scores.json").read_text())
+    assert saved["deployment"] == "a" * 64
+    nb_accuracy.run_plan(dict(first), tmp_path)
+    assert len(fake.calls) == 1  # same deployment: skipped
+    nb_accuracy.run_plan({**first, "deployment": "b" * 64}, tmp_path)
+    assert len(fake.calls) == 2  # same plan id, another deployment: measured again
+
+
 def test_one_failed_set_does_not_stop_the_others(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

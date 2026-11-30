@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, NoReturn
@@ -532,6 +533,8 @@ def cmd_record(args: argparse.Namespace) -> None:
             fix = "Make the run folder writable, then run the same record command again"
             refuse(current, "endpoint_write_failed", f"cannot write endpoint.json: {exc}", fix,
                    nd.EXIT_PRECONDITION)
+    else:  # a file left by an interrupted earlier record must not outlive a failed result
+        (nd.run_dir(state["run_id"]) / "endpoint.json").unlink(missing_ok=True)
     if current != "record":
         nd.transition(state, "record")
     nd.transition(state, "done")
@@ -553,7 +556,8 @@ def cmd_record(args: argparse.Namespace) -> None:
         if path:
             facts["endpoint_file"] = str(path)
             facts["benchmark"] = (
-                f"To benchmark it, nim-benchmark takes this file: nimbench.py check --from {path}"
+                "To benchmark it, nim-benchmark takes this file: nimbench.py check --from "
+                + shlex.quote(str(path))
             )
         else:
             facts["endpoint_file"] = None
