@@ -957,6 +957,8 @@ def test_a_missing_deploy_file_or_missing_flags_are_input_errors(
 ) -> None:
     code, payload = run(["check", "--from", str(tmp_path / "nope.json")], capsys)
     assert (code, payload["errors"][0]["code"]) == (2, "bad_handoff")
+    code, payload = run(["check", "--from", "~nimbench-no-such-user/endpoint.json"], capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_handoff")  # no traceback
     code, payload = run(["check", "--endpoint", CAND], capsys)
     assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
 
