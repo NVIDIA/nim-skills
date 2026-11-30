@@ -784,10 +784,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parses(url: str) -> bool:
     try:
-        urllib.parse.urlsplit(url).port  # noqa: B018 - raises on a bad host or port
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # noqa: B018 - raises on a bad port
     except ValueError:
         return False
-    return True
+    return bool(parts.hostname)
 
 
 def is_loopback(url: str) -> bool:

@@ -202,6 +202,18 @@ def test_smoke_with_several_served_ids_asks_the_user(capsys: pytest.CaptureFixtu
     assert payload["facts"]["served_models"] == ["a", "b"]
 
 
+def test_a_new_smoke_attempt_clears_the_earlier_result(capsys: pytest.CaptureFixture[str]) -> None:
+    make_run({**K8S_VALUES, "model": "m1"}, state="verify")
+    state = nd.load_state("run1")
+    state["verify"] = {"smoke": {"model": "m1", "url": "http://localhost:8000"}}
+    nd.save_state(state)
+    models = {"data": [{"id": "m2"}, {"id": "m3"}]}
+    with endpoint({"/v1/models": [(200, models)]}) as url:
+        code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (3, "model_ambiguous")
+    assert "smoke" not in nd.load_state("run1")["verify"]
+
+
 def test_smoke_failure_moves_to_diagnose(capsys: pytest.CaptureFixture[str]) -> None:
     make_run({**K8S_VALUES, "model": "meta/llama-3.1-8b-instruct"}, state="verify")
     routes = {"/v1/models": [(200, MODELS)], "/v1/chat/completions": [(500, {"error": "boom"})]}

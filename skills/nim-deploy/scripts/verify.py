@@ -341,6 +341,8 @@ def profile_mismatch(
 
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
+    if state is not None and (state.get("verify") or {}).pop("smoke", None) is not None:
+        nd.save_state(state)  # a new attempt: only its own result may count
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
     _, ids, _ = served_ids(base)

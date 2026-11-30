@@ -937,6 +937,7 @@ def test_a_flag_that_disagrees_with_the_deploy_file_is_refused(
         ({"schema": "something-else"}, 2, "bad_handoff"),
         ({"endpoint": "nim.example.test:8000"}, 2, "bad_handoff"),
         ({"endpoint": "http://["}, 2, "bad_handoff"),
+        ({"endpoint": "http://"}, 2, "bad_handoff"),
         ({"model": ""}, 2, "bad_handoff"),
         ({"result": "fail"}, 3, "handoff_not_verified"),
     ],
