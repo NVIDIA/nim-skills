@@ -78,7 +78,7 @@ from a verified run (`handoff_not_verified`), and a flag that disagrees with it 
 `check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
 `--client docker` (host networking) or `--client local`. A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
-`--endpoint`. `--from` approves no load: the plan still needs the
+`--endpoint` and the file's served model name with `--model`. `--from` approves no load: the plan still needs the
 user's yes.
 
 For a Kubernetes performance client, add `--client kubernetes --namespace NS --pod POD`

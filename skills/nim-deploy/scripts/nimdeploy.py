@@ -464,6 +464,7 @@ def cmd_approve(args: argparse.Namespace) -> None:
     if state["state"] == "rollback":  # the user renewed the approval; the run stays in rollback
         nd.save_state(state)
         report(state)
+    state.pop("verify", None)  # a new deployment: checks of an earlier one no longer count
     nd.transition(state, "apply")
     nd.emit(
         True,
@@ -482,6 +483,8 @@ def write_endpoint(state: dict[str, Any]) -> tuple[Path | None, str]:
     It holds only what the checks proved (the URL that answered and the served model that
     replied) plus where it came from. No key: nim-deploy never sets an endpoint key.
     Returns (path, "") or (None, why no file was written)."""
+    if state["state"] not in ("verify", "record"):
+        return None, f"the run is recorded from {state['state']}, not right after verify.py smoke"
     checks = state.get("verify") or {}
     ready, smoke = checks.get("ready") or {}, checks.get("smoke") or {}
     if not ready.get("ready") or not ready.get("url"):

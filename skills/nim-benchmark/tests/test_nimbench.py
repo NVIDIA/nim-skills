@@ -914,7 +914,7 @@ def test_a_plan_from_the_deploy_file_matches_the_same_plan_by_flags(
     )
     assert code == 0
     manifest = json.loads((tmp_path / "b" / "manifest.json").read_text())
-    assert manifest["deployment"]["image"] == "nvcr.io/nim/qwen/qwen7b:1.0"
+    assert manifest["perf"]["deployment"]["image"] == "nvcr.io/nim/qwen/qwen7b:1.0"
     assert manifest["model"] == "qwen7b"
 
 
@@ -986,7 +986,7 @@ def test_the_report_names_the_deployment_it_measured(
     code, _ = run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
     report = (tmp_path / "a" / "report.md").read_text()
     assert code == 0
-    assert "Deployed by nim-deploy run 20261130T100000-docker-qwen7b (docker)" in report
+    assert "Speed measured on nim-deploy run 20261130T100000-docker-qwen7b (docker)" in report
     assert "profile abc123 (confirmed)" in report
 
 
@@ -999,10 +999,34 @@ def test_a_later_run_without_from_drops_the_old_deployment(
     args += ["--out", str(tmp_path / "a")]
     _c, plan = run([*args, "--dry-run"], capsys)
     run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
-    assert "deployment" in json.loads((tmp_path / "a" / "manifest.json").read_text())
+    assert "deployment" in json.loads((tmp_path / "a" / "manifest.json").read_text())["perf"]
     again = perf_args(tmp_path / "a", "--loads", "16")
     _c, plan = run([*again, "--dry-run"], capsys)
     code, _ = run([*again, "--approved", plan["facts"]["plan_id"]], capsys)
     assert code == 0
-    assert "deployment" not in json.loads((tmp_path / "a" / "manifest.json").read_text())
-    assert "Deployed by" not in (tmp_path / "a" / "report.md").read_text()
+    assert "deployment" not in json.loads((tmp_path / "a" / "manifest.json").read_text())["perf"]
+    assert "measured on nim-deploy" not in (tmp_path / "a" / "report.md").read_text()
+
+
+def test_each_section_keeps_the_deployment_it_measured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_perf(monkeypatch, 40, 40)
+    first = deploy_file(tmp_path, run_id="run-a")
+    out = ["--out", str(tmp_path / "a")]
+    perf = ["perf", "--from", str(first), "--tokenizer", "tok", "--loads", "8", *out]
+    _c, plan = run([*perf, "--dry-run"], capsys)
+    run([*perf, "--approved", plan["facts"]["plan_id"]], capsys)
+    (tmp_path / "b").mkdir()
+    second = deploy_file(tmp_path / "b", run_id="run-b")
+    install_gym(monkeypatch, 0, 0)
+    acc = ["accuracy", "--from", str(second), "--gym-image", IMAGE, "--sets", "gsm8k", *out]
+    _c, plan = run([*acc, "--dry-run"], capsys)
+    code, _ = run([*acc, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 0
+    manifest = json.loads((tmp_path / "a" / "manifest.json").read_text())
+    assert manifest["perf"]["deployment"]["deploy_run"] == "run-a"
+    assert manifest["accuracy"]["deployment"]["deploy_run"] == "run-b"
+    report = (tmp_path / "a" / "report.md").read_text()
+    assert "Speed measured on nim-deploy run run-a" in report
+    assert "Accuracy measured on nim-deploy run run-b" in report

@@ -467,3 +467,21 @@ def test_a_failed_endpoint_write_leaves_the_run_to_record_again(
     monkeypatch.setattr(nd, "write_atomic", write_atomic)
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and Path(payload["facts"]["endpoint_file"]).exists()
+
+
+def test_no_endpoint_file_when_recorded_from_diagnose(capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(K8S_VALUES, state="diagnose")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert payload["facts"]["endpoint_file"] is None
+    assert "diagnose" in payload["facts"]["endpoint_file_skipped"]
+
+
+def test_a_new_approval_clears_checks_of_the_earlier_deployment(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = new_operator(capsys)
+    token = render_and_validate(run)["facts"]["token"]
+    passed_checks(run)
+    code, _ = call(capsys, "approve", run, "--token", token)
+    assert code == 0 and "verify" not in nd.load_state(run)
