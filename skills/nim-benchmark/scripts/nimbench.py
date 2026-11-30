@@ -26,6 +26,7 @@ import json
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -830,13 +831,15 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
                 "Drop --model to use the deployed one, or drop --from",
             )
         )
-    if getattr(args, "client", None) == "kubernetes" and data.get("port_forward"):
-        # The deployed URL is localhost through a port-forward on this machine: a pod cannot
-        # reach it, so its probes and load would hit the pod itself.
+    host = (urllib.parse.urlsplit(endpoint).hostname or "").lower()
+    loopback = host == "localhost" or host.startswith("127.") or host in ("::1", "0.0.0.0")
+    if getattr(args, "client", None) == "kubernetes" and (data.get("port_forward") or loopback):
+        # The deployed URL is on this machine (a port-forward, or a local container): a pod
+        # cannot reach it, so its probes and load would hit the pod itself.
         errors.append(
             error(
                 "handoff_unreachable_from_pod",
-                f"{endpoint} is reached through a port-forward on this machine, not from a pod",
+                f"{endpoint} is reached on this machine, not from a pod",
                 "Drop --from and give --endpoint with the in-cluster Service URL and --model "
                 f"{model}, or use --client docker or local with the port-forward running",
             )

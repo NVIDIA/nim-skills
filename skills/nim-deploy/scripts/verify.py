@@ -79,6 +79,18 @@ def finish(
     )
 
 
+def endpoint_url(value: str) -> str:
+    """argparse type for --url: no user:password@, which would be stored and printed."""
+    try:
+        has_userinfo = "@" in urllib.parse.urlsplit(value).netloc
+    except ValueError:
+        has_userinfo = False  # get_json reports an unparsable URL without echoing it
+    if has_userinfo:
+        # The message never repeats the value: it holds a credential.
+        raise argparse.ArgumentTypeError("must not contain user:password@; NIM endpoints take none")
+    return value
+
+
 def get_json(
     url: str, body: dict[str, Any] | None = None, timeout: float = 10
 ) -> tuple[int, Any, str]:
@@ -480,7 +492,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     ready = sub.add_parser("ready", help="poll until the endpoint is ready")
-    ready.add_argument("--url", required=True)
+    ready.add_argument("--url", required=True, type=endpoint_url)
     ready.add_argument("--timeout", type=float, default=900)
     ready.add_argument("--interval", type=float, default=5)
     ready.add_argument(
@@ -491,7 +503,7 @@ def build_parser() -> argparse.ArgumentParser:
     ready.add_argument("--run")
     ready.set_defaults(func=cmd_ready)
     smoke = sub.add_parser("smoke", help="one chat completion with max_tokens 1")
-    smoke.add_argument("--url", required=True)
+    smoke.add_argument("--url", required=True, type=endpoint_url)
     smoke.add_argument(
         "--model", help="model id (default: the run's model; else the single served id)"
     )

@@ -211,6 +211,15 @@ def test_smoke_failure_moves_to_diagnose(capsys: pytest.CaptureFixture[str]) -> 
     assert nd.load_state("run1")["verify"]["smoke"]["url"] == url
 
 
+@pytest.mark.parametrize("command", ["ready", "smoke"])
+def test_a_url_with_credentials_is_refused_without_echoing_them(
+    capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    code, payload = run(capsys, command, "--url", "http://user:s3cret@localhost:8000")
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
+    assert "s3cret" not in json.dumps(payload)
+
+
 # --- triage ---------------------------------------------------------------------------------
 
 SAMPLES = {

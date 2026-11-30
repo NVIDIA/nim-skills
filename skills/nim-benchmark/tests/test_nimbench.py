@@ -977,6 +977,16 @@ def test_a_kubernetes_deploy_file_is_refused_for_a_pod_client(
     assert code == 0 and payload["facts"]["deployment"]["port_forward"] == forward
 
 
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_a_loopback_deploy_file_is_refused_for_a_pod_client(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], host: str
+) -> None:
+    path = deploy_file(tmp_path, endpoint=f"http://{host}:8000")  # a local Docker NIM
+    args = ["check", "--from", str(path), "--client", "kubernetes", "--namespace", "n"]
+    code, payload = run([*args, "--pod", "p"], capsys)
+    assert (code, payload["errors"][0]["code"]) == (3, "handoff_unreachable_from_pod")
+
+
 def test_the_report_names_the_deployment_it_measured(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
