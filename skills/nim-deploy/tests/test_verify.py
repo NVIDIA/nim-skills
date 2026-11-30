@@ -456,3 +456,57 @@ def test_a_run_without_a_pinned_profile_skips_the_check(
     make_run(K8S_VALUES, state="apply")
     code, payload = ready_with_metadata(capsys, None)
     assert code == 0 and "profile_check" not in payload["facts"]
+
+
+def record_ok(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    import nimdeploy
+
+    with pytest.raises(SystemExit):
+        nimdeploy.main(["record", "run1", "--result", "ok"])
+    return dict(json.loads(capsys.readouterr().out)["facts"])
+
+
+def test_ready_then_smoke_on_the_same_url_gives_the_endpoint_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(DOCKER_VALUES, "docker", state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+    facts = record_ok(capsys)
+    data = json.loads(Path(facts["endpoint_file"]).read_text())
+    assert (data["endpoint"], data["model"]) == (url, "meta/llama-3.1-8b-instruct")
+
+
+def test_a_smoke_check_of_another_url_gives_no_endpoint_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(DOCKER_VALUES, "docker", state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as ready_url, endpoint(routes) as other_url:
+        run(capsys, "ready", "--url", ready_url, "--run", "run1")
+        run(capsys, "smoke", "--url", other_url, "--run", "run1")
+    facts = record_ok(capsys)
+    assert facts["endpoint_file"] is None
+    assert "another URL" in facts["endpoint_file_skipped"]
+
+
+def test_a_new_ready_check_clears_an_earlier_smoke_result(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state = make_run(DOCKER_VALUES, "docker", state="apply")
+    state["verify"] = {"smoke": {"model": "meta/llama-3.1-8b-instruct", "url": "http://x"}}
+    nd.save_state(state)
+    routes = {"/v1/health/ready": [(200, {})], "/v1/models": [(200, MODELS)]}
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+    assert "smoke" not in nd.load_state("run1")["verify"]

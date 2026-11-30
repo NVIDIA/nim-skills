@@ -270,7 +270,7 @@ def passed_checks(run: str, url: str = "http://localhost:8000") -> None:
             "models": ["meta/llama-3.1-8b-instruct"],
             "profile_check": {"status": "confirmed"},
         },
-        "smoke": {"model": "meta/llama-3.1-8b-instruct", "latency_ms": 12.0},
+        "smoke": {"model": "meta/llama-3.1-8b-instruct", "url": url, "latency_ms": 12.0},
     }
     nd.save_state(state)
 
@@ -317,6 +317,10 @@ def test_a_docker_endpoint_file_has_no_kubernetes_fields(
             "ready": {"ready": True, "url": "http://localhost:8000", "models": ["m"]},
             "smoke": {"model": "m", "latency_ms": 3.0, "status": 500},
         },
+        {
+            "ready": {"ready": True, "url": "http://localhost:8000", "models": ["m"]},
+            "smoke": {"model": "m", "url": "http://localhost:9000", "latency_ms": 3.0},
+        },
     ],
 )
 def test_no_endpoint_file_without_passed_checks(
@@ -327,7 +331,7 @@ def test_no_endpoint_file_without_passed_checks(
     nd.save_state(state)
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and payload["facts"]["endpoint_file"] is None
-    assert "did not pass" in payload["facts"]["endpoint_file_skipped"]
+    assert "verify.py" in payload["facts"]["endpoint_file_skipped"]
     assert not (nd.run_dir("run1") / "endpoint.json").exists()
 
 
@@ -442,3 +446,24 @@ def test_an_unsupported_target_is_an_input_error_that_lists_the_supported_ones(
     assert "invalid choice: 'podman'" in message
     assert all(target in message for target in nd.TARGETS)
     assert not (tmp_path / "home").exists()  # no run was created
+
+
+def test_a_failed_endpoint_write_leaves_the_run_to_record_again(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+
+    def full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("No space left on device")
+
+    write_atomic = nd.write_atomic
+    monkeypatch.setattr(nd, "write_atomic", full)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    failed = (code, payload["errors"][0]["code"])
+    assert failed == (nd.EXIT_PRECONDITION, "endpoint_write_failed")
+    assert nd.load_state("run1")["state"] == "verify"
+    assert not (nd.runs_root() / "runs.jsonl").exists()
+    monkeypatch.setattr(nd, "write_atomic", write_atomic)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and Path(payload["facts"]["endpoint_file"]).exists()

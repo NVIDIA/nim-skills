@@ -988,3 +988,21 @@ def test_the_report_names_the_deployment_it_measured(
     assert code == 0
     assert "Deployed by nim-deploy run 20261130T100000-docker-qwen7b (docker)" in report
     assert "profile abc123 (confirmed)" in report
+
+
+def test_a_later_run_without_from_drops_the_old_deployment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_perf(monkeypatch, 40, 40)
+    path = deploy_file(tmp_path)
+    args = ["perf", "--from", str(path), "--tokenizer", "tok", "--loads", "8"]
+    args += ["--out", str(tmp_path / "a")]
+    _c, plan = run([*args, "--dry-run"], capsys)
+    run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert "deployment" in json.loads((tmp_path / "a" / "manifest.json").read_text())
+    again = perf_args(tmp_path / "a", "--loads", "16")
+    _c, plan = run([*again, "--dry-run"], capsys)
+    code, _ = run([*again, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 0
+    assert "deployment" not in json.loads((tmp_path / "a" / "manifest.json").read_text())
+    assert "Deployed by" not in (tmp_path / "a" / "report.md").read_text()

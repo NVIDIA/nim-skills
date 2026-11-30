@@ -74,9 +74,11 @@ After nim-deploy, give `--from FILE` (its `facts.endpoint_file`) in place of `--
 `--model` in every command below; the plan id is the same as with the two flags. The file must be
 from a verified run (`handoff_not_verified`), and a flag that disagrees with it is refused
 (`handoff_mismatch`): ask which one the user means. For a Kubernetes deployment the URL is
-`localhost` through the file's `port_forward`: keep it running and use `--client docker` or
-`local`. A client pod cannot reach it (`handoff_unreachable_from_pod`): drop `--from` and give the
-in-cluster Service URL with `--endpoint`. `--from` approves no load: the plan still needs the
+`localhost` through the file's `port_forward`: keep it running and measure from this machine.
+`check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
+`--client docker` (host networking) or `--client local`. A client pod cannot reach it
+(`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
+`--endpoint`. `--from` approves no load: the plan still needs the
 user's yes.
 
 For a Kubernetes performance client, add `--client kubernetes --namespace NS --pod POD`

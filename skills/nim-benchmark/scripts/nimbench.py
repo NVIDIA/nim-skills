@@ -117,8 +117,12 @@ def update_manifest(
         }
     )
     manifest.setdefault("plan_ids", {})[section] = pid
+    # Only a run given --from names its deployment; any other run clears an older one, so the
+    # report never credits these numbers to a deployment that was not checked for them.
     if getattr(args, "deploy_handoff", None):
         manifest["deployment"] = args.deploy_handoff
+    else:
+        manifest.pop("deployment", None)
     manifest[section] = {
         k: v for k, v in data.items() if k not in ("key_env", "judge_key_env", "endpoint", "model")
     }

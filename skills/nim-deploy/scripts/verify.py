@@ -246,6 +246,8 @@ def port_problem(state: dict[str, Any] | None) -> dict[str, str] | None:
 
 def cmd_ready(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
+    if state is not None and (state.get("verify") or {}).pop("smoke", None) is not None:
+        nd.save_state(state)  # a new readiness check: an earlier smoke result no longer counts
     advance(state, "wait_ready")
     mismatch = port_problem(state)
     if mismatch:
@@ -362,6 +364,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     if status == 200 and choices:
         facts = {
             "model": model,
+            "url": base,
             "latency_ms": latency,
             "finish_reason": choices[0].get("finish_reason"),
         }
@@ -374,7 +377,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
                 f"nimdeploy.py record {state['run_id']} --result ok"
             )
         finish(state, True, "record", facts)
-    facts = {"model": model, "latency_ms": latency, "status": status}
+    facts = {"model": model, "url": base, "latency_ms": latency, "status": status}
     remember(state, "smoke", facts)
     advance(state, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]

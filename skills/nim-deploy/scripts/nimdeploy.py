@@ -488,6 +488,8 @@ def write_endpoint(state: dict[str, Any]) -> tuple[Path | None, str]:
         return None, "verify.py ready did not pass in this run"
     if not smoke.get("model") or "status" in smoke:
         return None, "verify.py smoke did not pass in this run"
+    if str(smoke.get("url", "")).rstrip("/") != str(ready["url"]).rstrip("/"):
+        return None, "verify.py smoke checked another URL than verify.py ready"
     kubernetes = state["target"] in ("helm", "nim-operator")
     data = {
         "schema": ENDPOINT_SCHEMA,
@@ -517,6 +519,14 @@ def cmd_record(args: argparse.Namespace) -> None:
     if current != "record" and "record" not in nd.EDGES.get(current, ()):
         fix = "Record is reachable from verify, diagnose or rollback; advance there first"
         refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
+    endpoint: tuple[Path | None, str] = (None, "")
+    if args.result == "ok":  # before the run is done, so a failed write can be recorded again
+        try:
+            endpoint = write_endpoint(state)
+        except OSError as exc:
+            fix = "Make the run folder writable, then run the same record command again"
+            refuse(current, "endpoint_write_failed", f"cannot write endpoint.json: {exc}", fix,
+                   nd.EXIT_PRECONDITION)
     if current != "record":
         nd.transition(state, "record")
     nd.transition(state, "done")
@@ -534,7 +544,7 @@ def cmd_record(args: argparse.Namespace) -> None:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
     facts: dict[str, Any] = {"run_id": state["run_id"], "result": args.result}
     if args.result == "ok":
-        path, why = write_endpoint(state)
+        path, why = endpoint
         if path:
             facts["endpoint_file"] = str(path)
             facts["benchmark"] = (
