@@ -483,8 +483,10 @@ def write_endpoint(state: dict[str, Any]) -> tuple[Path | None, str]:
     It holds only what the checks proved (the URL that answered and the served model that
     replied) plus where it came from. No key: nim-deploy never sets an endpoint key.
     Returns (path, "") or (None, why no file was written)."""
-    if state["state"] not in ("verify", "record"):
-        return None, f"the run is recorded from {state['state']}, not right after verify.py smoke"
+    history = state.get("history") or [{}]
+    came_from = state["state"] if state["state"] != "record" else history[-1].get("from")
+    if came_from != "verify":
+        return None, f"the run is recorded from {came_from}, not right after verify.py smoke"
     checks = state.get("verify") or {}
     ready, smoke = checks.get("ready") or {}, checks.get("smoke") or {}
     if not ready.get("ready") or not ready.get("url"):

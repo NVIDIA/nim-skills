@@ -448,6 +448,8 @@ def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = Non
         )
     for artifact in artifacts or []:
         state.setdefault("artifacts", {})[str(artifact)] = sha256_file(artifact)
+    if to == "diagnose":  # the deployment is in doubt: withdraw its nim-benchmark handoff
+        (run_dir(state["run_id"]) / "endpoint.json").unlink(missing_ok=True)
     state["attempts"][to] = visits + 1
     state.setdefault("history", []).append({"from": current, "to": to, "at": utc_now().isoformat()})
     state["state"] = to

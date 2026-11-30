@@ -477,6 +477,33 @@ def test_no_endpoint_file_when_recorded_from_diagnose(capsys: pytest.CaptureFixt
     assert "diagnose" in payload["facts"]["endpoint_file_skipped"]
 
 
+def test_no_endpoint_file_when_advanced_to_record_from_diagnose(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    code, _ = call(capsys, "advance", "run1", "--to", "diagnose")
+    assert code == 0
+    code, _ = call(capsys, "advance", "run1", "--to", "record")
+    assert code == 0
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert payload["facts"]["endpoint_file"] is None
+    assert "diagnose" in payload["facts"]["endpoint_file_skipped"]
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
+def test_stopping_a_recorded_run_removes_its_endpoint_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    path = Path(payload["facts"]["endpoint_file"])
+    assert path.exists()
+    code, _ = call(capsys, "advance", "run1", "--to", "diagnose")
+    assert code == 0 and not path.exists()
+
+
 def test_a_new_approval_clears_checks_of_the_earlier_deployment(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

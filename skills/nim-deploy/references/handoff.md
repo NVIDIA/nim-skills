@@ -138,8 +138,9 @@ a live NIM, so any key such as `activeProfile`, `selected_profile`, `profile_id`
 
 `nimdeploy.py record RUN --result ok` writes `endpoint.json` in the run folder and prints its path
 as `facts.endpoint_file`. It is written only when `verify.py ready` and `verify.py smoke` both
-passed in this run; otherwise `facts.endpoint_file_skipped` says why. It holds what the checks
-proved and where it came from, and no key:
+passed in this run and the run is recorded straight from verify; otherwise
+`facts.endpoint_file_skipped` says why. Moving the run to diagnose (for example to stop or roll it
+back) deletes the file. It holds what the checks proved and where it came from, and no key:
 
 | field | value |
 |---|---|
