@@ -81,12 +81,12 @@ def finish(
 
 def endpoint_url(value: str) -> str:
     """argparse type for --url: no user:password@, which would be stored and printed."""
+    # The messages never repeat the value: it may hold a credential.
     try:
-        has_userinfo = "@" in urllib.parse.urlsplit(value).netloc
-    except ValueError:
-        has_userinfo = False  # get_json reports an unparsable URL without echoing it
-    if has_userinfo:
-        # The message never repeats the value: it holds a credential.
+        netloc = urllib.parse.urlsplit(value).netloc
+    except ValueError:  # an unclosed IPv6 bracket, or a host that NFKC normalization rejects
+        raise argparse.ArgumentTypeError("could not be parsed as a URL") from None
+    if "@" in netloc:
         raise argparse.ArgumentTypeError("must not contain user:password@; NIM endpoints take none")
     return value
 

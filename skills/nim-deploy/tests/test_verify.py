@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import threading
 from collections.abc import Iterator
@@ -215,9 +216,11 @@ def test_smoke_failure_moves_to_diagnose(capsys: pytest.CaptureFixture[str]) -> 
 def test_a_url_with_credentials_is_refused_without_echoing_them(
     capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
-    code, payload = run(capsys, command, "--url", "http://user:s3cret@localhost:8000")
-    assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
-    assert "s3cret" not in json.dumps(payload)
+    secret = secrets.token_hex(8)
+    for url in (f"http://user:{secret}@localhost:8000", f"http://user:{secret}@[::1"):
+        code, payload = run(capsys, command, "--url", url)
+        assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
+        assert secret not in json.dumps(payload)
 
 
 # --- triage ---------------------------------------------------------------------------------

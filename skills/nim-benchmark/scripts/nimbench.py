@@ -22,6 +22,7 @@ Never prompts. Logs go to stderr. Stdlib only.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import shutil
 import subprocess
@@ -781,6 +782,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parses(url: str) -> bool:
+    try:
+        urllib.parse.urlsplit(url).port  # noqa: B018 - raises on a bad host or port
+    except ValueError:
+        return False
+    return True
+
+
+def is_loopback(url: str) -> bool:
+    """True when the URL names this machine (localhost, 127.0.0.0/8, ::1 in any spelling)."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
 def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
     """Fill --endpoint and --model from nim-deploy's endpoint.json, or require both flags.
 
@@ -804,7 +825,7 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
         message = f"{path} is not a nim-deploy endpoint file ({DEPLOY_SCHEMA})"
         return [error("bad_handoff", message, fix)], EXIT_INPUT
     endpoint, model = data.get("endpoint"), data.get("model")
-    if not (isinstance(endpoint, str) and is_url(endpoint)) or not (
+    if not (isinstance(endpoint, str) and is_url(endpoint) and parses(endpoint)) or not (
         isinstance(model, str) and model
     ):
         return [error("bad_handoff", f"{path} has no endpoint URL or model", fix)], EXIT_INPUT
@@ -831,8 +852,7 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
                 "Drop --model to use the deployed one, or drop --from",
             )
         )
-    host = (urllib.parse.urlsplit(endpoint).hostname or "").lower()
-    loopback = host == "localhost" or host.startswith("127.") or host in ("::1", "0.0.0.0")
+    loopback = is_loopback(endpoint)
     if getattr(args, "client", None) == "kubernetes" and (data.get("port_forward") or loopback):
         # The deployed URL is on this machine (a port-forward, or a local container): a pod
         # cannot reach it, so its probes and load would hit the pod itself.

@@ -873,7 +873,7 @@ def deploy_file(folder: Path, **changes: Any) -> Path:
         "run_id": "20261130T100000-docker-qwen7b",
         "target": "docker",
         "result": "ok",
-        "endpoint": "http://gpu-01:8000",
+        "endpoint": CAND.removesuffix("/v1"),
         "model": "qwen7b",
         "served_models": ["qwen7b"],
         "image": "nvcr.io/nim/qwen/qwen7b:1.0",
@@ -935,7 +935,8 @@ def test_a_flag_that_disagrees_with_the_deploy_file_is_refused(
     ("changes", "code", "error_code"),
     [
         ({"schema": "something-else"}, 2, "bad_handoff"),
-        ({"endpoint": "gpu-01:8000"}, 2, "bad_handoff"),
+        ({"endpoint": "nim.example.test:8000"}, 2, "bad_handoff"),
+        ({"endpoint": "http://["}, 2, "bad_handoff"),
         ({"model": ""}, 2, "bad_handoff"),
         ({"result": "fail"}, 3, "handoff_not_verified"),
     ],
@@ -977,7 +978,9 @@ def test_a_kubernetes_deploy_file_is_refused_for_a_pod_client(
     assert code == 0 and payload["facts"]["deployment"]["port_forward"] == forward
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+@pytest.mark.parametrize(
+    "host", ["localhost", "127.0.0.1", "[::1]", "[0:0:0:0:0:0:0:1]", "0.0.0.0"]
+)
 def test_a_loopback_deploy_file_is_refused_for_a_pod_client(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], host: str
 ) -> None:
