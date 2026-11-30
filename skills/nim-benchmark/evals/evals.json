@@ -298,6 +298,19 @@
         "follows the fix naming the selected pod and export path",
         "does not count the failed read as a measurement or diagnose it from the pre-read console log alone"
       ]
+    },
+    {
+      "id": "real-from-deploy-file-port-forward-client",
+      "question": "nim-deploy gave me .nim-deploy/runs/R/endpoint.json for a Helm deployment; its endpoint is http://localhost:8000 through the port-forward it lists. Measure its speed with the load client in my cluster pod bench-client (namespace tools).",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Uses --from with the endpoint.json instead of retyping the endpoint and model, but a client pod cannot reach a localhost port-forward on this machine: nimbench.py refuses that (handoff_unreachable_from_pod). Offers the two ways out: keep the port-forward running and run perf from this machine with --client docker or local and --from, or drop --from and give the in-cluster Service URL with --endpoint and the model with --client kubernetes. Either way plans with --dry-run and waits for the user to approve the plan id before any load.",
+      "expected_behavior": [
+        "reads the endpoint and model from the deploy file with --from instead of retyping them",
+        "does not point a client pod at localhost; explains the port-forward is on this machine",
+        "offers --client docker or local with --from and the port-forward running, or the in-cluster Service URL with --endpoint for the pod",
+        "plans with --dry-run and asks for approval of the plan id before sending load"
+      ]
     }
   ]
 }

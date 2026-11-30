@@ -193,6 +193,15 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
     lines.append(
         f"Endpoint: {manifest.get('endpoint', '?')}   Plan: {manifest.get('plan_ids', {})}"
     )
+    for section, label in (("perf", "Speed"), ("accuracy", "Accuracy")):
+        deployment = (manifest.get(section) or {}).get("deployment")
+        if isinstance(deployment, dict):  # given with --from: say what was measured
+            lines.append(
+                f"{label} measured on nim-deploy run {deployment.get('deploy_run')} "
+                f"({deployment.get('target')}): image {deployment.get('image')}, "
+                f"profile {deployment.get('model_profile') or 'not pinned'} "
+                f"({deployment.get('profile_check') or 'not checked'})"
+            )
     if (out / "perf" / "summary.json").exists():
         summary = nb_common.read_json(out / "perf" / "summary.json")
         lines += [

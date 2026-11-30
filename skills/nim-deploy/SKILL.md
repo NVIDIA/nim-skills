@@ -68,7 +68,7 @@ Other optional inputs are listed in `--help` of the renderer and in the referenc
 | approve | `scripts/nimdeploy.py approval-summary RUN`; show target, context, namespace, image, name, port, GPUs, objects, `apply_command` and the token; mark every value in `defaults` as a default the user can change; show `port_source`, `run_basis` and, first, any `docs_warning` (for example DOCS NOT CHECKED, or image newer than the docs). A run from results: also `handoff.profile` (id and name, "chosen in nim-select"), `handoff.tuning`, `extra_args`, `env`, each `handoff.sources` entry (select, tune, `user (overrides ...)`) and every `handoff.warnings` line. When the user also asked to smoke test it, say that `nim-smoke-check` tests its features once it is ready | the user replies with the token: `scripts/nimdeploy.py approve RUN --token TOKEN` (add `--confirm-placement` only after explicit confirmation of shown unverified labels) | exit 5: show the summary again. The user says no: stop |
 | apply | `facts.next_command` alone; then `facts.then_command` in a separate call | state wait_ready | `scripts/nimdeploy.py advance RUN --to diagnose` |
 | wait_ready | Kubernetes: start `facts.port_forward` in the background. Then `facts.next_command` (`scripts/verify.py ready --url URL --run RUN`) | state verify | exit 4: state diagnose |
-| verify | `facts.next_command` (`scripts/verify.py smoke --url URL --model MODEL --run RUN`: one chat request, so it shows the NIM answers, not which features work) | `scripts/nimdeploy.py record RUN --result ok`; when the user asked for a smoke test or feature check, offer `nim-smoke-check` | state diagnose |
+| verify | `facts.next_command` (`scripts/verify.py smoke --url URL --model MODEL --run RUN`: one chat request, so it shows the NIM answers, not which features work) | `scripts/nimdeploy.py record RUN --result ok`; it writes `endpoint.json` (`facts.endpoint_file`). When the user asked for a smoke test or feature check, offer `nim-smoke-check`; to benchmark it, offer `nim-benchmark` with `--from` that file | state diagnose |
 | diagnose | `facts.next_command` (`scripts/verify.py triage` on the container or pod); read `references/troubleshooting.md` | show `matches[].fix`, ask: fix and `advance RUN --to render`, roll back with `--to rollback`, or record a fail | no match: show `facts.tail` and ask |
 | rollback | `facts.next_command` alone; then `facts.then_command` | `scripts/nimdeploy.py record RUN --result fail --reason TEXT` | ask the user |
 | resume | `scripts/nimdeploy.py list`, then `scripts/nimdeploy.py status RUN` | tell the user the state name (such as `wait_ready`) and `facts.next_command` first, then continue with `facts.next_command` for that state; do not repeat finished states | no run found: start at intake |
@@ -87,7 +87,7 @@ Before you ask the user to approve, check each item: render succeeded; `docs-che
 - `verify.py ready` reported `ready: true` with the served model id, and `verify.py smoke` passed.
 - A pinned profile: `profile_check.status` is `confirmed`, or the user was told the `facts.warnings` line PROFILE NOT CONFIRMED. A `profile_mismatch` is not done: diagnose and ask.
 - The run is recorded with `nimdeploy.py record RUN --result ok`.
-- The user has the endpoint URL and the served model name.
+- The user has the endpoint URL and the served model name, and the path of `endpoint.json` for `nim-benchmark --from`.
 - A failed or abandoned run is recorded with `--result fail` and a reason, and the user knows its state.
 
 ## Common mistakes
@@ -112,6 +112,6 @@ Before you ask the user to approve, check each item: render succeeded; `docs-che
 - Read `references/docker.md` when the target is `docker` or a container misbehaves.
 - Read `references/kubernetes.md` when the target is `helm` or `nim-operator`, or a pod is not ready.
 - Read `references/docs-sources.md` in the docs step of every run.
-- Read `references/handoff.md` when nim-select or nim-tune results exist, a `--from` file is refused, or `profile_check` is not `confirmed`.
+- Read `references/handoff.md` when nim-select or nim-tune results exist, when the user wants to benchmark the deployed NIM, a `--from` file is refused, or `profile_check` is not `confirmed`.
 - Read `references/troubleshooting.md` in diagnose, before any retry.
 - Read `references/hook.md` when installing the guard hook or when a command was denied.

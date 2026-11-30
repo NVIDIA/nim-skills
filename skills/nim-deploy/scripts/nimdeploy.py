@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, NoReturn
@@ -464,6 +465,7 @@ def cmd_approve(args: argparse.Namespace) -> None:
     if state["state"] == "rollback":  # the user renewed the approval; the run stays in rollback
         nd.save_state(state)
         report(state)
+    state.pop("verify", None)  # a new deployment: checks of an earlier one no longer count
     nd.transition(state, "apply")
     nd.emit(
         True,
@@ -473,12 +475,66 @@ def cmd_approve(args: argparse.Namespace) -> None:
     )
 
 
+ENDPOINT_SCHEMA = "nim-deploy/endpoint-v1"
+
+
+def write_endpoint(state: dict[str, Any]) -> tuple[Path | None, str]:
+    """After a passed ready and smoke check, write endpoint.json for nim-benchmark --from.
+
+    It holds only what the checks proved (the URL that answered and the served model that
+    replied) plus where it came from. No key: nim-deploy never sets an endpoint key.
+    Returns (path, "") or (None, why no file was written)."""
+    history = state.get("history") or [{}]
+    came_from = state["state"] if state["state"] != "record" else history[-1].get("from")
+    if came_from != "verify":
+        return None, f"the run is recorded from {came_from}, not right after verify.py smoke"
+    checks = state.get("verify") or {}
+    ready, smoke = checks.get("ready") or {}, checks.get("smoke") or {}
+    if not ready.get("ready") or not ready.get("url"):
+        return None, "verify.py ready did not pass in this run"
+    if not smoke.get("model") or "status" in smoke:
+        return None, "verify.py smoke did not pass in this run"
+    if str(smoke.get("url", "")).rstrip("/") != str(ready["url"]).rstrip("/"):
+        return None, "verify.py smoke checked another URL than verify.py ready"
+    kubernetes = state["target"] in ("helm", "nim-operator")
+    data = {
+        "schema": ENDPOINT_SCHEMA,
+        "run_id": state["run_id"],
+        "target": state["target"],
+        "result": "ok",
+        "endpoint": ready["url"],
+        "model": smoke["model"],
+        "served_models": ready.get("models", []),
+        "image": nd.input_value(state, "image"),
+        "model_profile": nd.input_value(state, "model_profile"),
+        "profile_check": (ready.get("profile_check") or {}).get("status"),
+        "context": nd.input_value(state, "context") if kubernetes else None,
+        "namespace": nd.input_value(state, "namespace") if kubernetes else None,
+        # Kubernetes runs are checked through a port-forward: it must be running to reach them.
+        "port_forward": ne.port_forward(state) if kubernetes else None,
+        "recorded_at": nd.utc_now().isoformat(),
+    }
+    path = nd.run_dir(state["run_id"]) / "endpoint.json"
+    nd.write_atomic(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return path, ""
+
+
 def cmd_record(args: argparse.Namespace) -> None:
     state = load_or_fail(args.run)
     current = state["state"]
     if current != "record" and "record" not in nd.EDGES.get(current, ()):
         fix = "Record is reachable from verify, diagnose or rollback; advance there first"
         refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
+    endpoint: tuple[Path | None, str] = (None, "")
+    if args.result == "ok":  # before the run is done, so a failed write can be recorded again
+        try:
+            endpoint = write_endpoint(state)
+        except OSError as exc:
+            fix = "Make the run folder writable, then run the same record command again"
+            refuse(current, "endpoint_write_failed", f"cannot write endpoint.json: {exc}", fix,
+                   nd.EXIT_PRECONDITION)
+    if endpoint[0] is None:  # a file left by an interrupted earlier record must not outlive it
+        (nd.run_dir(state["run_id"]) / "endpoint.json").unlink(missing_ok=True)
     if current != "record":
         nd.transition(state, "record")
     nd.transition(state, "done")
@@ -494,7 +550,19 @@ def cmd_record(args: argparse.Namespace) -> None:
     fd = os.open(nd.runs_root() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
-    nd.emit(True, "done", "done", {"run_id": state["run_id"], "result": args.result})
+    facts: dict[str, Any] = {"run_id": state["run_id"], "result": args.result}
+    if args.result == "ok":
+        path, why = endpoint
+        if path:
+            facts["endpoint_file"] = str(path)
+            facts["benchmark"] = (
+                "To benchmark it, nim-benchmark takes this file: nimbench.py check --from "
+                + shlex.quote(str(path))
+            )
+        else:
+            facts["endpoint_file"] = None
+            facts["endpoint_file_skipped"] = why
+    nd.emit(True, "done", "done", facts)
 
 
 def build_parser() -> argparse.ArgumentParser:

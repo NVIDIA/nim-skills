@@ -22,9 +22,12 @@ Never prompts. Logs go to stderr. Stdlib only.
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import json
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +49,7 @@ from nb_common import (
 )
 
 Errors = list[dict[str, str]]
+DEPLOY_SCHEMA = "nim-deploy/endpoint-v1"  # what nim-deploy record writes for --from
 
 
 def is_url(text: str) -> bool:
@@ -118,6 +122,10 @@ def update_manifest(
     manifest[section] = {
         k: v for k, v in data.items() if k not in ("key_env", "judge_key_env", "endpoint", "model")
     }
+    # Each section names the deployment its own numbers came from, and only when this run was
+    # given --from: a later run never credits older numbers to its deployment, or the reverse.
+    if getattr(args, "deploy_handoff", None):
+        manifest[section]["deployment"] = args.deploy_handoff
     nb_common.write_json(path, manifest)
     return manifest
 
@@ -567,6 +575,8 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
     pid = finish_plan(args, plan, need_docker=True)
     out = Path(args.out)
     run_plan = {**plan, "plan_id": pid}
+    if args.deploy_handoff:  # not in the plan id: resume only sets measured on this deployment
+        run_plan["deployment"] = args.deploy_handoff["sha256"]
     names, _ = check_endpoint(
         args, nb_common.split_endpoint(args.endpoint)[0], args.model, args.api_key_env
     )
@@ -579,6 +589,7 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
     if spec and spec["kind"] == "endpoint" and not client_not_stopped:
         side = out / "baseline"
         base_plan = with_endpoint(run_plan, spec)
+        base_plan.pop("deployment", None)  # the baseline endpoint is not the handed-off one
         base_plan["endpoint"] = nb_common.split_endpoint(spec["endpoint"])[1]
         base_result = nb_accuracy.run_plan(base_plan, side)
         nb_common.write_json(side / "accuracy" / "summary.json", {"sets": base_result["sets"]})
@@ -645,6 +656,7 @@ def cmd_check(args: argparse.Namespace) -> None:
             # With a Kubernetes client the pod runs AIPerf, so that is the fact that matters.
             "aiperf": pod_ready if in_pod else bool(shutil.which("aiperf")),
             "aiperf_in": f"pod {args.namespace}/{args.pod}" if in_pod else "this machine",
+            "deployment": args.deploy_handoff,
         },
         errors,
         EXIT_PRECONDITION if errors else 0,
@@ -652,10 +664,14 @@ def cmd_check(args: argparse.Namespace) -> None:
 
 
 def add_endpoint_flags(p: argparse.ArgumentParser, with_run: bool) -> None:
+    p.add_argument("--endpoint", help="OpenAI-compatible URL, for example http://host:8000/v1")
+    p.add_argument("--model", help="served model name, as /v1/models lists it")
     p.add_argument(
-        "--endpoint", required=True, help="OpenAI-compatible URL, for example http://host:8000/v1"
+        "--from",
+        dest="from_file",
+        metavar="FILE",
+        help="endpoint.json that nim-deploy wrote for a verified run; gives --endpoint and --model",
     )
-    p.add_argument("--model", required=True, help="served model name, as /v1/models lists it")
     p.add_argument("--api-key-env", help="NAME of the variable that holds the endpoint key")
     p.add_argument("--baseline", help="a baseline endpoint URL, or a finished run folder")
     p.add_argument("--baseline-model", help="served model name at the baseline endpoint")
@@ -766,12 +782,115 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parses(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # noqa: B018 - raises on a bad port
+    except ValueError:
+        return False
+    return bool(parts.hostname)
+
+
+def is_loopback(url: str) -> bool:
+    """True when the URL names this machine (localhost, 127.0.0.0/8, ::1 in any spelling)."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
+    """Fill --endpoint and --model from nim-deploy's endpoint.json, or require both flags.
+
+    The file must be a verified nim-deploy run. A flag the user also gave must agree with it:
+    a different endpoint or model is refused, never silently preferred."""
+    args.deploy_handoff = None
+    if not args.from_file:
+        if args.endpoint and args.model:
+            return [], 0
+        fix = "Give --endpoint and --model, or --from the endpoint.json that nim-deploy wrote"
+        return [error("bad_input", "--endpoint and --model are required", fix)], EXIT_INPUT
+    path = Path(args.from_file)
+    fix = "Pass the endpoint.json from `nimdeploy.py record RUN --result ok` (facts.endpoint_file)"
+    try:
+        path = path.expanduser()  # RuntimeError for ~user of an unknown account
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return [error("bad_handoff", f"cannot read {path}: {exc}", fix)], EXIT_INPUT
+    if not isinstance(data, dict) or data.get("schema") != DEPLOY_SCHEMA:
+        message = f"{path} is not a nim-deploy endpoint file ({DEPLOY_SCHEMA})"
+        return [error("bad_handoff", message, fix)], EXIT_INPUT
+    endpoint, model = data.get("endpoint"), data.get("model")
+    if not (isinstance(endpoint, str) and is_url(endpoint) and parses(endpoint)) or not (
+        isinstance(model, str) and model
+    ):
+        return [error("bad_handoff", f"{path} has no endpoint URL or model", fix)], EXIT_INPUT
+    if data.get("result") != "ok":
+        run_id, result = data.get("run_id"), data.get("result")
+        message = f"nim-deploy run {run_id} was not verified (result {result!r})"
+        fix = "Finish the deployment with nim-deploy first, or give --endpoint and --model"
+        return [error("handoff_not_verified", message, fix)], EXIT_PRECONDITION
+    errors: Errors = []
+    deployed = nb_common.split_endpoint(endpoint)[0]
+    if args.endpoint and nb_common.split_endpoint(args.endpoint)[0] != deployed:
+        errors.append(
+            error(
+                "handoff_mismatch",
+                f"--endpoint {args.endpoint} is not {endpoint} from {path}",
+                "Drop --endpoint to use the deployed one, or drop --from",
+            )
+        )
+    if args.model and args.model != model:
+        errors.append(
+            error(
+                "handoff_mismatch",
+                f"--model {args.model} is not {model} from {path}",
+                "Drop --model to use the deployed one, or drop --from",
+            )
+        )
+    loopback = is_loopback(endpoint)
+    if getattr(args, "client", None) == "kubernetes" and (data.get("port_forward") or loopback):
+        # The deployed URL is on this machine (a port-forward, or a local container): a pod
+        # cannot reach it, so its probes and load would hit the pod itself.
+        errors.append(
+            error(
+                "handoff_unreachable_from_pod",
+                f"{endpoint} is reached on this machine, not from a pod",
+                "Drop --from and give --endpoint with the in-cluster Service URL and --model "
+                f"{model}, or use --client docker or local with the port-forward running",
+            )
+        )
+    if errors:
+        return errors, EXIT_PRECONDITION
+    args.endpoint, args.model = endpoint, model
+    args.deploy_handoff = {
+        "file": str(path.resolve()),
+        "sha256": nb_common.sha256_text(text),
+        "deploy_run": data.get("run_id"),
+        "target": data.get("target"),
+        "image": data.get("image"),
+        "model_profile": data.get("model_profile"),
+        "profile_check": data.get("profile_check"),
+        "port_forward": data.get("port_forward"),
+    }
+    return [], 0
+
+
 def main(argv: list[str] | None = None) -> None:
     raw = sys.argv[1:] if argv is None else argv
     args = build_parser().parse_args(raw)
     errors = input_errors(args, raw)
     if errors:
         emit(False, "bad_arguments", "fix_errors", errors=errors, code=EXIT_INPUT)
+    if args.command != "compare":
+        errors, code = deploy_handoff(args)
+        if errors:
+            emit(False, "bad_arguments", "fix_errors", errors=errors, code=code)
     {"check": cmd_check, "perf": cmd_perf, "accuracy": cmd_accuracy, "compare": cmd_compare}[
         args.command
     ](args)

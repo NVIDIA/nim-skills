@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +261,89 @@ def test_record_finishes_the_run_and_appends_a_history_line(
     assert (line["run_id"], line["result"]) == ("run1", "ok")
 
 
+def passed_checks(run: str, url: str = "http://localhost:8000") -> None:
+    """Store what verify.py ready and smoke record when both pass."""
+    state = nd.load_state(run)
+    state["verify"] = {
+        "ready": {
+            "ready": True,
+            "url": url,
+            "models": ["meta/llama-3.1-8b-instruct"],
+            "profile_check": {"status": "confirmed"},
+        },
+        "smoke": {"model": "meta/llama-3.1-8b-instruct", "url": url, "latency_ms": 12.0},
+    }
+    nd.save_state(state)
+
+
+def test_record_ok_writes_the_endpoint_file_for_nim_benchmark(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run({**K8S_VALUES, "model_profile": "abc123"}, state="verify")
+    passed_checks("run1")
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0
+    path = Path(payload["facts"]["endpoint_file"])
+    assert path == nd.run_dir("run1") / "endpoint.json"
+    assert "nimbench.py check --from" in payload["facts"]["benchmark"]
+    data = json.loads(path.read_text())
+    assert data["schema"] == nimdeploy.ENDPOINT_SCHEMA and data["result"] == "ok"
+    assert (data["endpoint"], data["model"]) == (
+        "http://localhost:8000",
+        "meta/llama-3.1-8b-instruct",
+    )
+    assert (data["model_profile"], data["profile_check"]) == ("abc123", "confirmed")
+    assert (data["context"], data["namespace"]) == ("prod-a", "nim-prod")
+    assert data["port_forward"].startswith("kubectl port-forward svc/llama 8000:")
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_docker_endpoint_file_has_no_kubernetes_fields(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(DOCKER_VALUES, "docker", state="verify")
+    passed_checks("run1", "http://127.0.0.1:8000")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    data = json.loads(Path(payload["facts"]["endpoint_file"]).read_text())
+    assert data["endpoint"] == "http://127.0.0.1:8000"
+    assert (data["context"], data["namespace"], data["port_forward"]) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "verify",
+    [
+        {},
+        {"ready": {"ready": False, "url": "http://localhost:8000"}},
+        {
+            "ready": {"ready": True, "url": "http://localhost:8000", "models": ["m"]},
+            "smoke": {"model": "m", "latency_ms": 3.0, "status": 500},
+        },
+        {
+            "ready": {"ready": True, "url": "http://localhost:8000", "models": ["m"]},
+            "smoke": {"model": "m", "url": "http://localhost:9000", "latency_ms": 3.0},
+        },
+    ],
+)
+def test_no_endpoint_file_without_passed_checks(
+    capsys: pytest.CaptureFixture[str], verify: dict[str, Any]
+) -> None:
+    state = make_run(K8S_VALUES, state="verify")
+    state["verify"] = verify
+    nd.save_state(state)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and payload["facts"]["endpoint_file"] is None
+    assert "verify.py" in payload["facts"]["endpoint_file_skipped"]
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
+def test_a_failed_run_writes_no_endpoint_file(capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "fail", "--reason", "x")
+    assert "endpoint_file" not in payload["facts"]
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
 def test_record_is_illegal_early(capsys: pytest.CaptureFixture[str]) -> None:
     make_run(K8S_VALUES, state="render")
     code, payload = call(capsys, "record", "run1", "--result", "ok")
@@ -363,3 +447,100 @@ def test_an_unsupported_target_is_an_input_error_that_lists_the_supported_ones(
     assert "invalid choice: 'podman'" in message
     assert all(target in message for target in nd.TARGETS)
     assert not (tmp_path / "home").exists()  # no run was created
+
+
+def test_a_failed_endpoint_write_leaves_the_run_to_record_again(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+
+    def full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("No space left on device")
+
+    write_atomic = nd.write_atomic
+    monkeypatch.setattr(nd, "write_atomic", full)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    failed = (code, payload["errors"][0]["code"])
+    assert failed == (nd.EXIT_PRECONDITION, "endpoint_write_failed")
+    assert nd.load_state("run1")["state"] == "verify"
+    assert not (nd.runs_root() / "runs.jsonl").exists()
+    monkeypatch.setattr(nd, "write_atomic", write_atomic)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and Path(payload["facts"]["endpoint_file"]).exists()
+
+
+def test_the_benchmark_hint_quotes_a_path_with_spaces(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NIM_DEPLOY_HOME", str(tmp_path / "my runs"))
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    words = shlex.split(payload["facts"]["benchmark"].split(": ", 1)[1])
+    assert words[-2:] == ["--from", payload["facts"]["endpoint_file"]]
+
+
+def test_a_failed_record_removes_an_endpoint_file_left_behind(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    stale = nd.run_dir("run1") / "endpoint.json"
+    stale.write_text("{}")  # as an interrupted earlier record --result ok could leave it
+    code, _ = call(capsys, "record", "run1", "--result", "fail", "--reason", "smoke failed")
+    assert code == 0 and not stale.exists()
+
+
+def test_a_skipped_handoff_removes_an_endpoint_file_left_behind(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")  # no passed checks: the handoff is skipped
+    stale = nd.run_dir("run1") / "endpoint.json"
+    stale.write_text("{}")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert payload["facts"]["endpoint_file"] is None and not stale.exists()
+
+
+def test_no_endpoint_file_when_recorded_from_diagnose(capsys: pytest.CaptureFixture[str]) -> None:
+    make_run(K8S_VALUES, state="diagnose")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert payload["facts"]["endpoint_file"] is None
+    assert "diagnose" in payload["facts"]["endpoint_file_skipped"]
+
+
+def test_no_endpoint_file_when_advanced_to_record_from_diagnose(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    code, _ = call(capsys, "advance", "run1", "--to", "diagnose")
+    assert code == 0
+    code, _ = call(capsys, "advance", "run1", "--to", "record")
+    assert code == 0
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert payload["facts"]["endpoint_file"] is None
+    assert "diagnose" in payload["facts"]["endpoint_file_skipped"]
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
+def test_stopping_a_recorded_run_removes_its_endpoint_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    _, payload = call(capsys, "record", "run1", "--result", "ok")
+    path = Path(payload["facts"]["endpoint_file"])
+    assert path.exists()
+    code, _ = call(capsys, "advance", "run1", "--to", "diagnose")
+    assert code == 0 and not path.exists()
+
+
+def test_a_new_approval_clears_checks_of_the_earlier_deployment(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = new_operator(capsys)
+    token = render_and_validate(run)["facts"]["token"]
+    passed_checks(run)
+    code, _ = call(capsys, "approve", run, "--token", token)
+    assert code == 0 and "verify" not in nd.load_state(run)

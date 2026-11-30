@@ -864,3 +864,185 @@ def test_unconfirmed_gym_stop_does_not_launch_the_baseline(
     assert any("may still run" in p["message"] for p in result["errors"])
     assert not (tmp_path / "baseline").exists()
     assert result["facts"]["verdicts"] == {}
+
+
+def deploy_file(folder: Path, **changes: Any) -> Path:
+    """An endpoint.json as nim-deploy writes it after a passed ready and smoke check."""
+    data: dict[str, Any] = {
+        "schema": nimbench.DEPLOY_SCHEMA,
+        "run_id": "20261130T100000-docker-qwen7b",
+        "target": "docker",
+        "result": "ok",
+        "endpoint": CAND.removesuffix("/v1"),
+        "model": "qwen7b",
+        "served_models": ["qwen7b"],
+        "image": "nvcr.io/nim/qwen/qwen7b:1.0",
+        "model_profile": "abc123",
+        "profile_check": "confirmed",
+        "context": None,
+        "namespace": None,
+        "port_forward": None,
+    }
+    data.update(changes)
+    path = folder / "endpoint.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_from_a_deploy_file_gives_the_endpoint_and_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = deploy_file(tmp_path)
+    code, payload = run(["check", "--from", str(path)], capsys)
+    assert code == 0 and payload["facts"]["served_models"] == ["qwen7b"]
+    deployment = payload["facts"]["deployment"]
+    assert deployment["deploy_run"] == "20261130T100000-docker-qwen7b"
+    assert deployment["profile_check"] == "confirmed"
+
+
+def test_a_plan_from_the_deploy_file_matches_the_same_plan_by_flags(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_perf(monkeypatch, 40, 40)
+    path = deploy_file(tmp_path)
+    _c, by_flags = run(perf_args(tmp_path / "a", "--dry-run"), capsys)
+    args = ["perf", "--from", str(path), "--tokenizer", "tok", "--loads", "8"]
+    _c, by_file = run([*args, "--out", str(tmp_path / "a"), "--dry-run"], capsys)
+    assert by_file["facts"]["plan_id"] == by_flags["facts"]["plan_id"]
+    code, done = run(
+        [*args, "--out", str(tmp_path / "b"), "--approved", by_file["facts"]["plan_id"]], capsys
+    )
+    assert code == 0
+    manifest = json.loads((tmp_path / "b" / "manifest.json").read_text())
+    assert manifest["perf"]["deployment"]["image"] == "nvcr.io/nim/qwen/qwen7b:1.0"
+    assert manifest["model"] == "qwen7b"
+
+
+def test_a_flag_that_disagrees_with_the_deploy_file_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = deploy_file(tmp_path)
+    code, payload = run(["check", "--from", str(path), "--model", "other"], capsys)
+    assert code == 3 and payload["errors"][0]["code"] == "handoff_mismatch"
+    code, payload = run(["check", "--from", str(path), "--endpoint", BASE], capsys)
+    assert code == 3 and payload["errors"][0]["code"] == "handoff_mismatch"
+    # The same endpoint written with /v1 agrees.
+    code, _ = run(["check", "--from", str(path), "--endpoint", CAND, "--model", "qwen7b"], capsys)
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "code", "error_code"),
+    [
+        ({"schema": "something-else"}, 2, "bad_handoff"),
+        ({"endpoint": "nim.example.test:8000"}, 2, "bad_handoff"),
+        ({"endpoint": "http://["}, 2, "bad_handoff"),
+        ({"endpoint": "http://"}, 2, "bad_handoff"),
+        ({"model": ""}, 2, "bad_handoff"),
+        ({"result": "fail"}, 3, "handoff_not_verified"),
+    ],
+)
+def test_a_bad_or_unverified_deploy_file_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    changes: dict[str, Any],
+    code: int,
+    error_code: str,
+) -> None:
+    path = deploy_file(tmp_path, **changes)
+    got, payload = run(["check", "--from", str(path)], capsys)
+    assert (got, payload["errors"][0]["code"]) == (code, error_code)
+
+
+def test_a_missing_deploy_file_or_missing_flags_are_input_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, payload = run(["check", "--from", str(tmp_path / "nope.json")], capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_handoff")
+    code, payload = run(["check", "--from", "~nimbench-no-such-user/endpoint.json"], capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_handoff")  # no traceback
+    code, payload = run(["check", "--endpoint", CAND], capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
+
+
+def test_a_kubernetes_deploy_file_is_refused_for_a_pod_client(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    forward = "kubectl port-forward svc/llama 8000:8000 --context c -n nim"
+    path = deploy_file(
+        tmp_path, target="helm", endpoint="http://localhost:8000", port_forward=forward
+    )
+    args = ["check", "--from", str(path), "--client", "kubernetes", "--namespace", "n"]
+    code, payload = run([*args, "--pod", "p"], capsys)
+    assert (code, payload["errors"][0]["code"]) == (3, "handoff_unreachable_from_pod")
+    code, payload = run(["check", "--from", str(path)], capsys)
+    assert code == 0 and payload["facts"]["deployment"]["port_forward"] == forward
+
+
+@pytest.mark.parametrize(
+    "host", ["localhost", "127.0.0.1", "[::1]", "[0:0:0:0:0:0:0:1]", "0.0.0.0"]
+)
+def test_a_loopback_deploy_file_is_refused_for_a_pod_client(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], host: str
+) -> None:
+    path = deploy_file(tmp_path, endpoint=f"http://{host}:8000")  # a local Docker NIM
+    args = ["check", "--from", str(path), "--client", "kubernetes", "--namespace", "n"]
+    code, payload = run([*args, "--pod", "p"], capsys)
+    assert (code, payload["errors"][0]["code"]) == (3, "handoff_unreachable_from_pod")
+
+
+def test_the_report_names_the_deployment_it_measured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_perf(monkeypatch, 40, 40)
+    path = deploy_file(tmp_path)
+    args = ["perf", "--from", str(path), "--tokenizer", "tok", "--loads", "8"]
+    args += ["--out", str(tmp_path / "a")]
+    _c, plan = run([*args, "--dry-run"], capsys)
+    code, _ = run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
+    report = (tmp_path / "a" / "report.md").read_text()
+    assert code == 0
+    assert "Speed measured on nim-deploy run 20261130T100000-docker-qwen7b (docker)" in report
+    assert "profile abc123 (confirmed)" in report
+
+
+def test_a_later_run_without_from_drops_the_old_deployment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_perf(monkeypatch, 40, 40)
+    path = deploy_file(tmp_path)
+    args = ["perf", "--from", str(path), "--tokenizer", "tok", "--loads", "8"]
+    args += ["--out", str(tmp_path / "a")]
+    _c, plan = run([*args, "--dry-run"], capsys)
+    run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert "deployment" in json.loads((tmp_path / "a" / "manifest.json").read_text())["perf"]
+    again = perf_args(tmp_path / "a", "--loads", "16")
+    _c, plan = run([*again, "--dry-run"], capsys)
+    code, _ = run([*again, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 0
+    assert "deployment" not in json.loads((tmp_path / "a" / "manifest.json").read_text())["perf"]
+    assert "measured on nim-deploy" not in (tmp_path / "a" / "report.md").read_text()
+
+
+def test_each_section_keeps_the_deployment_it_measured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_perf(monkeypatch, 40, 40)
+    first = deploy_file(tmp_path, run_id="run-a")
+    out = ["--out", str(tmp_path / "a")]
+    perf = ["perf", "--from", str(first), "--tokenizer", "tok", "--loads", "8", *out]
+    _c, plan = run([*perf, "--dry-run"], capsys)
+    run([*perf, "--approved", plan["facts"]["plan_id"]], capsys)
+    (tmp_path / "b").mkdir()
+    second = deploy_file(tmp_path / "b", run_id="run-b")
+    install_gym(monkeypatch, 0, 0)
+    acc = ["accuracy", "--from", str(second), "--gym-image", IMAGE, "--sets", "gsm8k", *out]
+    _c, plan = run([*acc, "--dry-run"], capsys)
+    code, _ = run([*acc, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 0
+    manifest = json.loads((tmp_path / "a" / "manifest.json").read_text())
+    assert manifest["perf"]["deployment"]["deploy_run"] == "run-a"
+    assert manifest["accuracy"]["deployment"]["deploy_run"] == "run-b"
+    report = (tmp_path / "a" / "report.md").read_text()
+    assert "Speed measured on nim-deploy run run-a" in report
+    assert "Accuracy measured on nim-deploy run run-b" in report
