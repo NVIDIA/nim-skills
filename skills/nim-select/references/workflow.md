@@ -137,4 +137,3 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 | Saying "fits", "probably fits" or "your 94 GB may well be enough" for an `unknown` verdict | Say "unknown", then which checks could not be made; neither agree nor disagree with the user's own figures |
 | Handing off a GPU count or `all` for a host | `facts.handoff.gpus` names the idle GPUs of the type checked (`device=0,1,2,4`), nim-deploy's `gpus`; nim-tune's `docker.gpus` takes `gpu_ids` joined with commas (`0,1,2,4`). A count or `all` can start the NIM on a busy GPU or another GPU type |
 | A `cd`, even in a one-line `cd DIR && grep ...`, a relative `.agents/skills/...` path, or reading the scripts' code to learn an option, a default or a fact | Hard rule 8: full paths from the folder you started in; `python3 -I "<SKILL_DIR>/scripts/nimselect.py" SUBCOMMAND --help` for an option or default; what a fact means is in this file and `references/` |
-
