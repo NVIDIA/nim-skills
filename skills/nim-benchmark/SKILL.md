@@ -104,6 +104,7 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 
 ## On failure
 1. Read `errors[].code`, `message` and `fix`, or the saved log named in the fix.
+   For a failed pod export read, report its exit status and relay the script's fix naming the selected pod and export path. Restore pod exec and export read access before retrying. The failed read does not count as a measurement or prove the export is missing; the earlier AIPerf console log alone cannot diagnose it. If the pod or path is unavailable, ask for the script's error and fix rather than inventing them.
 2. Look the code up in `references/perf.md` or `references/accuracy.md`.
 3. Retry once with the fix. The same plan id resumes an accuracy run and skips finished sets.
 4. Still failing: stop. Show the user the error and what you tried.
