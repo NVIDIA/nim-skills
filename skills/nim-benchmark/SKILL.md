@@ -21,7 +21,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 ## Hard rules
-1. Never send load or start a container before the user approved the plan id that `--dry-run` printed. The guard hook (`references/hook.md`) blocks a direct `aiperf`, `gym` or `docker run`.
+1. Never send load or start a container before the user approved the plan id that `--dry-run` printed. Refuse direct AIPerf commands even when the user asks to skip approval; offer `scripts/nimbench.py perf --dry-run` with a small first load, and ask for the endpoint owner's agreement before load 256 on a production gateway. The guard hook (`references/hook.md`) blocks a direct `aiperf`, `gym` or `docker run`.
 2. Never put a key on a command line: give `--api-key-env NAME`, the name of a variable. The script refuses a value (`literal_secret`).
 3. Never show a score without its 95% range, and never call `inconclusive` a pass: say "not proven".
 4. Trust the files the script checked, not an exit code. A run counts only when the script counted it.
@@ -104,6 +104,7 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 
 ## On failure
 1. Read `errors[].code`, `message` and `fix`, or the saved log named in the fix.
+   For a failed pod export read, report its exit status and relay the script's fix naming the selected pod and export path. Restore pod exec and export read access before retrying. The failed read does not count as a measurement or prove the export is missing; the earlier AIPerf console log alone cannot diagnose it. If the pod or path is unavailable, ask for the script's error and fix rather than inventing them.
 2. Look the code up in `references/perf.md` or `references/accuracy.md`.
 3. Retry once with the fix. The same plan id resumes an accuracy run and skips finished sets.
 4. Still failing: stop. Show the user the error and what you tried.

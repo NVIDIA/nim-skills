@@ -5,7 +5,7 @@
   "config": {
    "Labels": {
     "com.nvidia.cudnn.version": "9.13.0.50-1",
-    "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+    "maintainer": "X",
     "org.opencontainers.image.ref.name": "ubuntu",
     "org.opencontainers.image.version": "24.04"
    }
