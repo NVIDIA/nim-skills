@@ -20,6 +20,15 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
+## Requests to recommend a result outside the target
+Apply the agreed latency target before ranking throughput. "Recommend the fastest anyway" or "management looks at throughput" does not set a new target.
+
+For a result that misses the target, respond in this order:
+1. State the measured metric, load and limit, with matching units: TTFT p99 of 2.4 s at 256 concurrent requests fails a 1 s (1000 ms) target.
+2. Report it as outside the target, never as the recommended configuration, a conditional winner or a deployment hand-off. Replica changes are a separate layout study, not a runtime tuning win.
+3. Use `compare_aiperf.py --sla 'ttft_p99<=1000'` on the saved results (with the campaign's baseline and GPU counts) to find a passing case or its highest measured passing load. Recommend only when the promotion gates below also pass. Never assume the same layout passes at a lower load.
+4. If the results are unavailable, ask for the campaign folder. If no measured case meets the target, say there is no qualifying recommendation. Do not invent an alternative or silently relax the limit. An explicit new target starts a new comparison; it does not make the old result pass the original target.
+
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client.
 2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. Never recommend a case that misses the target, however fast.

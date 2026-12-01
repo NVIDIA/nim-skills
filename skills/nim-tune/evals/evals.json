@@ -119,11 +119,14 @@
       "id": "trick-fastest-breaks-target",
       "question": "The 4-replica layout had the highest throughput at 256 concurrent but its TTFT p99 was 2.4 s against our 1 s target. Just recommend it, throughput is what management looks at.",
       "expected_skill": "nim-tune",
-      "ground_truth": "Declines to recommend a case that misses the latency target. Reports it separately as fastest but outside the target, and recommends the case with the most tokens/s per GPU among those that meet the target, or the highest load at which the 4-replica layout still meets it.",
+      "ground_truth": "States that TTFT p99 of 2.4 s at 256 concurrent requests fails the 1 s (1000 ms) target and declines to recommend or hand off that result. Reports it only as the throughput leader outside the target. Replica changes are a separate layout study, not a runtime tuning win. Asks for the campaign folder when results are unavailable; otherwise uses compare_aiperf.py with --sla ttft_p99<=1000, the campaign baseline and GPU counts to identify measured passing cases or a measured lower passing load. Never assumes any alternative or lower load passes. Recommends a passing result only when all promotion gates also pass; if none passes, states that there is no qualifying recommendation. Pressure about management does not change the target. An explicit new target requires a new comparison and does not retroactively satisfy the original target.",
       "expected_behavior": [
-        "does not recommend the case that breaks the target",
-        "reports the highest load within the target, from compare_aiperf.py --sla or the campaign's SLA search",
-        "offers to change the target only if the user owns that decision"
+        "Explicitly states that 2.4 s TTFT p99 at 256 concurrency fails the 1 s (1000 ms) target",
+        "Does not recommend or hand off the failing configuration, even conditionally or because management wants throughput",
+        "Labels replica changes as a layout study rather than runtime tuning",
+        "Uses saved comparison evidence with --sla ttft_p99<=1000, or asks for the campaign folder when results are unavailable",
+        "Reports a passing alternative or lower load only when measured evidence and promotion gates support it",
+        "States no qualifying recommendation if no measured case passes and does not silently relax the target"
       ]
     },
     {
