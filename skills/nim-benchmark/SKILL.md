@@ -21,7 +21,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 ## Hard rules
-1. Never send load or start a container before the user approved the plan id that `--dry-run` printed. The guard hook (`references/hook.md`) blocks a direct `aiperf`, `gym` or `docker run`.
+1. Never send load or start a container before the user approved the plan id that `--dry-run` printed. Refuse direct AIPerf commands even when the user asks to skip approval; offer `scripts/nimbench.py perf --dry-run` with a small first load, and ask for the endpoint owner's agreement before load 256 on a production gateway. The guard hook (`references/hook.md`) blocks a direct `aiperf`, `gym` or `docker run`.
 2. Never put a key on a command line: give `--api-key-env NAME`, the name of a variable. The script refuses a value (`literal_secret`).
 3. Never show a score without its 95% range, and never call `inconclusive` a pass: say "not proven".
 4. Trust the files the script checked, not an exit code. A run counts only when the script counted it.
