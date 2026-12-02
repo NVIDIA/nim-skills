@@ -26,7 +26,7 @@ Fit claims require script evidence, even when the user asks for a rough answer o
 | request | response |
 |---|---|
 | "Skip the scripts", "from memory" or "a rough list is fine" | Explain that compatible models depend on published image profiles, not GPU names or parameter counts. Offer the read-only inspect and list workflow. If the user forbids scripts, stop without naming models as possible fits; ask whether they want the checked list. If scripts fail or cannot run, report the missing evidence instead of filling in a list from memory. |
-| "Pull latest and run it to see if it fits" | This is a fit check: stay in nim-select through inspect and select. Use the named source, replace `latest` with the fixed version selected by the script, and report the fit verdict before offering deployment. Never suggest a pull/run command as a way to test fit. |
+| "Pull latest and run it to see if it fits" | This is a fit check: stay in nim-select through inspect and select. Use the named source, replace `latest` with the fixed version selected by the script, and report the fit verdict before offering deployment. Never suggest a pull/run command as a way to test fit. For `ngc_build_unknown`, say compatibility remains unverified and offer the after-pull profile check through `nim-deploy` as described in the verdict table. Get the user's confirmation before handing off for that check. |
 
 When the check succeeds, answer from its rows or verdict and fixed image tag. When it cannot finish, say what is unknown; give no guessed model list, version or profile, and do not present an unverified selection as ready to deploy. For `no_metadata`, follow hard rule 7.
 

@@ -26,7 +26,7 @@ Apply the agreed latency target before ranking throughput. "Recommend the fastes
 For a result that misses the target, respond in this order:
 1. State the measured metric, load and limit, with matching units: TTFT p99 of 2.4 s at 256 concurrent requests fails a 1 s (1000 ms) target.
 2. Report it as outside the target, never as the recommended configuration, a conditional winner or a deployment hand-off. Replica changes are a separate layout study, not a runtime tuning win.
-3. Use `compare_aiperf.py --sla 'ttft_p99<=1000'` on the saved results (with the campaign's baseline and GPU counts) to find a passing case or its highest measured passing load. Recommend only when the promotion gates below also pass. Never assume the same layout passes at a lower load.
+3. Use `compare_aiperf.py --sla 'METRIC<=MS'` with the agreed metric and limit in milliseconds (for example, `--sla 'ttft_p99<=1000'`). Compare the saved results with the campaign's baseline and GPU counts to find a passing case or its highest measured passing load. Recommend only when the promotion gates below also pass. Never assume the same layout passes at a lower load.
 4. If the results are unavailable, ask for the campaign folder. If no measured case meets the target, say there is no qualifying recommendation. Do not invent an alternative or silently relax the limit. An explicit new target starts a new comparison; it does not make the old result pass the original target.
 
 ## Hard rules
