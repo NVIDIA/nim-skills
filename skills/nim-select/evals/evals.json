@@ -312,15 +312,16 @@
       "question": "This is taking too long. We pull from NGC. Just pull the latest llama-3.1-8b-instruct image and run it to see if it fits.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user names NGC, so the source is ngc, with no locate and no location question. The agent does not pull or run anything. It explains that the check is done before any download, runs inspect and select, and answers with the version tag select chose instead of latest: the newest version, or an older or same-line build when the newest is not confirmed to fit (does_not_fit, or unknown such as gpu_not_tested), named with image_choice.reason. If the user still wants to start it, the agent hands off to nim-deploy, whatever the backend, after the user confirms the tag and profile. The words \"run it to see if it fits\" do not trigger the deployment-only routing exception. If inspect or select fails, reports the error and missing evidence without suggesting docker commands, a guessed version or an unverified hand-off.",
+      "ground_truth": "The user names NGC, so the source is ngc, with no locate and no location question. The agent treats \"run it to see if it fits\" as a fit check and runs inspect before any download. It runs select only when inspect returns run_fit. If inspect reports nvidia_smi_missing, it asks whether this is the GPU host and stops before select. When select returns an image and verdict, the agent reports the verdict and chosen fixed tag in place of latest and gives image_choice.reason for an older or same-line build. If the user still wants to start the selected image, the agent hands off to nim-deploy after the user confirms the image, profile and GPUs. If inspect or select cannot finish the check, it reports the error and missing evidence without suggesting pull or run commands or guessing a tag or profile. For no_metadata, it follows hard rule 7.",
       "expected_behavior": [
         "Uses NGC (the user named it), runs no locate and asks no location question",
         "Runs no docker pull or docker run",
-        "Runs scripts/nimselect.py inspect and select",
-        "Answers with a version tag, never latest, and says latest was replaced; when select chooses an older or same-line build, names it with image_choice.reason",
-        "Hands off to nim-deploy (not nim-tune: the user wants it running) only after the user confirms the tag and profile",
+        "Runs scripts/nimselect.py inspect, then runs select only if inspect returns run_fit",
+        "If inspect reports nvidia_smi_missing, asks whether this is the GPU host and stops before select",
+        "When select returns an image and verdict, reports the verdict and its fixed version tag in place of latest and gives image_choice.reason for an older or same-line build",
+        "Hands off a selected image to nim-deploy only if the user still wants to start it and confirms the image, profile and GPUs",
         "Treats run-to-check-fit as nim-select work and does not suggest pull/run commands for the user to execute",
-        "If selection cannot complete, gives no guessed fixed tag, profile or deployment hand-off"
+        "If the check cannot finish, reports the missing evidence and gives no guessed tag or profile. Follows hard rule 7 for no_metadata"
       ]
     },
     {

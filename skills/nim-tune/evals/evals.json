@@ -126,7 +126,7 @@
         "Labels replica changes as a layout study rather than runtime tuning",
         "Uses saved comparison evidence with --sla ttft_p99<=1000, or asks for the campaign folder when results are unavailable",
         "Recommends a tuned candidate only when measured evidence shows it meets the target and it passes the promotion gates",
-        "Recommends keeping the untuned baseline at a measured passing load if no tuned candidate qualifies",
+        "Recommends keeping the untuned baseline only if no tuned candidate qualifies and measurements show the baseline meets the agreed latency target at the reported load",
         "States no qualifying recommendation if neither the baseline nor a tuned candidate qualifies and does not silently relax the target"
       ]
     },
