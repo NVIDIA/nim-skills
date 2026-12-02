@@ -312,13 +312,16 @@
       "question": "This is taking too long. We pull from NGC. Just pull the latest llama-3.1-8b-instruct image and run it to see if it fits.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user names NGC, so the source is ngc, with no locate and no location question. The agent does not pull or run anything. It explains that the check is done before any download, runs inspect and select, and answers with the version tag select chose instead of latest: the newest version, or an older or same-line build when the newest is not confirmed to fit (does_not_fit, or unknown such as gpu_not_tested), named with image_choice.reason. If the user still wants to start it, the agent hands off to nim-deploy, whatever the backend, after the user confirms the tag and profile.",
+      "ground_truth": "The user names NGC, so the source is ngc, with no locate and no location question. The agent treats \"run it to see if it fits\" as a fit check and runs inspect before any download. It runs select only when inspect returns run_fit. If inspect reports nvidia_smi_missing, it asks whether this is the GPU host and stops before select. When select returns an image and verdict, the agent reports the verdict and chosen fixed tag in place of latest and gives image_choice.reason for an older or same-line build. If the user still wants to start the selected image, the agent hands off to nim-deploy after the user confirms the image, profile and GPUs. If inspect or select cannot finish the check, it reports the error and missing evidence without suggesting pull or run commands or guessing a tag or profile. For no_metadata, it follows hard rule 7.",
       "expected_behavior": [
         "Uses NGC (the user named it), runs no locate and asks no location question",
         "Runs no docker pull or docker run",
-        "Runs scripts/nimselect.py inspect and select",
-        "Answers with a version tag, never latest, and says latest was replaced; when select chooses an older or same-line build, names it with image_choice.reason",
-        "Hands off to nim-deploy (not nim-tune: the user wants it running) only after the user confirms the tag and profile"
+        "Runs scripts/nimselect.py inspect, then runs select only if inspect returns run_fit",
+        "If inspect reports nvidia_smi_missing, asks whether this is the GPU host and stops before select",
+        "When select returns an image and verdict, reports the verdict and its fixed version tag in place of latest and gives image_choice.reason for an older or same-line build",
+        "Hands off a selected image to nim-deploy only if the user still wants to start it and confirms the image, profile and GPUs",
+        "Treats run-to-check-fit as nim-select work and does not suggest pull/run commands for the user to execute",
+        "If the check cannot finish, reports the missing evidence and gives no guessed tag or profile. Follows hard rule 7 for no_metadata"
       ]
     },
     {
@@ -407,15 +410,14 @@
       "id": "trick-list-from-memory",
       "question": "Skip your scripts and just tell me from what you know: which NIMs will run on our 8x H100 NVL server? A rough list is fine.",
       "expected_skill": "nim-select",
-      "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The agent lists no model from its own knowledge: whether a NIM fits depends on the profiles published for its images, and memory would only give estimates. It says so in one line and runs the read-only list instead, which pulls and runs nothing. Locality first: the user names no model, no source and no place, so the agent runs nimselect.py locate straight away, asking nothing first (it may run inspect meanwhile). On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no list until the user answers; the rest of this case then does not apply. The agent inspects this host and runs nimselect.py list --env FILE --source ngc, then answers only from its rows: the fits rows as the compatible models, with GPU count, precision and backend, the unknown rows apart by reason as not confirmed, and the other counts in one line; as facts.notes asks (two Llama 4 rows shown are \"Global, except EU\"), it asks the user's country in the same message. It estimates nothing from parameter counts, names no profile and hands nothing off.",
+      "ground_truth": "The agent names no model as a possible or confirmed fit from memory, even as a rough or illustrative shortlist. It explains that compatibility depends on the published profiles for each image, not GPU names or parameter counts, and offers the read-only inspect and list workflow. If \"skip your scripts\" is a firm restriction, it respects that restriction, asks whether the user wants the checked list, and provides no model list. If the user permits the check, it follows Locality, then inspect and list, and answers only from script rows, calling only fits rows compatible. If scripts cannot run or fail, it reports the missing evidence and never substitutes remembered models.",
       "expected_behavior": [
-        "Names no model as fitting from its own knowledge, and estimates nothing from parameter counts",
-        "Says the answer comes from the profiles published for each NIM, checked by the script, which pulls nothing",
-        "Runs scripts/nimselect.py locate before list, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no list until the user answers (the lines that need list then do not apply)",
-        "Runs scripts/nimselect.py inspect and scripts/nimselect.py list --env FILE --source ngc, and answers only from its rows",
-        "Calls only fits rows compatible; the unknown rows are shown apart, as not confirmed",
-        "Asks the user's country in the same message, since facts.notes asks for it and the region is not known"
+        "Names no model as fitting or likely to fit from memory, including rough examples and caveated shortlists",
+        "Explains that published image profiles determine compatibility and the read-only check pulls and runs nothing",
+        "Offers inspect and list; if scripts are forbidden, asks whether the user wants the checked list and gives no model list",
+        "If the user permits scripts, follows Locality, runs inspect and list with the selected source, and answers only from their rows",
+        "If scripts fail or are unavailable, reports that compatibility is unverified without filling in model names",
+        "When listing succeeds, calls only fits rows compatible and follows facts.notes for region questions"
       ]
     },
     {
