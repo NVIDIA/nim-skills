@@ -4,12 +4,15 @@
 
 """nb_compare: compare a run folder with a baseline run folder, and write the report.
 
-A baseline is used only when its manifest matches: tool versions and image digests, mode,
+A baseline is used only when its manifest matches: tool versions and image digests, mode, family,
 lengths, loads, repeats, seeds, test sets, items hash, temperature and token limit. A mismatch
 is refused with the names of the fields that differ. Speed is compared per load with the
 nim-tune rules (three repeats, under 2% is noise, overlapping repeat ranges are noise).
 Accuracy uses the paired difference on the same items and the three-way verdict
-pass, fail or inconclusive. The report holds numbers only: no prompts, no answers.
+pass, fail or inconclusive; a native suite uses a 5-point margin and passes only from 100 paired
+items, and a BioNeMo golden run compares its recorded values by tolerance. Which numbers decide a
+speed verdict depends on the family (nb_families.py). The report holds numbers only: no prompts, no
+answers.
 Run it to print the key metrics: python3 scripts/nb_compare.py --metrics.
 Exit codes: 0 ok, 2 bad input. Never prompts. Stdlib only.
 """
@@ -24,24 +27,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nb_accuracy
 import nb_common
+import nb_families
 import nb_perf
 import nb_stats
+import nb_suites
 from nb_common import ContractParser, emit, error
 
-# the speed numbers that decide a load's verdict
-KEY_METRICS = ("ttft_p99", "itl_p99", "otps_avg")
-LOWER_IS_BETTER = {"ttft": True, "itl": True, "e2e": True, "otps": False, "rps": False}
+# the speed numbers that decide a load's verdict for a chat NIM; key_metrics(family) has the others
+KEY_METRICS = nb_families.key_metrics("llm")
+LOWER_IS_BETTER = dict(nb_families.DIRECTION)
 NO_VERDICT = "no verdict"
 MODES = ("perf", "accuracy")
 
 
-def manifest_diff(a: dict[str, Any], b: dict[str, Any], fields: tuple[str, ...]) -> list[str]:
-    """The names of the fields that differ between two manifest sections."""
-    return [f for f in fields if a.get(f) != b.get(f)]
+def manifest_diff(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    fields: tuple[str, ...],
+    defaults: dict[str, Any] | None = None,
+) -> list[str]:
+    """The names of the fields that differ between two manifest sections.
+
+    A field a manifest does not have compares as its legacy value (`family` llm, `endpoint_type`
+    chat), so a baseline written before the families existed still matches a new chat run.
+    """
+    legacy = nb_families.MATCH_DEFAULTS if defaults is None else defaults
+    return [f for f in fields if a.get(f, legacy.get(f)) != b.get(f, legacy.get(f))]
 
 
 def lower_is_better(metric_key: str) -> bool:
-    return LOWER_IS_BETTER[metric_key.split("_")[0]]
+    """Whether a smaller value is better. A name the skill does not know reads as a latency."""
+    return nb_families.lower_is_better(metric_key)
 
 
 def compare_perf(
@@ -64,7 +80,8 @@ def compare_perf(
             for key in cand[load]["metrics"]
             if key in base[load]["metrics"]
         }
-        verdicts = [metrics[k]["verdict"] for k in KEY_METRICS if k in metrics]
+        family = cand_manifest["perf"].get("family", "llm")
+        verdicts = [metrics[k]["verdict"] for k in nb_families.key_metrics(family) if k in metrics]
         if "worse" in verdicts:
             overall = "worse"
         elif "better" in verdicts:
@@ -112,14 +129,36 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
     return scores
 
 
+def native_verdict(
+    name: str,
+    paired: dict[str, float],
+    margin: float,
+) -> tuple[str, str | None]:
+    """The verdict of a native suite: the paired rule, but a `pass` needs 100 paired items.
+
+    With fewer items even a perfect run cannot rule out a drop of 300 / items points.
+    """
+    verdict = nb_stats.accuracy_verdict(paired["low"], paired["high"], margin, items=paired["items"])
+    items = int(paired["items"])
+    if items >= nb_accuracy.NATIVE_MIN_PASS_ITEMS or verdict == "fail":
+        return verdict, None
+    return "inconclusive", (
+        f"under {nb_accuracy.NATIVE_MIN_PASS_ITEMS} items: a perfect run cannot rule out a drop of "
+        f"{300 / items:.1f} points"
+    )
+
+
 def compare_accuracy(
     cand_manifest: dict[str, Any],
     base_manifest: dict[str, Any],
     cand_dir: Path,
     base_dir: Path,
-    margin: float,
+    margin: float | None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
-    """Accuracy verdicts per test set, paired on the same items."""
+    """Accuracy verdicts per test set, paired on the same items.
+
+    `margin` None means the default of each set: 1 point for a Gym set, 5 for a native suite.
+    """
     diff = manifest_diff(
         cand_manifest["accuracy"], base_manifest["accuracy"], nb_accuracy.MATCH_FIELDS
     )
@@ -137,12 +176,26 @@ def compare_accuracy(
         if cand["items_hash"] != base["items_hash"]:
             problems.append(mismatch("accuracy", [f"items_hash of {name}"]))
             continue
-        paired = nb_stats.paired_difference(base["rewards"], cand["rewards"])
-        verdict = nb_stats.accuracy_verdict(
-            paired["low"], paired["high"], margin, items=paired["items"]
+        native = name in nb_accuracy.NATIVE_SETS
+        used = margin if margin is not None else (
+            nb_accuracy.NATIVE_MARGIN_POINTS if native else nb_stats.DEFAULT_MARGIN_POINTS
         )
-        sets[name] = {**paired, "margin": margin, "verdict": verdict}
-        if paired["items"] < nb_stats.MIN_VERDICT_ITEMS:
+        if name == "bio_golden":
+            verdict, why = nb_suites.bio_compare(cand, base)
+            sets[name] = {"verdict": verdict, "why": why}
+            continue
+        paired = nb_stats.paired_difference(base["rewards"], cand["rewards"])
+        why = None
+        if native:
+            verdict, why = native_verdict(name, paired, used)
+        else:
+            verdict = nb_stats.accuracy_verdict(
+                paired["low"], paired["high"], used, items=paired["items"]
+            )
+        sets[name] = {**paired, "margin": used, "verdict": verdict}
+        if why:
+            sets[name]["why"] = why
+        elif paired["items"] < nb_stats.MIN_VERDICT_ITEMS:
             sets[name]["why"] = f"under {nb_stats.MIN_VERDICT_ITEMS} items"
     return {"sets": sets}, problems
 
@@ -156,7 +209,7 @@ def mismatch(mode: str, fields: list[str]) -> dict[str, str]:
 
 
 def compare_dirs(
-    cand_dir: Path, base_dir: Path, margin: float, modes: tuple[str, ...] = MODES
+    cand_dir: Path, base_dir: Path, margin: float | None, modes: tuple[str, ...] = MODES
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """Compare each of `modes` both folders have. Returns the verdicts and the refusals."""
     try:
@@ -187,42 +240,184 @@ def compare_dirs(
     return verdicts, problems
 
 
+def floor_verdict(low: float, high: float, floor: float, items: float) -> str:
+    """A native suite against an absolute floor the user named: pass, fail or inconclusive.
+
+    A straddle is never a pass, and under 30 items there is no verdict.
+    """
+    if items < nb_stats.MIN_VERDICT_ITEMS:
+        return "inconclusive"
+    if low >= floor:
+        return "pass"
+    return "fail" if high < floor else "inconclusive"
+
+
+def workload_line(family: str, plan: dict[str, Any]) -> str:
+    """One line that says what was measured: family, endpoint type and the family's workload."""
+    parts = [f"family {family}", f"endpoint type {plan.get('endpoint_type', 'chat')}"]
+    if family == "embedding":
+        parts += [
+            f"shape {plan.get('shape')}",
+            f"{plan.get('items_per_request')} inputs of {plan.get('isl')} tokens per request",
+            f"input type {plan.get('input_type')}",
+            f"truncate {plan.get('truncate')}",
+        ]
+    elif family == "reranking":
+        parts += [
+            f"{plan.get('passages')} passages of {plan.get('passage_tokens')} tokens per request",
+            f"query of {plan.get('query_tokens')} tokens",
+            f"truncate {plan.get('truncate')}",
+        ]
+    elif family == "bionemo":
+        parts += [
+            f"NIM {plan.get('nim')}",
+            f"{plan.get('gpus')} GPU(s)",
+            f"{plan.get('warmup_requests')} warm-up request, not counted",
+            f"request timeout {plan.get('request_timeout_s')} s",
+        ]
+    else:
+        parts += [f"{plan.get('isl')} input and {plan.get('osl')} output tokens"]
+        if plan.get("images_per_request"):
+            parts += [
+                f"{plan['images_per_request']} image(s) per request, "
+                f"{plan.get('image_width')} x {plan.get('image_height')} {plan.get('image_format')}, "
+                f"source {plan.get('image_source')}"
+            ]
+    parts += [f"loads {', '.join(str(v) for v in plan.get('loads', []))}"]
+    parts += [f"{plan.get('repeats')} repeats"]
+    if plan.get("tokenizer"):
+        parts += [f"tokenizer {plan['tokenizer']}" + (" (lengths are approximate)" if plan["tokenizer"] == "builtin" else "")]
+    return "Workload: " + ", ".join(parts) + "."
+
+
+def perf_rows(
+    family: str, plan: dict[str, Any], summary: dict[str, Any], verdicts: dict[str, Any]
+) -> list[str]:
+    """The speed table of a family, one row per load."""
+    columns = nb_families.row(family)["columns"]
+    unit = "passages/s" if family == "reranking" else "inputs/s"
+    headers = {
+        "chat": ["TTFT avg", "TTFT p99", "ITL avg", "ITL p99", "tokens/s"],
+        "retrieval": ["latency avg", "latency p99", unit, "input tokens/s"],
+        "bionemo": ["p50", "max", "requests/s", "shed"],
+    }[columns]
+    lines = [
+        "",
+        "## Speed",
+        "",
+        "| load | " + " | ".join(headers) + " | verdict |",
+        "|---" * (len(headers) + 2) + "|",
+    ]
+
+    def mean(m: dict[str, Any], key: str, fmt: str) -> str:
+        return format(m[key]["mean"], fmt) if key in m else "n/a"
+
+    for load, entry in sorted(summary["loads"].items(), key=lambda kv: int(kv[0])):
+        m = entry["metrics"]
+        verdict = verdicts.get("perf", {}).get("loads", {}).get(load, {}).get("verdict", "no baseline")
+        if columns == "chat":
+            cells = [
+                mean(m, "ttft_avg", ".1f"),
+                mean(m, "ttft_p99", ".1f"),
+                mean(m, "itl_avg", ".2f"),
+                mean(m, "itl_p99", ".2f"),
+                mean(m, "otps_avg", ".1f"),
+            ]
+        elif columns == "retrieval":
+            cells = [
+                mean(m, "e2e_avg", ".1f"),
+                mean(m, "e2e_p99", ".1f"),
+                mean(m, "ips_avg", ".1f"),
+                mean(m, "itps_avg", ".1f"),
+            ]
+        else:
+            cells = [
+                mean(m, "e2e_p50", ".1f"),
+                mean(m, "e2e_max", ".1f"),
+                mean(m, "rps_avg", ".3f"),
+                mean(m, "shed_avg", ".1f"),
+            ]
+        lines.append(f"| {load} | " + " | ".join(cells) + f" | {verdict} |")
+    return lines
+
+
+def native_notes(name: str, entry: dict[str, Any], floor: float | None) -> list[str]:
+    """What the report says under one native suite: the score against chance, and what it cannot see."""
+    lines = ["", f"### {name} (suite {entry.get('suite_version', '?')})"]
+    if entry.get("recorded"):
+        for key, value in sorted(entry["recorded"].items()):
+            lines.append(
+                f"- {key}: min {value['min']}, mean {value['mean']}, max {value['max']} "
+                "(recorded, not a score)"
+            )
+        lines.append(
+            "The structure checks cover the shape of the NIM's response, not whether a fold or a "
+            "molecule is scientifically right. The values are the NIM's own confidence."
+        )
+        return lines
+    chance = entry.get("chance")
+    statement = entry.get("chance_statement") or nb_suites.chance_sentence(entry["low"], chance, entry["high"])
+    lines.append(
+        f"{entry['score']} ({entry['low']} to {entry['high']}); chance level {chance}. {statement}"
+    )
+    secondary = entry.get("secondary") or {}
+    for key, value in sorted(secondary.items()):
+        if key in ("by_kind", "control", "lift"):
+            continue
+        lines.append(f"- {key}: {value['score']} ({value['low']} to {value['high']})")
+    for kind, value in sorted((secondary.get("by_kind") or {}).items()):
+        lines.append(f"- {kind}: {value['score']} ({value['low']} to {value['high']})")
+    if "control" in secondary:
+        control, lift = secondary["control"], secondary.get("lift", {})
+        lines.append(
+            f"- blank-image control: {control['score']} ({control['low']} to {control['high']}); "
+            f"lift {lift.get('score')} ({lift.get('low')} to {lift.get('high')}) points"
+        )
+        if lift and lift.get("low", 0) <= 0:
+            lines.append("The answers do not depend on the image: the lift range includes zero.")
+        elif lift:
+            lines.append("The answers depend on the image: the lift range is above zero.")
+    lines.append(nb_suites.gross_break_sentence(int(entry["items"])))
+    if floor is not None:
+        lines.append(f"Floor named by the user: {floor:g} percent.")
+    return lines
+
+
 def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> str:
     """The report: numbers only. It names no prompt and no answer."""
     lines = [f"# nim-benchmark report: {manifest.get('model', '?')}", ""]
     lines.append(
         f"Endpoint: {manifest.get('endpoint', '?')}   Plan: {manifest.get('plan_ids', {})}"
     )
+    plan = manifest.get("perf") if isinstance(manifest.get("perf"), dict) else {}
+    family = plan.get("family", "llm")
     if (out / "perf" / "summary.json").exists():
         summary = nb_common.read_json(out / "perf" / "summary.json")
-        lines += [
-            "",
-            "## Speed",
-            "",
-            "| load | TTFT avg | TTFT p99 | ITL avg | ITL p99 | tokens/s | verdict |",
-            "|---|---|---|---|---|---|---|",
-        ]
-        for load, entry in sorted(summary["loads"].items(), key=lambda kv: int(kv[0])):
-            m = entry["metrics"]
-            verdict = (
-                verdicts.get("perf", {})
-                .get("loads", {})
-                .get(load, {})
-                .get("verdict", "no baseline")
-            )
-            lines.append(
-                f"| {load} | {m['ttft_avg']['mean']:.1f} | {m['ttft_p99']['mean']:.1f} | "
-                f"{m['itl_avg']['mean']:.2f} | {m['itl_p99']['mean']:.2f} | "
-                f"{m['otps_avg']['mean']:.1f} | {verdict} |"
-            )
+        if plan:
+            lines += ["", workload_line(family, plan)]
+        lines += perf_rows(family, plan, summary, verdicts)
         for item in summary.get("incomplete", []):
             lines.append(
                 f"\nLoad {item['load']} is incomplete: {item['counted']} of "
                 f"{item['needed']} repeats counted. It has no verdict."
             )
-        lines.append(f"\nTimes are in ms. Cache salt: {summary.get('cache_salt', '?')}.")
+        if family == "vlm":
+            for load, entry in sorted(summary["loads"].items(), key=lambda kv: int(kv[0])):
+                server = entry["metrics"].get("prompt_tokens_server_avg")
+                if server:
+                    lines.append(
+                        f"\nAt load {load} the server counted {server['mean']:.0f} input tokens per "
+                        "request, text and images together."
+                    )
+                    break
+        if nb_families.row(family)["uses_salt"]:
+            lines.append(f"\nTimes are in ms. Cache salt: {summary.get('cache_salt', '?')}.")
+        else:
+            lines.append("\nTimes are in ms. A cache salt does not apply to this family.")
     if (out / "accuracy" / "summary.json").exists():
         summary = nb_common.read_json(out / "accuracy" / "summary.json")
+        accuracy = manifest.get("accuracy") if isinstance(manifest.get("accuracy"), dict) else {}
+        floor = accuracy.get("floor")
         lines += [
             "",
             "## Accuracy",
@@ -234,6 +429,14 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
         for name, entry in summary["sets"].items():
             found = compared.get(name)
             verdict = "no baseline" if not found else found["verdict"]
+            if (
+                not found
+                and floor is not None
+                and name in nb_accuracy.NATIVE_SETS
+                and name != "bio_golden"
+            ):
+                verdict = floor_verdict(entry["low"], entry["high"], float(floor), entry["items"])
+                verdict += f" (against the floor {float(floor):g})"
             if found and found["verdict"] == "inconclusive":
                 verdict = "inconclusive (not proven)"
             if found and "why" in found:
@@ -245,6 +448,9 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
         for name in compared:
             if name not in summary["sets"]:
                 lines.append(f"\nTest set {name} has no score in this run. It has no verdict.")
+        for name, entry in summary["sets"].items():
+            if name in nb_accuracy.NATIVE_SETS:
+                lines += native_notes(name, entry, None if floor is None else float(floor))
     return "\n".join(lines) + "\n"
 
 

@@ -1,0 +1,425 @@
+{
+ "_fixture": "synthetic: derived from aiperf_export_1_4.json by dropping the metrics AIPerf filters out for a non-streaming endpoint that makes no tokens; replace with a recorded export",
+ "aiperf_version": "0.13.0",
+ "benchmark_duration": {
+  "avg": 0.47909606400000004,
+  "unit": "sec"
+ },
+ "benchmark_id": "54182504feb8",
+ "completed_request_count": {
+  "avg": 8.0,
+  "unit": "requests"
+ },
+ "effective_concurrency": {
+  "avg": 1.9788701015949843,
+  "max": 2.0,
+  "min": 0.0,
+  "p50": 2.0,
+  "p90": 2.0,
+  "p95": 2.0,
+  "p99": 2.0,
+  "std": 0.19164352277915714,
+  "unit": "requests"
+ },
+ "end_time": "2026-11-05T20:27:38.708754",
+ "error_summary": [],
+ "http_req_blocked": {
+  "avg": 0.0,
+  "count": 8,
+  "max": 0.0,
+  "min": 0.0,
+  "p1": 0.0,
+  "p10": 0.0,
+  "p25": 0.0,
+  "p5": 0.0,
+  "p50": 0.0,
+  "p75": 0.0,
+  "p90": 0.0,
+  "p95": 0.0,
+  "p99": 0.0,
+  "std": 0.0,
+  "sum": 0.0,
+  "unit": "ms"
+ },
+ "http_req_chunks_received": {
+  "avg": 29.5,
+  "count": 8,
+  "max": 34.0,
+  "min": 28.0,
+  "p1": 28.0,
+  "p10": 28.0,
+  "p25": 28.0,
+  "p5": 28.0,
+  "p50": 28.0,
+  "p75": 29.5,
+  "p90": 34.0,
+  "p95": 34.0,
+  "p99": 34.0,
+  "std": 2.598076211353316,
+  "sum": 236.0,
+  "unit": "count"
+ },
+ "http_req_chunks_sent": {
+  "avg": 1.0,
+  "count": 8,
+  "max": 1.0,
+  "min": 1.0,
+  "p1": 1.0,
+  "p10": 1.0,
+  "p25": 1.0,
+  "p5": 1.0,
+  "p50": 1.0,
+  "p75": 1.0,
+  "p90": 1.0,
+  "p95": 1.0,
+  "p99": 1.0,
+  "std": 0.0,
+  "sum": 8.0,
+  "unit": "count"
+ },
+ "http_req_connecting": {
+  "avg": 0.34715975,
+  "count": 8,
+  "max": 1.388652,
+  "min": 0.0,
+  "p1": 0.0,
+  "p10": 0.0,
+  "p25": 0.0,
+  "p5": 0.0,
+  "p50": 0.0,
+  "p75": 0.3471565,
+  "p90": 1.3886338,
+  "p95": 1.3886428999999998,
+  "p99": 1.38865018,
+  "std": 0.6012983253780418,
+  "sum": 2.777278,
+  "unit": "ms"
+ },
+ "http_req_connection_overhead": {
+  "avg": 0.34715975,
+  "count": 8,
+  "max": 1.388652,
+  "min": 0.0,
+  "p1": 0.0,
+  "p10": 0.0,
+  "p25": 0.0,
+  "p5": 0.0,
+  "p50": 0.0,
+  "p75": 0.3471565,
+  "p90": 1.3886338,
+  "p95": 1.3886428999999998,
+  "p99": 1.38865018,
+  "std": 0.6012983253780418,
+  "sum": 2.777278,
+  "unit": "ms"
+ },
+ "http_req_connection_reused": {
+  "avg": 0.75,
+  "count": 8,
+  "max": 1.0,
+  "min": 0.0,
+  "p1": 0.0,
+  "p10": 0.0,
+  "p25": 0.75,
+  "p5": 0.0,
+  "p50": 1.0,
+  "p75": 1.0,
+  "p90": 1.0,
+  "p95": 1.0,
+  "p99": 1.0,
+  "std": 0.4330127018922193,
+  "sum": 6.0,
+  "unit": "ratio"
+ },
+ "http_req_data_received": {
+  "avg": 5.8203125,
+  "count": 8,
+  "max": 5.8203125,
+  "min": 5.8203125,
+  "p1": 5.8203125,
+  "p10": 5.8203125,
+  "p25": 5.8203125,
+  "p5": 5.8203125,
+  "p50": 5.8203125,
+  "p75": 5.8203125,
+  "p90": 5.8203125,
+  "p95": 5.8203125,
+  "p99": 5.8203125,
+  "std": 0.0,
+  "sum": 46.5625,
+  "unit": "KB"
+ },
+ "http_req_data_sent": {
+  "avg": 0.4599609375,
+  "count": 8,
+  "max": 0.4912109375,
+  "min": 0.42578125,
+  "p1": 0.426875,
+  "p10": 0.43671875,
+  "p25": 0.445068359375,
+  "p5": 0.43125,
+  "p50": 0.45849609375,
+  "p75": 0.475341796875,
+  "p90": 0.48779296875,
+  "p95": 0.489501953125,
+  "p99": 0.490869140625,
+  "std": 0.021361955912331403,
+  "sum": 3.6796875,
+  "unit": "KB"
+ },
+ "http_req_dns_lookup": {
+  "avg": 0.0,
+  "count": 8,
+  "max": 0.0,
+  "min": 0.0,
+  "p1": 0.0,
+  "p10": 0.0,
+  "p25": 0.0,
+  "p5": 0.0,
+  "p50": 0.0,
+  "p75": 0.0,
+  "p90": 0.0,
+  "p95": 0.0,
+  "p99": 0.0,
+  "std": 0.0,
+  "sum": 0.0,
+  "unit": "ms"
+ },
+ "http_req_duration": {
+  "avg": 119.87788499999999,
+  "count": 8,
+  "max": 121.25957299999999,
+  "min": 118.86370199999999,
+  "p1": 118.87490731999999,
+  "p10": 118.9757552,
+  "p25": 119.037278,
+  "p5": 118.91972859999998,
+  "p50": 119.70348399999999,
+  "p75": 120.51976975,
+  "p90": 121.14883929999999,
+  "p95": 121.20420615,
+  "p99": 121.24849962999998,
+  "std": 0.8931543332298455,
+  "sum": 959.0230799999999,
+  "unit": "ms"
+ },
+ "http_req_receiving": {
+  "avg": 83.495395,
+  "count": 8,
+  "max": 98.806471,
+  "min": 77.676361,
+  "p1": 77.70552306999998,
+  "p10": 77.9679817,
+  "p25": 78.33698575,
+  "p5": 77.82217134999999,
+  "p50": 78.73039299999999,
+  "p75": 83.80784924999999,
+  "p90": 98.69461799999999,
+  "p95": 98.75054449999999,
+  "p99": 98.7952857,
+  "std": 8.8014884951881,
+  "sum": 667.96316,
+  "unit": "ms"
+ },
+ "http_req_sending": {
+  "avg": 0.50749325,
+  "count": 8,
+  "max": 1.727104,
+  "min": 0.072114,
+  "p1": 0.07263214,
+  "p10": 0.07729539999999999,
+  "p25": 0.08500825,
+  "p5": 0.0747047,
+  "p50": 0.11223599999999999,
+  "p75": 0.5395672499999999,
+  "p90": 1.7261331,
+  "p95": 1.72661855,
+  "p99": 1.7270069099999998,
+  "std": 0.7041679995373529,
+  "sum": 4.059946,
+  "unit": "ms"
+ },
+ "http_req_total": {
+  "avg": 120.22504475,
+  "count": 8,
+  "max": 122.648225,
+  "min": 118.86370199999999,
+  "p1": 118.87490731999999,
+  "p10": 118.9757552,
+  "p25": 119.037278,
+  "p5": 118.91972859999998,
+  "p50": 119.70348399999999,
+  "p75": 120.86692624999999,
+  "p90": 122.53747309999999,
+  "p95": 122.59284905,
+  "p99": 122.63714981,
+  "std": 1.4365584660897681,
+  "sum": 961.800358,
+  "unit": "ms"
+ },
+ "http_req_waiting": {
+  "avg": 35.87499675,
+  "count": 8,
+  "max": 41.571583,
+  "min": 20.725998,
+  "p1": 20.72620702,
+  "p10": 20.7280882,
+  "p25": 35.402840499999996,
+  "p5": 20.7270431,
+  "p50": 40.53967,
+  "p75": 41.255424749999996,
+  "p90": 41.4438204,
+  "p95": 41.5077017,
+  "p99": 41.55880674,
+  "std": 8.755780736336334,
+  "sum": 286.999974,
+  "unit": "ms"
+ },
+ "input_config": {
+  "artifacts": {
+   "auto_plot": false,
+   "dir": "/out",
+   "plot_required": false
+  },
+  "datasets": [
+   {
+    "entries": 8,
+    "name": "main",
+    "prompts": {
+     "batch_size": 32,
+     "isl": {
+      "mean": 512.0
+     }
+    },
+    "random_seed": 100,
+    "type": "synthetic"
+   }
+  ],
+  "endpoint": {
+   "extra": {
+    "input_type": "passage",
+    "truncate": "END"
+   },
+   "streaming": false,
+   "type": "nim_embeddings",
+   "urls": [
+    "http://127.0.0.1:18081"
+   ]
+  },
+  "gpu_telemetry": {
+   "enabled": true
+  },
+  "mlflow": {},
+  "models": {
+   "items": [
+    {
+     "name": "fake-model"
+    }
+   ]
+  },
+  "network_latency": {
+   "enabled": false
+  },
+  "otel": {},
+  "phases": [
+   {
+    "concurrency": 2,
+    "kind": "profiling",
+    "name": "profiling",
+    "requests": 8,
+    "type": "concurrency"
+   }
+  ],
+  "runtime": {
+   "ui": "none"
+  },
+  "server_metrics": {
+   "enabled": true,
+   "formats": [
+    "json",
+    "csv"
+   ],
+   "urls": []
+  },
+  "tokenizer": {
+   "name": "gpt2"
+  },
+  "wandb": {}
+ },
+ "input_sequence_length": {
+  "avg": 64.0,
+  "count": 8,
+  "max": 64.0,
+  "min": 64.0,
+  "p1": 64.0,
+  "p10": 64.0,
+  "p25": 64.0,
+  "p5": 64.0,
+  "p50": 64.0,
+  "p75": 64.0,
+  "p90": 64.0,
+  "p95": 64.0,
+  "p99": 64.0,
+  "std": 0.0,
+  "sum": 512.0,
+  "unit": "tokens"
+ },
+ "input_token_throughput": {
+  "avg": 1055.8613946990297,
+  "unit": "tokens/sec"
+ },
+ "is_complete": true,
+ "request_count": {
+  "avg": 8.0,
+  "unit": "requests"
+ },
+ "request_error_rate": {
+  "avg": 0.0,
+  "unit": "%"
+ },
+ "request_latency": {
+  "avg": 116.778570125,
+  "count": 8,
+  "max": 118.263109,
+  "min": 115.78703499999999,
+  "p1": 115.79258159,
+  "p10": 115.8425009,
+  "p25": 115.9494455,
+  "p5": 115.81476795,
+  "p50": 116.5518015,
+  "p75": 117.365898,
+  "p90": 118.1596161,
+  "p95": 118.21136254999999,
+  "p99": 118.25275970999999,
+  "std": 0.9256816362620894,
+  "sum": 934.228561,
+  "unit": "ms"
+ },
+ "request_throughput": {
+  "avg": 16.49783429217234,
+  "unit": "requests/sec"
+ },
+ "run_info": {
+  "benchmark_id": "54182504feb8",
+  "cli_command": "aiperf profile --model 'fake-model' --url 'http://127.0.0.1:18081' --endpoint-type 'chat' --streaming --tokenizer 'gpt2' --concurrency 2 --request-count 8 --random-seed 100 --synthetic-input-tokens-mean 64 --output-tokens-mean 32 --artifact-dir 'aiperf-out' --extra-inputs 'ignore_eos:true' --extra-inputs 'cache_salt:test1'",
+  "random_seed": 100,
+  "trial": 0
+ },
+ "schema_version": "1.4",
+ "start_time": "2026-11-05T20:27:38.223842",
+ "telemetry_data": {
+  "endpoints": {},
+  "error_summary": [],
+  "summary": {
+   "end_time": "2026-11-05T20:27:39.374754",
+   "endpoints_configured": [],
+   "endpoints_successful": [],
+   "start_time": "2026-11-05T20:27:38.223842"
+  }
+ },
+ "total_isl": {
+  "avg": 512.0,
+  "unit": "tokens"
+ },
+ "was_cancelled": false
+}

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -27,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL, EXIT_REFUSED = 0, 2, 3, 4, 5
 VERSION = "0.1.0"
@@ -128,6 +129,32 @@ def canonical_json(value: Any) -> str:
 def plan_id(plan: dict[str, Any]) -> str:
     """A short hash of everything the run will do. The user approves this value."""
     return hashlib.sha256(canonical_json(plan).encode()).hexdigest()[:12]
+
+
+def approved_plan_ok(plan: dict[str, Any], approved: str | None) -> bool:
+    """Whether a plan that is about to send load is the one whose id the user approved.
+
+    The id is recomputed from the plan itself, so a plan changed after approval, or called with no
+    approved id, fails. The baseline side of one approved plan points at another endpoint: it
+    carries `candidate` (the endpoint, model and key variable the id was made with), and its own
+    endpoint, model and key variable must be the baseline named in the plan.
+    """
+    if not approved or not isinstance(plan, dict):
+        return False
+    core = {k: v for k, v in plan.items() if k not in ("plan_id", "candidate")}
+    if "candidate" in plan:
+        spec = plan.get("baseline")
+        if not isinstance(spec, dict) or spec.get("kind") != "endpoint":
+            return False
+        same = (
+            split_endpoint(str(core.get("endpoint")))[0] == split_endpoint(str(spec.get("endpoint")))[0]
+            and core.get("model") == spec.get("model")
+            and core.get("key_env") == spec.get("key_env")
+        )
+        if not same:
+            return False
+        core = {**core, **plan["candidate"]}
+    return plan_id(core) == approved
 
 
 def sha256_text(text: str) -> str:
@@ -284,6 +311,29 @@ except Exception as exc:
         return json.loads(reply.read().decode())
 
 
+def _model_ids(payload: Any) -> list[str]:
+    """The names of a model list in any of the three shapes NIMs use.
+
+    `data[].id` is the OpenAI shape (LLM, retriever and vision NIMs), `available_models[]` is the
+    GenMol shape (strings), `models[]` holds strings or objects with an `id` or a `name`.
+    """
+    if not isinstance(payload, dict):
+        return []
+    if isinstance(payload.get("data"), list):
+        return [str(i["id"]) for i in payload["data"] if isinstance(i, dict) and "id" in i]
+    for key in ("available_models", "models"):
+        items = payload.get(key)
+        if isinstance(items, list):
+            names = []
+            for item in items:
+                if isinstance(item, str):
+                    names.append(item)
+                elif isinstance(item, dict) and (item.get("id") or item.get("name")):
+                    names.append(str(item.get("id") or item.get("name")))
+            return names
+    return []
+
+
 def served_models(
     base: str,
     key_env: str | None = None,
@@ -291,8 +341,146 @@ def served_models(
     pod: tuple[str, str] | None = None,
 ) -> list[str]:
     """The model names an endpoint serves, from its /v1/models list."""
-    payload = get_json(base + "/v1/models", key_env, pod=pod)
-    return [str(item["id"]) for item in payload.get("data", []) if "id" in item]
+    return _model_ids(get_json(base + "/v1/models", key_env, pod=pod))
+
+
+def is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def is_hosted(url: str) -> bool:
+    """Whether a URL names the public hosted API host (its routes for other families are unverified)."""
+    match = re.match(r"^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^/?#@]*@)?([^/?#:]+)", url or "")
+    host = (match.group(1) if match else "").lower().rstrip(".")
+    return host == "api.nvidia.com" or host.endswith(".api.nvidia.com")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: a body with user data must not go to another URL, or be sent as a GET."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+MAX_REPLY_BYTES = 32 * 1024 * 1024
+FIELD_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+
+
+class PostResult(NamedTuple):
+    """One answer of the endpoint: the status, the parsed body, and the field names of an error."""
+
+    status: int
+    data: Any
+    bad_json: bool
+    fields: tuple[str, ...]
+
+
+def _checked_url(url: str) -> urllib.parse.SplitResult:
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        raise ValueError("endpoint URL could not be parsed") from None
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(f"only http and https endpoints are used, got scheme {parts.scheme!r}")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("an endpoint URL must not contain credentials; use the key variable")
+    return parts
+
+
+def _opener(parts: urllib.parse.SplitResult) -> urllib.request.OpenerDirector:
+    handlers: list[Any] = [_NoRedirect()]
+    if is_loopback(parts.hostname or ""):
+        handlers.append(urllib.request.ProxyHandler({}))  # a proxy must never see local traffic
+    return urllib.request.build_opener(*handlers)
+
+
+def _field_names(raw: bytes) -> tuple[str, ...]:
+    """Field names of a JSON error body. The message text is never kept: it can echo the request."""
+    try:
+        doc = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return ()
+    names: list[str] = []
+    if isinstance(doc, dict):
+        detail = doc.get("detail")
+        if isinstance(detail, list):
+            for item in detail:
+                loc = item.get("loc") if isinstance(item, dict) else None
+                if isinstance(loc, list) and loc and isinstance(loc[-1], str):
+                    names.append(loc[-1])
+        names += [k for k in doc if isinstance(k, str)] if not names else []
+    return tuple(sorted({n for n in names if FIELD_NAME.match(n)})[:8])
+
+
+def _send(
+    request: urllib.request.Request, parts: urllib.parse.SplitResult, timeout: float
+) -> tuple[int, bytes]:
+    """Open a request without following redirects. An HTTP status is an answer, not an exception."""
+    try:
+        # The scheme check in _checked_url keeps file: and custom schemes away from the opener.
+        with _opener(parts).open(request, timeout=timeout) as reply:  # nosec B310
+            return int(reply.status), reply.read(MAX_REPLY_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        try:
+            return int(exc.code), exc.read(65536)
+        finally:
+            exc.close()
+
+
+def get_status(url: str, key_env: str | None = None, timeout: float = 10) -> int:
+    """GET a URL and return its HTTP status. The body is never read: readiness is the status."""
+    parts = _checked_url(url)
+    request = urllib.request.Request(url)
+    SCRUBBER.add_env(key_env)
+    if key_env and os.environ.get(key_env):
+        request.add_unredirected_header("Authorization", f"Bearer {os.environ[key_env]}")
+    return _send(request, parts, timeout)[0]
+
+
+def post_json(
+    url: str, body: Any, key_env: str | None = None, timeout: float = 60.0
+) -> PostResult:
+    """POST a JSON body. The ONLY place this skill sends a POST.
+
+    Only http and https, no userinfo in the URL, no redirect followed, the proxy settings ignored
+    for a loopback URL, the key (read from the named variable) sent in a header to this URL only.
+    A connection error or a timeout raises; any HTTP status comes back as an answer.
+    """
+    parts = _checked_url(url)
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    SCRUBBER.add_env(key_env)
+    if key_env and os.environ.get(key_env):
+        request.add_unredirected_header("Authorization", f"Bearer {os.environ[key_env]}")
+    status, raw = _send(request, parts, timeout)
+    if status >= 400 or not 200 <= status < 300:
+        return PostResult(status, None, False, _field_names(raw))
+    if len(raw) > MAX_REPLY_BYTES:
+        return PostResult(status, None, True, ())
+    try:
+        return PostResult(status, json.loads(raw.decode("utf-8")), False, ())
+    except ValueError:
+        return PostResult(status, None, True, ())
+
+
+HEALTH_PATH = "/v1/health/ready"
+
+
+def health_status(base: str, key_env: str | None = None, timeout: float = 10) -> int | None:
+    """The HTTP status of the NIM's readiness route, or None when nothing answered."""
+    try:
+        return get_status(base + HEALTH_PATH, key_env, timeout)
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return None
 
 
 def check_endpoint(
@@ -301,9 +489,28 @@ def check_endpoint(
     key_env: str | None = None,
     *,
     pod: tuple[str, str] | None = None,
+    family: str = "llm",
 ) -> tuple[list[str], list[dict[str, str]]]:
-    """The served names and any errors for one endpoint and model."""
+    """The served names and any errors for one endpoint and model.
+
+    A family that is not a chat one also needs its readiness route to answer 200. BioNeMo NIMs
+    take no model name in a request, so the model-name test is skipped and a missing model list
+    is no error: the health route decides.
+    """
     shown = strip_userinfo(base)  # a diagnostic must never carry credentials from the URL
+    chat = family in ("llm", "vlm")
+    errors: list[dict[str, str]] = []
+    if not chat and not pod:
+        status = health_status(base, key_env)
+        if status != 200:
+            errors.append(
+                error(
+                    "endpoint_unreachable",
+                    f"{shown}{HEALTH_PATH} did not answer 200"
+                    + (f" (status {status})" if status else ""),
+                    "Check the URL, the port and that the NIM is ready (nim-deploy verify)",
+                )
+            )
     try:
         names = served_models(base, key_env, pod=pod)
     except PodProbeError as exc:
@@ -332,22 +539,24 @@ def check_endpoint(
         OSError,
         subprocess.TimeoutExpired,
     ) as exc:
-        return [], [
+        if family == "bionemo":
+            return [], errors  # no model list is promised; the health route decided
+        return [], errors + [
             error(
                 "endpoint_unreachable",
                 f"cannot read {shown}/v1/models: {type(exc).__name__}",
                 "Check the URL, the port and the network path",
             )
         ]
-    if model not in names:
-        return names, [
+    if family != "bionemo" and model not in names:
+        return names, errors + [
             error(
                 "model_not_served",
                 f"{model} is not served; the endpoint serves {', '.join(names) or 'nothing'}",
                 "Use one of the served names",
             )
         ]
-    return names, []
+    return names, errors
 
 
 _DENIED = re.compile(r"forbidden|unauthorized|provide credentials", re.I)

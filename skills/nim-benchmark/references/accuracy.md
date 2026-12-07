@@ -6,6 +6,10 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 Read this for `scripts/nimbench.py accuracy`: the test sets, the Gym image, and how a verdict is made.
+This page is about the Gym sets (text, and vision with a judge). An embedding, reranking, vision-language
+(no judge) or BioNeMo NIM is checked by a native suite that needs no Gym image and no Docker:
+read `references/quality.md` and pass `--family`. The margin of a native suite is 5 points, and a
+`pass` needs 100 paired items.
 
 ## What a run does
 For each test set the script runs `gym eval run --benchmark SET` in a NeMo Gym container. NeMo Gym
@@ -96,6 +100,9 @@ with a model-specific one, ask for the server's parser arguments and put them in
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL and the served names |
 | `tool_failed` | 4 | follow `errors[].fix`: restore output-folder access after cleanup failure, check the Docker client after startup failure, or read a saved log when named; if a client may still be running, ask the user for approval before stopping it and rerun only after the user confirms it has stopped |
 | `answers_truncated` | 4 | raise `--max-tokens`, then run again |
+| `quality_gate_failed` | 4 | a native suite's validity check failed: read `accuracy/SET/gates.json`; run `nim-smoke-check` against the NIM |
+| `loadgen_payload_rejected` | 4 | a native suite's requests were refused as malformed (HTTP 400 or 422); only the status and the field names are shown |
+| `family_required`, `family_option_mismatch`, `family_unknown_nim` | 2 | say `--family`; a set of another family is refused; see `references/quality.md` |
 | `literal_secret`, `bad_input` | 2 | a key goes in a variable; fix the flag |
 | `not_approved` | 5 | run `--dry-run` again and ask the user |
 | `baseline_mismatch` | 5 | the images, sets, items, temperature or token limit differ |

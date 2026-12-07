@@ -1,0 +1,49 @@
+{
+  "plan": {
+    "aiperf_version": "0.13.0",
+    "baseline": null,
+    "client_image": "python:3.12-slim",
+    "client_target": "docker",
+    "endpoint": "http://10.0.0.5:8000",
+    "endpoint_type": "nim_rankings",
+    "extra_inputs": {
+      "truncate": "END"
+    },
+    "family": "reranking",
+    "key_env": null,
+    "loads": [
+      1,
+      4,
+      16
+    ],
+    "mode": "perf",
+    "model": "nvidia/Nemotron-3.5-Rerank-1B-BF16",
+    "namespace": null,
+    "passage_tokens": 256,
+    "passages": 40,
+    "peak_concurrency": 16,
+    "pod": null,
+    "query_tokens": 32,
+    "repeats": 3,
+    "requests_per_load": {
+      "1": 40,
+      "16": 160,
+      "4": 40
+    },
+    "seeds": [
+      101,
+      102,
+      103,
+      401,
+      402,
+      403,
+      1601,
+      1602,
+      1603
+    ],
+    "tokenizer": "nvidia/Nemotron-3.5-Embed-1B-BF16",
+    "total_requests": 720,
+    "truncate": "END"
+  },
+  "plan_id": "a2b12940e993"
+}

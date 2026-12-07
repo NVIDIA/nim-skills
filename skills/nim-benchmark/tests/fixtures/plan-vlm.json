@@ -1,0 +1,52 @@
+{
+  "plan": {
+    "aiperf_version": "0.13.0",
+    "baseline": null,
+    "client_image": "python:3.12-slim",
+    "client_target": "docker",
+    "endpoint": "http://10.0.0.5:8000",
+    "endpoint_type": "chat",
+    "extra_inputs": {
+      "ignore_eos": true
+    },
+    "family": "vlm",
+    "image_format": "jpeg",
+    "image_height": 512,
+    "image_source": "noise",
+    "image_width": 512,
+    "images_per_request": 1,
+    "isl": 256,
+    "key_env": null,
+    "loads": [
+      2,
+      8,
+      32
+    ],
+    "mode": "perf",
+    "model": "Qwen/Qwen2-VL-2B-Instruct",
+    "namespace": null,
+    "osl": 128,
+    "peak_concurrency": 32,
+    "pod": null,
+    "repeats": 3,
+    "requests_per_load": {
+      "2": 40,
+      "32": 320,
+      "8": 80
+    },
+    "seeds": [
+      201,
+      202,
+      203,
+      801,
+      802,
+      803,
+      3201,
+      3202,
+      3203
+    ],
+    "tokenizer": "Qwen/Qwen2-VL-2B-Instruct",
+    "total_requests": 1320
+  },
+  "plan_id": "d44f5bc01800"
+}

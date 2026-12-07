@@ -6,6 +6,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 Read this for `scripts/nimbench.py perf`: what it sends, where AIPerf runs, what can go wrong.
+The numbers below are for a text model. An embedding, reranking, vision-language or BioNeMo NIM has
+its own loads and metrics: read `references/families.md`, and pass `--family`.
 
 ## What a run does
 For every load (concurrency) and every repeat, the script starts AIPerf 0.13.0 once, against the
@@ -19,7 +21,8 @@ endpoint, with a fixed seed, and reads the export file `profile_export_aiperf.js
 | requests per run | 10 per concurrent slot, at least 40 |
 | seed | 100 x load + repeat, so every run is repeatable and different from the others |
 | cache salt | a new random value per run, so no run reuses another run's cached prompts |
-| images | none for a text model; `--images-per-request N` for a VLM |
+| images | none for a text model; `--images-per-request N` for a VLM (default 1 with `--family vlm`) |
+| family | `--family llm` (default), `vlm`, `embedding`, `reranking`, `bionemo`: the family decides the endpoint type, loads and numbers |
 
 ## Endpoint checks in Kubernetes
 With `--client kubernetes --namespace NS --pod POD`, endpoint checks run through
@@ -156,5 +159,8 @@ changes it with `nim-deploy`, and the benchmark runs again.
 | `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable; a tokenizer with a scheme (`hf://org/model`) takes the plain id (`org/model`) |
 | `tokenizer_not_reachable` | 2 | `--tokenizer` is a host folder and the Docker or Kubernetes client cannot see it: use the Hugging Face id of the base model, or `--client local` |
 | `tokenizer_not_found` | 2 | with `--client local`, the tokenizer folder is not an absolute path or does not exist: give the absolute path or use the Hugging Face id |
+| `family_required`, `family_option_mismatch`, `family_unknown_nim`, `request_file_invalid` | 2 | `references/families.md`: say `--family`, drop the option of another family, name a BioNeMo NIM or give a request file |
+| `family_client_unsupported` | 3 | a BioNeMo load is sent from this machine: omit `--client` |
+| `loadgen_payload_rejected`, `loadgen_bad_response` | 4 | the BioNeMo NIM refused every request, or answered 200 with a body that breaks its documented shape; see `references/families.md` |
 | `not_approved` | 5 | run `--dry-run` again, show the plan, use the plan id the user approves |
 | `baseline_mismatch` | 5 | run the baseline again with this setup, or report without a verdict |

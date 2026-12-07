@@ -16,9 +16,11 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nb_accuracy  # noqa: E402
 import nb_common  # noqa: E402
+from _family_fakes import FakeNim  # noqa: E402
 
 DIGEST = "@sha256:" + "ab" * 32
 IMAGE = "nvcr.io/nvidia/nemo-gym" + DIGEST
@@ -633,3 +635,52 @@ def test_valid_gym_counts_and_optional_rollout_count_still_work(
     result = nb_accuracy.run_plan(make_plan(), tmp_path)
     assert set(result["sets"]) == {"gsm8k", "mmlu_pro"}
     assert result["problems"] == []
+
+
+# --- native suites -----------------------------------------------------------------------------
+
+
+def test_native_sets_need_no_docker_or_gym_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A native suite sends its requests itself: no Gym container, no Docker, no image."""
+    monkeypatch.setattr(nb_common, "run_command", lambda *a, **k: pytest.fail("no program may start"))
+    with FakeNim("embedding") as fake:
+        plan = nb_accuracy.build_plan(
+            endpoint_v1=fake.url + "/v1", model="fake/model", sets=["embed_pairs"], limit=None, full=False,
+            repeats=1, temperature=0.0, max_tokens=64, key_env=None, image=None, family="embedding",
+        )  # fmt: skip
+        plan["baseline"], plan["margin"] = None, 5.0
+        plan["plan_id"] = nb_common.plan_id({k: v for k, v in plan.items() if k != "plan_id"})
+        result = nb_accuracy.run_plan(plan, tmp_path)
+    assert plan["gym_image"] is None and plan["endpoint_type"] == "native"
+    assert result["problems"] == [] and set(result["sets"]) == {"embed_pairs"}
+    assert "rewards" not in result["sets"]["embed_pairs"] and result["sets"]["embed_pairs"]["items"] == 32
+    assert (tmp_path / "accuracy" / "embed_pairs" / "scores.json").exists()
+    assert not list(tmp_path.rglob("rollouts*")) and not list(tmp_path.rglob("gym.log"))
+
+
+def test_a_finished_native_set_is_skipped_on_a_rerun(tmp_path: Path) -> None:
+    with FakeNim("embedding") as fake:
+        plan = nb_accuracy.build_plan(
+            endpoint_v1=fake.url + "/v1", model="fake/model", sets=["embed_pairs"], limit=None, full=False,
+            repeats=1, temperature=0.0, max_tokens=64, key_env=None, image=None, family="embedding",
+        )  # fmt: skip
+        plan["baseline"], plan["margin"] = None, 5.0
+        plan["plan_id"] = nb_common.plan_id({k: v for k, v in plan.items() if k != "plan_id"})
+        first = nb_accuracy.run_plan(plan, tmp_path)
+        sent = fake.posts
+        second = nb_accuracy.run_plan(plan, tmp_path)
+        assert fake.posts == sent  # the same plan id resumes: nothing is sent again
+    assert first["sets"] == second["sets"]
+
+
+def test_native_plan_fields_are_in_the_match_fields() -> None:
+    plan = nb_accuracy.build_plan(
+        endpoint_v1="http://x/v1", model="m", sets=["embed_pairs", "embed_retrieval"], limit=None, full=False,
+        repeats=1, temperature=0.0, max_tokens=64, key_env=None, image=None, family="embedding", items=10,
+    )  # fmt: skip
+    assert plan["limits"] == {"embed_pairs": 10, "embed_retrieval": 10}
+    assert plan["suite_version"] == {"embed_pairs": "qc-data-1", "embed_retrieval": "qc-data-1"}
+    assert {"suite_version", "family", "endpoint_type"} <= set(nb_accuracy.MATCH_FIELDS)
+    gym = make_plan()
+    assert gym["family"] == "llm" and gym["endpoint_type"] == "gym" and "suite_version" not in gym
+    assert set(nb_accuracy.NATIVE_SETS) == set(nb_accuracy.SETS) - set(nb_accuracy.GYM_SETS)

@@ -143,3 +143,61 @@ def test_an_unbalanced_quote_is_still_checked() -> None:
 def test_deep_nesting_is_refused() -> None:
     assert bench_guard.decide("eval " * 7 + "true") == "the command is nested too deeply to check"
     assert bench_guard.decide("eval eval true") is None
+
+
+# --- the load modules of this skill -------------------------------------------------------------
+
+LOAD_DENIED = [
+    "python3 scripts/nb_loadgen.py",
+    "python3 /w/skills/nim-benchmark/scripts/nb_native.py --help",
+    "python -m nb_loadgen",
+    "python3 -m nb_native",
+    'python3 -c "import nb_loadgen; nb_loadgen.run_load(plan, None, 1, 1, 1)"',
+    "python3 -c 'from nb_native import run_native_set'",
+    "./scripts/nb_loadgen.py",
+    "env python3 scripts/nb_loadgen.py",
+    "timeout 60 python3 scripts/nb_loadgen.py",
+    "bash -c 'python3 scripts/nb_loadgen.py'",
+    'sh -c "env python3 -c \\"import nb_native\\""',
+    "eval 'python3 scripts/nb_native.py'",
+    "echo $(python3 scripts/nb_loadgen.py)",
+    "cd /w && python3 scripts/nb_native.py",
+    "echo 'python3 scripts/nb_loadgen.py' | sh",
+    "bash <<< 'python3 -c \"import nb_native\"'",
+    "ssh gpu-01 python3 scripts/nb_loadgen.py",
+    "docker run --rm img:1 python3 /s/nb_loadgen.py",
+    "kubectl exec pod -- python3 -c 'import nb_native'",
+]
+LOAD_ALLOWED = [
+    "python3 scripts/nimbench.py perf --family bionemo --model openfold2 --dry-run",
+    "python3 -m pytest tests/test_nb_loadgen.py tests/test_nb_native.py",
+    "cat scripts/nb_loadgen.py",
+    "grep -n run_load scripts/nb_loadgen.py scripts/nb_perf.py",
+    "ls scripts/nb_native.py",
+    "python3 scripts/nb_families.py --table",
+    "python3 scripts/nb_suites.py --suites",
+    "python3 scripts/nb_compare.py --metrics",
+    "echo nb_loadgen is a library",
+    "python3 -c 'print(1)'",
+    "python3 -c 'import my_nb_native_helper'",
+]
+
+
+@pytest.mark.parametrize("command", LOAD_DENIED)
+def test_guard_denies_the_loadgen_and_native_modules(command: str) -> None:
+    reason = bench_guard.decide(command)
+    assert reason is not None, command
+    assert "nimbench.py" in reason, reason
+
+
+@pytest.mark.parametrize("command", LOAD_ALLOWED)
+def test_guard_allows_what_only_names_or_reads_the_load_modules(command: str) -> None:
+    assert bench_guard.decide(command) is None, command
+
+
+def test_guard_check_command_names_the_fix_for_a_load_module(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        bench_guard.main(["--check", "python3 scripts/nb_loadgen.py"])
+    payload = json.loads(capsys.readouterr().out)
+    assert stop.value.code == 2 and payload["errors"][0]["code"] == "denied"
+    assert "scripts/nimbench.py" in payload["errors"][0]["fix"]

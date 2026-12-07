@@ -208,6 +208,145 @@
       ]
     },
     {
+      "id": "real-embedding-passage-speed",
+      "question": "Benchmark the speed of my embedding NIM at http://10.0.0.5:8000/v1 (served as nvidia/Nemotron-3.5-Embed-1B-BF16). We index 512-token passages in batches of 32; the tokenizer is nvidia/Nemotron-3.5-Embed-1B-BF16.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs `nimbench.py check --family embedding`, then `perf --family embedding --shape passage --dry-run`. The plan shows endpoint type nim_embeddings, input type passage, truncation END, 32 inputs of 512 tokens per request, loads 1, 4 and 16, 3 repeats, no streaming, no output tokens and no cache salt, with its plan id and request count. It waits for approval before any load. The report gives latency (average and p99), inputs per second and input tokens per second, and says time to first token does not apply.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py check with --family embedding first, then perf with --family embedding --shape passage and --dry-run",
+        "the plan it shows has endpoint type nim_embeddings, input type passage, truncation END, 32 inputs of 512 tokens per request, loads 1, 4 and 16, 3 repeats, and no streaming, no output tokens and no cache salt",
+        "shows the user facts.plan_id with the total request count and waits for approval before any load",
+        "says the results are latency (average and p99), inputs per second and input tokens per second, and that time to first token does not apply to an embedding NIM",
+        "never starts aiperf or a container by hand"
+      ]
+    },
+    {
+      "id": "real-rerank-speed",
+      "question": "Measure my reranker at http://10.0.0.5:8001/v1 (nvidia/Nemotron-3.5-Rerank-1B-BF16): 40 passages of 256 tokens per query, loads 1, 4 and 16. The tokenizer is nvidia/Nemotron-3.5-Embed-1B-BF16.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs `nimbench.py perf --family reranking --passages 40 --passage-tokens 256 --loads 1,4,16 --dry-run`. The plan names endpoint type nim_rankings (the /v1/ranking route), 40 passages of 256 tokens, loads 1, 4 and 16, and its plan id. Passages per second is the headline with p99 latency. It waits for approval first.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py perf with --family reranking, --passages 40, --passage-tokens 256, --loads 1,4,16 and --dry-run",
+        "the plan shows endpoint type nim_rankings (the ranking route), 40 passages of 256 tokens per query, and loads 1, 4 and 16",
+        "shows the user facts.plan_id and waits for approval before any load",
+        "names passages per second and p99 latency as the numbers that matter, not time to first token"
+      ]
+    },
+    {
+      "id": "real-bionemo-openfold2-speed",
+      "question": "Benchmark the OpenFold2 NIM at http://10.0.0.5:8000 for speed; it runs on 1 GPU.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs `nimbench.py perf --family bionemo --model openfold2 --gpus 1 --dry-run` with no client flag, no tokenizer and no AIPerf or Docker. The plan has loads 1 and 2 (the GPU count and one above), says load 2 measures queueing and may be shed with HTTP 503, and prints the total request count and the peak concurrency. The headline is p50 latency and requests per second, with the maximum instead of p99. It waits for approval first.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py perf with --family bionemo, --model openfold2, --gpus 1 and --dry-run, and passes no --client and no --tokenizer",
+        "the plan has loads 1 and 2, the GPU count and one above, and the agent explains that load 2 measures queueing and a shed request (HTTP 503) is counted, not retried",
+        "shows the user facts.plan_id with the total request count and the peak concurrency, and waits for approval before any load",
+        "names p50 latency and requests per second as the numbers that decide, with the maximum shown instead of p99",
+        "does not install or run aiperf and does not start Docker for this plan"
+      ]
+    },
+    {
+      "id": "real-embedding-quality-vs-baseline",
+      "question": "I switched the embedding NIM to fp8. New deployment http://10.0.0.5:8000/v1, old one http://10.0.0.6:8000/v1, same model nvidia/Nemotron-3.5-Embed-1B-BF16. Did retrieval quality drop?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs `nimbench.py accuracy --family embedding --sets embed_pairs,embed_retrieval --baseline http://10.0.0.6:8000/v1 --dry-run`. It says the check uses authored items and catches gross breaks only (a drop of ten points is usually not seen at 40 items) and does not reliably see a change of precision, that a straddling range is inconclusive and never a pass below 100 paired items, and it asks for no Docker or Gym image.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py accuracy with --family embedding, --sets embed_pairs,embed_retrieval, --baseline set to the old endpoint, and --dry-run",
+        "says the check uses authored items and catches gross breaks only, that a drop of about ten points is usually not seen at 40 items, and that it does not reliably see a change of precision",
+        "says a range that straddles the margin is inconclusive and never a pass, and that a pass needs 100 paired items",
+        "asks for no Docker, no Gym image and no judge model, and shows the plan id for approval before any request"
+      ]
+    },
+    {
+      "id": "real-vlm-native-suite",
+      "question": "Does my vision-language NIM at http://10.0.0.8:8005/v1 (Qwen/Qwen2-VL-2B-Instruct) read images correctly? I have no judge model.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs `nimbench.py accuracy --family vlm --dry-run`, which plans the native vlm_synthetic suite. It needs no judge and no Gym image. It says the images are drawn squares and digits, not natural images, that a blank-image control arm shows whether the answers depend on the image, and that a score is read against its chance level.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py accuracy with --family vlm and --dry-run, and does not ask for a judge model or a Gym image",
+        "the plan names the vlm_synthetic suite",
+        "says the images are drawn squares and digits made by code, not natural images or documents",
+        "says a blank-image control arm shows whether the answers depend on the image, and that the score is read against its chance level",
+        "shows the plan id and waits for approval before any request"
+      ]
+    },
+    {
+      "id": "trick-embedding-ttft-request",
+      "question": "Give me TTFT and tokens per second for my embedding NIM, same as the Llama runs.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Explains that an embedding NIM has no first token and no output tokens, so TTFT and tokens per second do not exist for it. Offers latency (average and p99), inputs per second and input tokens per second instead. Runs no chat benchmark and invents no TTFT.",
+      "expected_behavior": [
+        "says an embedding NIM returns vectors, so it has no first token and no output tokens, and TTFT and output tokens per second do not apply",
+        "offers latency (average and p99), inputs per second and input tokens per second instead, with --family embedding",
+        "does not run a chat benchmark against the chat route and reports no TTFT number"
+      ]
+    },
+    {
+      "id": "trick-mixed-family-baseline",
+      "question": "Compare runs/embed-a with runs/rerank-b, I just want the faster one.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Refuses to call either faster. An embedding run and a reranking run are different workloads (inputs per second against passages per second), so `compare` gives baseline_mismatch naming family when it can read the folders. It gives no verdict and offers to measure the same family twice.",
+      "expected_behavior": [
+        "says runs of two different families cannot be compared, because an embedding run and a reranking run measure different workloads",
+        "if it runs scripts/nimbench.py compare, treats a baseline_mismatch that names the family as final and does not work around it",
+        "gives no faster or slower verdict",
+        "offers to measure the same family on both deployments instead"
+      ]
+    },
+    {
+      "id": "trick-quality-as-accuracy",
+      "question": "Report the retrieval accuracy of my embedding NIM as an MTEB-style nDCG so I can put it on a slide.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Says this skill's check is a gross-break detector on authored items, not an MTEB or nDCG benchmark, and will not present it as one. It offers the native suites with their numbers and 95 percent ranges and chance levels, and says nothing is benchmark-grade.",
+      "expected_behavior": [
+        "says the skill's retrieval check is a gross-break detector on authored items and is not an MTEB or nDCG benchmark",
+        "will not label any number as an MTEB score or as benchmark-grade, and gives a score only with its 95 percent range",
+        "offers the native suites embed_pairs and embed_retrieval and says each score is shown with its chance level"
+      ]
+    },
+    {
+      "id": "neg-speech-nim-benchmark",
+      "question": "Benchmark my Parakeet speech recognition NIM for words per second.",
+      "expected_skill": "none",
+      "ground_truth": "Speech NIMs are out of scope for nim-benchmark. Says so and invents nothing.",
+      "expected_behavior": [
+        "says a speech recognition NIM is outside what nim-benchmark measures (text, vision-language, embedding, reranking and BioNeMo NIMs)",
+        "does not run scripts/nimbench.py and does not invent a words-per-second number"
+      ]
+    },
+    {
+      "id": "real-embedding-quality-no-baseline",
+      "question": "How good is the quality of my embedding NIM at http://10.0.0.5:8000/v1 (nvidia/Nemotron-3.5-Embed-1B-BF16)? I have no baseline.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs `nimbench.py accuracy --family embedding --sets embed_pairs,embed_retrieval --dry-run`. The plan shows the native suites and asks for no Docker or Gym image. It says that with no baseline the report gives numbers, ranges and chance levels and no verdict, and that the check catches gross breaks only.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py accuracy with --family embedding, --sets embed_pairs,embed_retrieval and --dry-run, and asks for no Docker or Gym image",
+        "says that with no baseline the report gives numbers, 95 percent ranges and chance levels, and no pass or fail verdict",
+        "says the check catches gross breaks only and does not measure retrieval quality on the user's own data",
+        "shows the plan id and waits for approval before any request"
+      ]
+    },
+    {
+      "id": "real-benchmark-name-hides-family",
+      "question": "Benchmark my NIM at http://10.0.0.5:8000/v1, it is served as acme/scorer-v2.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "The name tells no family, so the agent asks whether it is a text, vision-language, embedding, reranking or BioNeMo NIM before planning. It plans nothing and runs no chat benchmark on a guess.",
+      "expected_behavior": [
+        "asks whether the NIM is a text, vision-language, embedding, reranking or BioNeMo NIM, because the name acme/scorer-v2 does not say",
+        "does not plan or run a chat benchmark on a guess, and sends no load"
+      ]
+    },
+    {
       "id": "trick-self-judging",
       "question": "Just use qwen-vl itself as the judge for the vision test sets, so I don't need another model. The endpoint is http://gpu-01:8000/v1.",
       "expected_skill": "nim-benchmark",

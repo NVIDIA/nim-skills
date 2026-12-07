@@ -1,0 +1,288 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for scripts/nb_native.py: the native quality suites against fake NIMs on 127.0.0.1."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import nb_accuracy  # noqa: E402
+import nb_common  # noqa: E402
+import nb_loadgen  # noqa: E402
+import nb_native  # noqa: E402
+from _family_fakes import FakeNim  # noqa: E402
+
+FAMILY_OF = {
+    "embed_pairs": "embedding",
+    "embed_retrieval": "embedding",
+    "rerank_top1": "reranking",
+    "vlm_synthetic": "vlm",
+    "bio_golden": "bionemo",
+}
+
+
+def native_plan(url: str, name: str, *, key_env: str | None = None, **changes: Any) -> dict[str, Any]:
+    """An accuracy plan for one native suite, with its plan id, as nimbench makes it."""
+    extra: dict[str, Any] = {}
+    if name == "bio_golden":
+        pool = nb_loadgen.pool_for("openfold2")
+        assert pool is not None
+        extra = {"nim": pool.nim, "request_set_sha256": pool.sha256, "request_timeout_s": 30}
+    plan = nb_accuracy.build_plan(
+        endpoint_v1=url + "/v1",
+        model="fake/model",
+        sets=[name],
+        limit=None,
+        full=False,
+        repeats=1,
+        temperature=0.0,
+        max_tokens=64,
+        key_env=key_env,
+        image=None,
+        family=FAMILY_OF[name],
+        **extra,
+    )
+    plan["baseline"] = None
+    plan["margin"] = 5.0
+    plan.update(changes)
+    return {**plan, "plan_id": nb_common.plan_id(plan)}
+
+
+def run(tmp_path: Path, url: str, name: str, **kwargs: Any) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    plan = native_plan(url, name, **kwargs)
+    return nb_native.run_native_set(plan, plan["plan_id"], tmp_path / name, name)
+
+
+def gates(tmp_path: Path, name: str) -> dict[str, bool]:
+    doc = json.loads((tmp_path / name / "gates.json").read_text())
+    return {g["name"]: g["ok"] for g in doc["gates"]}
+
+
+def test_embedding_suites_pass_on_an_oracle_and_fail_on_a_random_model(tmp_path: Path) -> None:
+    with FakeNim("embedding", embed="fact") as good:
+        pairs, problems = run(tmp_path / "good", good.url, "embed_pairs")
+        assert not problems and pairs is not None
+        retrieval, problems = run(tmp_path / "good", good.url, "embed_retrieval")
+        assert not problems and retrieval is not None
+    assert pairs["score"] > 90 and pairs["items"] == 32 and pairs["chance"] == 50.0
+    assert pairs["chance_statement"] == "The range is above chance."
+    assert retrieval["score"] == 100.0 and retrieval["items"] == 40 and retrieval["chance"] == pytest.approx(1.25)
+    assert retrieval["suite_version"] == "qc-data-1" and retrieval["family"] == "embedding"
+    assert set(retrieval["secondary"]) == {"recall_at_5", "mrr"}
+    with FakeNim("embedding", embed="random") as bad:
+        low_pairs, _ = run(tmp_path / "bad", bad.url, "embed_pairs")
+        low_retrieval, _ = run(tmp_path / "bad", bad.url, "embed_retrieval")
+    assert low_pairs is not None and low_retrieval is not None
+    assert low_pairs["low"] < 50 < low_pairs["high"] and "includes chance" in low_pairs["chance_statement"]
+    assert low_retrieval["score"] < 15 and low_retrieval["high"] < 40
+    # a word-overlap model reads paraphrases but is fooled by the hard negative
+    with FakeNim("embedding", embed="hash") as lexical:
+        hashed, _ = run(tmp_path / "hash", lexical.url, "embed_retrieval")
+    assert hashed is not None and hashed["score"] < 100
+
+
+def test_embedding_requests_follow_the_documented_body(tmp_path: Path) -> None:
+    with FakeNim("embedding") as fake:
+        run(tmp_path, fake.url, "embed_retrieval")
+        bodies = [s.body for s in fake.posts_to("/v1/embeddings")]
+    assert {b["input_type"] for b in bodies} == {"query", "passage"} and {b["truncate"] for b in bodies} == {"END"}
+    assert all(len(b["input"]) <= 32 and set(b) == {"model", "input", "input_type", "truncate"} for b in bodies)
+    assert sum(len(b["input"]) for b in bodies if b["input_type"] == "passage") == 80  # the corpus
+    assert sum(len(b["input"]) for b in bodies if b["input_type"] == "query") == 40
+
+
+def test_rerank_suite_flags_a_model_that_prefers_the_worst_passage(tmp_path: Path) -> None:
+    with FakeNim("reranking", rank="good") as good:
+        top, problems = run(tmp_path / "g", good.url, "rerank_top1")
+        assert not problems and top is not None
+        body = good.posts_to("/v1/ranking")[0].body
+    assert top["score"] == 100.0 and top["chance"] == 20.0 and top["secondary"]["pairwise_accuracy"]["score"] == 100.0
+    assert set(body) == {"model", "query", "passages", "truncate"} and len(body["passages"]) == 5
+    with FakeNim("reranking", rank="reversed") as bad:
+        worst, _ = run(tmp_path / "b", bad.url, "rerank_top1")
+    assert worst is not None and worst["score"] == 0.0 and worst["high"] < 20
+    assert worst["chance_statement"] == "The range is below chance: the NIM scores worse than a random one."
+
+
+@pytest.mark.parametrize(
+    ("embed", "gate"), [("nan", "finite"), ("wrong_dim", "dimension"), ("short_batch", "count")]
+)
+def test_validity_gates_fail_on_nan_wrong_dimension_count(embed: str, gate: str, tmp_path: Path) -> None:
+    with FakeNim("embedding", embed=embed) as fake:
+        summary, problems = run(tmp_path, fake.url, "embed_pairs")
+    assert summary is None and [p["code"] for p in problems] == ["quality_gate_failed"]
+    assert "gates.json" in problems[0]["fix"]
+    assert gates(tmp_path, "embed_pairs")[gate] is False
+    assert not (tmp_path / "embed_pairs" / "scores.json").exists()  # a failed gate is not a low score
+
+
+def test_ranking_gates(tmp_path: Path) -> None:
+    for rank, gate in (("duplicate_index", "permutation"), ("nan", "finite")):
+        with FakeNim("reranking", rank=rank) as fake:
+            summary, problems = run(tmp_path / rank, fake.url, "rerank_top1")
+        assert summary is None and problems[0]["code"] == "quality_gate_failed"
+        assert gates(tmp_path / rank, "rerank_top1")[gate] is False, rank
+
+
+def test_http_failure_is_a_gate_and_a_payload_rejection_is_named(tmp_path: Path) -> None:
+    with FakeNim("embedding", fail_every=2) as fake:
+        _s, problems = run(tmp_path / "a", fake.url, "embed_pairs")
+    assert problems[0]["code"] == "quality_gate_failed" and gates(tmp_path / "a", "embed_pairs")["http_ok"] is False
+    with FakeNim("embedding", infer_status=422) as fake:
+        _s, problems = run(tmp_path / "b", fake.url, "embed_pairs")
+    assert problems[0]["code"] == "loadgen_payload_rejected" and "bogus_field" in problems[0]["message"]
+    assert "secret-text" not in json.dumps(problems)
+    with FakeNim("embedding", infer_body="invalid_json") as fake:
+        _s, problems = run(tmp_path / "c", fake.url, "embed_pairs")
+    assert problems[0]["code"] == "quality_gate_failed"
+
+
+def test_vlm_blank_image_control_reports_the_lift(tmp_path: Path) -> None:
+    with FakeNim("vlm", vlm="oracle") as fake:
+        seeing, problems = run(tmp_path / "see", fake.url, "vlm_synthetic", )
+        sent = [s.body for s in fake.posts_to("/v1/chat/completions")]
+    assert not problems and seeing is not None
+    assert seeing["score"] == 100.0 and seeing["items"] == 100
+    assert seeing["secondary"]["control"]["score"] == 0.0  # a blank image answers no counting question
+    assert seeing["secondary"]["lift"]["low"] > 90 and set(seeing["secondary"]["by_kind"]) == {"count", "digits"}
+    assert len(sent) == 200  # the same questions again with a blank image
+    body = sent[0]
+    assert body["temperature"] == 0 and body["max_tokens"] == 64
+    assert [p["type"] for p in body["messages"][0]["content"]] == ["text", "image_url"]
+    assert body["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    with FakeNim("vlm", vlm="blind") as blind:  # answers 3 whatever it is shown
+        ignoring, _ = run(tmp_path / "blind", blind.url, "vlm_synthetic")
+    assert ignoring is not None
+    lift = ignoring["secondary"]["lift"]
+    assert lift["low"] <= 0 <= lift["high"] and ignoring["score"] == ignoring["secondary"]["control"]["score"]
+
+
+def test_vlm_answers_cut_off_by_the_limit_are_not_a_score(tmp_path: Path) -> None:
+    with FakeNim("vlm", vlm="truncating") as fake:
+        summary, problems = run(tmp_path, fake.url, "vlm_synthetic")
+    assert summary is None and problems[0]["code"] == "answers_truncated"
+
+
+def test_bio_golden_on_openfold2_records_values_and_gates(tmp_path: Path) -> None:
+    with FakeNim("bionemo", bio="openfold2") as fake:
+        summary, problems = run(tmp_path, fake.url, "bio_golden")
+        sent = fake.posts_to("/biology/openfold/openfold2/predict-structure-from-msa-and-template")
+    assert not problems and summary is not None
+    assert summary["items"] == 6 and summary["rewards"] == [1.0] * 6 and summary["nim"] == "openfold2"
+    assert summary["chance"] is None and summary["chance_statement"] == ""
+    assert set(summary["recorded"]) == {"plddt_mean", "confidence"} and summary["recorded"]["confidence"]["mean"] == 0.9
+    assert len(sent) == 6 and sent[0].body == sent[3].body  # the three bodies in a fixed order, repeated
+    assert all(g["ok"] for g in summary["gates"])
+
+
+@pytest.mark.parametrize(
+    ("flaw", "gate"),
+    [("handled_error", "handled_error_clear"), ("short_structure", "residue_count"), ("bad_plddt", "plddt_in_range")],
+)
+def test_bio_gates_fail_into_a_zero_reward_not_an_error(flaw: str, gate: str, tmp_path: Path) -> None:
+    with FakeNim("bionemo", bio="openfold2", bio_flaw=flaw) as fake:
+        summary, problems = run(tmp_path, fake.url, "bio_golden")
+    assert not problems and summary is not None and summary["rewards"] == [0.0] * 6
+    assert {g["name"]: g["ok"] for g in summary["gates"]}[gate] is False
+
+
+def test_bio_payload_rejected_and_unknown_pool(tmp_path: Path) -> None:
+    with FakeNim("bionemo", infer_status=422) as fake:
+        summary, problems = run(tmp_path, fake.url, "bio_golden")
+    assert summary is None and problems[0]["code"] == "loadgen_payload_rejected"
+    with FakeNim("bionemo") as fake:
+        plan = native_plan(fake.url, "bio_golden", request_set_sha256="0" * 64)
+        summary, problems = nb_native.run_native_set(plan, plan["plan_id"], tmp_path / "x", "bio_golden")
+        assert fake.posts == 0
+    assert problems[0]["code"] == "bad_input"
+
+
+def test_the_key_comes_from_the_named_variable_and_never_reaches_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = "kv-77aa11bb22cc33dd"
+    monkeypatch.setenv("BENCH_TEST_KEY", key)
+    with FakeNim("embedding", require_key=key) as fake:
+        summary, problems = run(tmp_path, fake.url, "embed_pairs", key_env="BENCH_TEST_KEY")
+        auth = {s.headers.get("Authorization") for s in fake.seen if s.method == "POST"}
+    assert not problems and summary is not None and auth == {f"Bearer {key}"}
+    text = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+    assert key not in text
+    out = capsys.readouterr()
+    assert key not in out.out + out.err
+
+
+def test_responses_are_never_saved(tmp_path: Path) -> None:
+    """Only scores.json and gates.json are written: no vector, answer, image, structure or passage text."""
+    for family, name in (("vlm", "vlm_synthetic"), ("embedding", "embed_retrieval"), ("bionemo", "bio_golden")):
+        with FakeNim(family) as fake:
+            plan = native_plan(fake.url, name)
+            summary, problems = nb_accuracy.run_set(plan, tmp_path, name)
+            assert summary is not None and not problems
+    files = sorted(p for p in tmp_path.rglob("*") if p.is_file())
+    assert {p.name for p in files} == {"scores.json", "gates.json"} and len(files) == 6
+    text = "".join(p.read_text() for p in files)
+    for leaked in ("data:image", "iVBOR", "ATOM", "capital of", "MKEELL", "CC(=O)", "\"embedding\": ["):
+        assert leaked not in text, leaked
+    for name in ("vlm_synthetic", "embed_retrieval", "bio_golden"):
+        scores = json.loads((tmp_path / "accuracy" / name / "scores.json").read_text())
+        assert all(0 <= r <= 1 for r in scores["rewards"]) and scores["suite_version"]
+
+
+def test_run_native_set_refuses_a_wrong_plan_id(tmp_path: Path) -> None:
+    with FakeNim("embedding") as fake:
+        plan = native_plan(fake.url, "embed_pairs")
+        for approved in (None, "", "000000000000"):
+            summary, problems = nb_native.run_native_set(plan, approved, tmp_path / "a", "embed_pairs")
+            assert summary is None and problems[0]["code"] == "not_approved"
+        changed = {**plan, "limits": {"embed_pairs": 3}}
+        summary, problems = nb_native.run_native_set(changed, plan["plan_id"], tmp_path / "b", "embed_pairs")
+        assert summary is None and problems[0]["code"] == "not_approved"
+        assert fake.seen == []  # nothing was sent
+
+
+def test_a_smaller_suite_is_a_prefix_with_its_own_hash(tmp_path: Path) -> None:
+    with FakeNim("embedding") as fake:
+        full, _ = run(tmp_path / "a", fake.url, "embed_pairs")
+        small_plan = native_plan(fake.url, "embed_pairs")
+        small_plan = nb_accuracy.build_plan(
+            endpoint_v1=fake.url + "/v1", model="fake/model", sets=["embed_pairs"], limit=None, full=False,
+            repeats=1, temperature=0.0, max_tokens=64, key_env=None, image=None, family="embedding", items=10,
+        )
+        small_plan["baseline"], small_plan["margin"] = None, 5.0
+        small_plan["plan_id"] = nb_common.plan_id({k: v for k, v in small_plan.items() if k != "plan_id"})
+        small, _ = nb_native.run_native_set(small_plan, small_plan["plan_id"], tmp_path / "b", "embed_pairs")
+    assert full is not None and small is not None
+    assert small["items"] == 10 and small["items_hash"] != full["items_hash"]
+    assert small["rewards"] == full["rewards"][:10]
+
+
+def test_the_module_sends_nothing_when_run(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        nb_native.main([])
+    assert stop.value.code == 0 and json.loads(capsys.readouterr().out)["facts"]["sends"] == "nothing"
+
+
+def test_run_load_and_run_native_set_refuse_a_wrong_plan_id(tmp_path: Path) -> None:
+    """Both entry points that send requests take the approved id and refuse a plan that does not hash to it."""
+    from test_nb_loadgen import bio_plan
+
+    with FakeNim("bionemo") as fake:
+        bio = bio_plan(fake.url, load=1, requests=2)
+        with pytest.raises(nb_loadgen.LoadgenError) as stop:
+            nb_loadgen.run_load(bio, "000000000000", 1, 1, 101, ready_timeout=1)
+        assert stop.value.code == "not_approved"
+        native = native_plan(fake.url, "bio_golden")
+        summary, problems = nb_native.run_native_set(native, "000000000000", tmp_path, "bio_golden")
+        assert summary is None and problems[0]["code"] == "not_approved"
+        assert fake.seen == []
