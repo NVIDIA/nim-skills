@@ -8,8 +8,7 @@
 `nim-deploy/endpoint-v1` belong to the code that writes the endpoint file; one line there,
 `data.update(endpoint_extras.fields_for(state))`, adds these). No key holds an environment value,
 a credential or the container-side `root` path of `/v1/models`. The host path of a local model
-folder never leaves the run: the source is written as `local:<basename>`. Branch 2 extends this
-function for the other families. Stdlib only.
+folder never leaves the run: the source is written as `local:<basename>`. Stdlib only.
 """
 
 from __future__ import annotations

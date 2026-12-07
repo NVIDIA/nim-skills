@@ -130,7 +130,7 @@ def default_inputs(
     unchanged image is not looked up again."""
     image = str(inputs.get("image") or "")
     model_free = is_model_free(image, inputs)
-    # A family table (branch 2) adds rows here; a model-free run has no default for gpus.
+    # A model-free run has no default for gpus.
     found: dict[str, dict[str, str]] = {}
     if not model_free:
         found["gpus"] = {"value": DEFAULT_GPUS, "source": "default"}
