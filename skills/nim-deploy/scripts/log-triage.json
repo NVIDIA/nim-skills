@@ -73,7 +73,7 @@
   },
   {
     "id": "cache-permission",
-    "pattern": "^(?!.*/opt/nim/workspace).*(PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache))",
+    "pattern": "^(?!.*(?:PermissionError: \\[Errno 13\\] Permission denied: \\x27/opt/nim/workspace|ManifestDownloadError.*Permission denied)).*(PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache))",
     "meaning": "The NIM cannot write its cache folder.",
     "fix": "Keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume."
   },
@@ -129,7 +129,7 @@
     "id": "bio-workspace-permission",
     "pattern": "PermissionError: \\[Errno 13\\] Permission denied: '/opt/nim/workspace[^']*'|ManifestDownloadError.*Permission denied",
     "meaning": "The container user cannot write the NIM's own workspace folder: a BioNeMo or other image that runs as its own user was started as another one, or a chat NIM could not write its folders.",
-    "fix": "Choose by family. For a BioNeMo or other NIM whose image runs as its own user: leave run_as_host_user unset so the image user runs, re-render and approve again. For a chat NIM (llm or vlm): keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume. Do not change the permissions of the image's folders; a host cache folder is only needed if the NIM asks for one."
+    "fix": "Choose by family. For a BioNeMo NIM whose image runs as its own user: leave run_as_host_user unset so the image user runs. For an other-family NIM: set run_as_host_user=false (unset keeps its -u default). Then re-render and approve again. For a chat NIM (llm or vlm): keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume. Do not change the permissions of the image's folders; a host cache folder is only needed if the NIM asks for one."
   },
   {
     "id": "ngc-weights-auth",

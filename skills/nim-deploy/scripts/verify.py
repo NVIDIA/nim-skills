@@ -201,9 +201,10 @@ def post_json(
         return 0, None, str(exc)[:300], ""
 
 
-def ids_from(models: Any) -> list[str]:
+def ids_from(models: Any, report: bool = True) -> list[str]:
     """Served model ids from the three shapes a NIM answers: `data[].id` (OpenAI), `available_models`
-    (strings) or `models` (strings, or objects with `id` or `name`); each clipped, at most 50."""
+    (strings) or `models` (strings, or objects with `id` or `name`). `report` (the default): each
+    clipped, at most 50, for facts. `report=False`: every id, whole, to choose one."""
     if not isinstance(models, dict):
         return []
     found: list[Any] = []
@@ -216,12 +217,13 @@ def ids_from(models: Any) -> list[str]:
             item.get("id") or item.get("name") if isinstance(item, dict) else item
             for item in models["models"]
         ]
-    return [nd.clip(item) for item in found if isinstance(item, str) and item][:MAX_IDS]
+    ids = [item for item in found if isinstance(item, str) and item]
+    return [nd.clip(item) for item in ids][:MAX_IDS] if report else ids
 
 
-def served_ids(base: str) -> tuple[int, list[str], str]:
+def served_ids(base: str, report: bool = True) -> tuple[int, list[str], str]:
     status, models, detail = get_json(f"{base}/v1/models")
-    return status, ids_from(models), detail
+    return status, ids_from(models, report), detail
 
 
 def served_max_len(base: str) -> int | None:
@@ -633,7 +635,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     choices = (payload or {}).get("choices") or [] if isinstance(payload, dict) else []
     if status == 200 and choices:
         facts = {
-            "model": model,
+            "model": shown_id(model),
             "latency_ms": latency,
             "finish_reason": choices[0].get("finish_reason"),
         }
@@ -649,7 +651,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
                 f"nimdeploy.py record {state['run_id']} --result ok"
             )
         finish(state, True, "record", facts)
-    facts = {"model": model, "latency_ms": latency, "status": status}
+    facts = {"model": shown_id(model), "latency_ms": latency, "status": status}
     if warnings:
         facts["warnings"] = warnings
     remember(state, "smoke", facts)
@@ -677,6 +679,11 @@ def switched_warning(base: str, requested: str, served: str) -> str:
     )
 
 
+def shown_id(model: str | None) -> str | None:
+    """A served id as a fact: it may come whole from the NIM, so it is clipped like any untrusted answer."""
+    return nd.clip(model) if model else model
+
+
 def resolve_model(
     args: argparse.Namespace,
     state: dict[str, Any] | None,
@@ -688,14 +695,14 @@ def resolve_model(
     lists none), else the single served id; several ids and no match is `model_ambiguous`. When
     the one served id is not the one asked for, the id is used and `warnings` gets
     MODEL ID SWITCHED: a smoke never switches silently."""
-    _, ids, _ = served_ids(base)
+    _, ids, _ = served_ids(base, report=False)  # whole list: the id asked for may be the 51st
     if requested and (requested in ids or not ids):
         return requested
     if len(ids) == 1:
         if requested and warnings is not None:
             warnings.append(switched_warning(base, requested, ids[0]))
         return ids[0]
-    shown = [nd.clip(item) for item in ids]
+    shown = [nd.clip(item) for item in ids][:MAX_IDS]
     message = f"{base}/v1/models serves {shown or 'no models'} and none is {requested!r}"
     finish(
         state,
@@ -801,7 +808,7 @@ def smoke_family(
     if family == "vlm" and request is None:
         smoke_vlm(args, state, row, base, model, steps, guessed, switched)
     facts: dict[str, Any] = {
-        "model": model or short, "family": family, "api": row["api"],
+        "model": shown_id(model or short), "family": family, "api": row["api"],
         "request_path": steps[0]["path"] if steps else None,
     }  # fmt: skip
     warnings: list[str] = []
@@ -881,7 +888,7 @@ def smoke_vlm(
     token count of the image request is larger than the twin's. When the family was only guessed
     from an image name, an image problem is a warning and the text request decides."""
     facts: dict[str, Any] = {
-        "model": model, "family": "vlm", "api": row["api"], "request_path": steps[0]["path"],
+        "model": shown_id(model), "family": "vlm", "api": row["api"], "request_path": steps[0]["path"],
     }  # fmt: skip
     warnings: list[str] = list(switched or [])
     answers: dict[str, tuple[bool, dict[str, Any], str, int, str]] = {}

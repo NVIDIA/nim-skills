@@ -87,7 +87,7 @@ A NIM's row is keyed by its NGC repository. Rows (the first start of each row wa
   seconds with its weights already in the cache folder; a cold download of the weights was not timed.
   If ready takes long and no error appears, check `nvidia-smi` for another job and the host driver
   (the list below; triage rule `first-start-still-building`). A wait is `ceil(minutes x 60 / 480)`
-  calls of `verify.py ready`: 6 for 45 minutes. Do not stop at the third.
+  calls of `verify.py ready`: 6 for 45 minutes. Do not stop at the third: polling is not a failure retry, so keep going while `startup_budget_left_min` is above 0.
 - OpenFold2 takes `NGC_API_KEY` as an optional key: it is passed by name only when it is set in the
   shell that runs the script, and a start without it stays allowed. Image 2.7.0 downloaded its
   weights without a key; image 2.5.0 with an empty cache folder and no key exited after about 5

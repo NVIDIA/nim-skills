@@ -71,6 +71,7 @@ def parse_pairs(state: str, pairs: list[str]) -> dict[str, str]:
     return values
 
 
+SELECTED_FOR_IMAGE = ("family", "nim_name", "engine_model_name", "precision")  # nim-select facts of one image
 RENDERED_STATES = ("validate", "approve")  # files exist and `set` is still allowed
 
 
@@ -111,6 +112,13 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
     old_image = nd.input_value(state, "image")
+    if source != "select" and "image" in values and old_image and (
+        families.repository_path(values["image"]) != families.repository_path(old_image)
+    ):
+        # what nim-select said about the old image does not hold for another one: detect again
+        for stale in SELECTED_FOR_IMAGE:
+            if (state.get("inputs", {}).get(stale) or {}).get("source") == "select":
+                del state["inputs"][stale]
     context_changed = (
         source == "user" and "context" in values
         and nd.input_value(state, "context") not in (None, values["context"])

@@ -545,15 +545,16 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     model = inputs.get("engine_model_name") or (
         "NIM default (not pinned): it may download a larger model" if native else "not applicable")  # fmt: skip
     folder = str(inputs.get("weights_dir") or "").strip()
-    if folder:
-        weights = f"folder {folder}, read-only"
-        if (plan or {}).get("roles") and plan["roles"][0]["mode"] == "rw":
-            weights = f"folder {folder}, read-write"
+    mount = next((role for role in (plan or {}).get("roles", []) if role["role"] == "weights"), None)
+    if folder and mount:  # only the weights mount of the plan is real
+        weights = f"folder {folder}, {'read-write' if mount['mode'] == 'rw' else 'read-only'}"
+    elif folder:
+        weights = f"weights_dir {folder} is ignored: this run does not mount it"
     elif native:
         weights = "download inside the container with HF_TOKEN or NGC_API_KEY (by name)"
     else:
         weights = "not applicable"
-    keys = nd_contract.required_keys(inputs) if state["target"] == "docker" else row["keys"]
+    keys = credentials_summary(state)
     names = [name for group in keys["any_of"] for name in group]
     credentials = {**keys, "passed": (
         f"the first of {', '.join(names)} that is set when the script runs" if names else "by name only")}  # fmt: skip

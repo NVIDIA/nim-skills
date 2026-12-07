@@ -1028,6 +1028,8 @@ def summary(state: dict[str, Any]) -> dict[str, Any] | None:
                 same = current.get(name) == value
                 label = given["source"] if same else f"user (overrides {given['source']})"
                 sources[f"env.{name}"] = label
+        elif key in ("family", "nim_name", "engine_model_name", "precision") and key not in state.get("inputs", {}):
+            continue  # dropped when the image changed: nim-select's value was for the old image
         else:
             sources[key] = source_label(state, key, given)
     profile = dict(record["profile"])

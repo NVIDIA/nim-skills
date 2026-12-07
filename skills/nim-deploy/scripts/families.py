@@ -734,7 +734,12 @@ def _image_bytes(body: dict[str, Any]) -> int | None:
 
 
 def _finite(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float is not a usable number
+        return False
 
 
 def judge(row: dict[str, Any], step: dict[str, Any], status: int, payload: Any) -> tuple[bool, dict[str, Any], str]:
@@ -869,16 +874,28 @@ def _fail(message: str) -> ModelInputError:
 MAX_BODY_DEPTH = 32
 
 
+def _non_standard(literal: str) -> Any:
+    """`json.loads(parse_constant=...)`: NaN, Infinity and -Infinity are not JSON."""
+    raise ValueError(literal)
+
+
+def _looks_like_credential(text: str) -> bool:
+    return bool(CREDENTIAL_SHAPES.search(text) or _secret_value(text))
+
+
 def _string_values(node: Any) -> list[str]:
-    """Every string VALUE under `node` (key names are never tested), walked with an explicit stack
-    so that no depth hides a value. Raises ModelInputError for a body nested deeper than
-    MAX_BODY_DEPTH levels: such a body is refused before anything is sent."""
+    """Every string VALUE under `node` (key names are tested by the caller: only the top-level
+    ones are printed), walked with an explicit stack so that no depth hides a value. Raises
+    ModelInputError for a body nested deeper than MAX_BODY_DEPTH levels or holding a number that
+    is not finite (`1e999`): such a body is refused before anything is sent."""
     found: list[str] = []
     stack: list[tuple[Any, int]] = [(node, 0)]
     while stack:
         item, depth = stack.pop()
         if isinstance(item, str):
             found.append(item)
+        elif isinstance(item, float) and not math.isfinite(item):
+            raise _fail("the body holds a number that is not finite")
         elif isinstance(item, (dict, list)):
             if depth >= MAX_BODY_DEPTH:
                 raise _fail(f"the body is nested deeper than {MAX_BODY_DEPTH} levels")
@@ -890,8 +907,9 @@ def _string_values(node: Any) -> list[str]:
 def check_request_file(path: str) -> dict[str, Any]:
     """Read a request file ONCE and check it (reads the file): a regular file (no link) of at most
     1 MiB holding {"path", "body", "timeout_s"}; the path matches `ROUTE` with no `.` or `..`
-    segment; no STRING value looks like a credential (key names are not tested: `max_tokens` is
-    a normal key); `timeout_s` is a number from 1 to 420. Returns {path, body, timeout_s,
+    segment; neither the route, a top-level key (the dry run prints both) nor any STRING value
+    looks like a credential (`max_tokens` is a normal key); no number is NaN or infinite;
+    `timeout_s` is a number from 1 to 420. Returns {path, body, timeout_s,
     basename, sha256}. Raises ModelInputError `request_file_invalid`; its text never carries the
     file's content."""
     try:
@@ -903,14 +921,20 @@ def check_request_file(path: str) -> dict[str, Any]:
     if info.st_size > MAX_REQUEST_FILE:
         raise _fail("the request file is larger than 1 MiB")
     try:
-        with open(path, "rb") as handle:
+        # never follow a link that appeared after the check above; a FIFO must not block the open
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode):
+                raise _fail("the request file is not a regular file (a link or a device is refused)")
             raw = handle.read(MAX_REQUEST_FILE + 1)
     except OSError:
         raise _fail("the request file cannot be read") from None
     if len(raw) > MAX_REQUEST_FILE:
         raise _fail("the request file is larger than 1 MiB")
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), parse_constant=_non_standard)
     except (ValueError, UnicodeDecodeError):
         raise _fail("the request file is not JSON") from None
     except (RecursionError, MemoryError):  # a file of 100,000 '[' is under 1 MiB
@@ -922,9 +946,11 @@ def check_request_file(path: str) -> dict[str, Any]:
         raise _fail("path must be a route like /generate (letters, digits, . _ -; no `.` or `..`)")
     if not isinstance(body, dict):
         raise _fail("body must be a JSON object")
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not (0 < timeout <= MAX_SMOKE_TIMEOUT_S):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not (1 <= timeout <= MAX_SMOKE_TIMEOUT_S):
         raise _fail(f"timeout_s must be a number from 1 to {MAX_SMOKE_TIMEOUT_S}")
-    if any(CREDENTIAL_SHAPES.search(text) or _secret_value(text) for text in _string_values(body)):
+    if _looks_like_credential(route) or any(_looks_like_credential(str(key)) for key in body):
+        raise _fail("the route or a key of the body looks like a credential; credentials are never sent from a file")
+    if any(_looks_like_credential(text) for text in _string_values(body)):
         raise _fail("a value in the body looks like a credential; credentials are never sent from a file")
     return {"path": route, "body": body, "timeout_s": timeout,
             "basename": modelsource_clip(os.path.basename(path)),

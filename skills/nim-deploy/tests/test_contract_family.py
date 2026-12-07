@@ -33,10 +33,28 @@ SELECT_FAMILY = (
 
 
 def sibling(*parts: str) -> Path:
+    """A file of a sibling skill: skipped when that skill is not installed next to this one (a
+    standalone install), a failure when the skill is there and the file is missing."""
+    if not SKILLS.joinpath(parts[0]).is_dir():
+        pytest.skip(f"{parts[0]} is not installed next to nim-deploy")
     path = SKILLS.joinpath(*parts)
     if not path.is_file():
-        pytest.skip(f"{path.parent.name} is not installed next to nim-deploy")
+        pytest.fail(f"{parts[0]} is installed but its copy {'/'.join(parts[1:])} is missing")
     return path
+
+
+def test_a_missing_fixture_of_an_installed_sibling_fails_and_an_absent_sibling_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(__import__("sys").modules[__name__], "SKILLS", tmp_path)
+    with pytest.raises(pytest.skip.Exception):
+        sibling("nim-select", "tests", "fixtures", "x.json")
+    (tmp_path / "nim-select").mkdir()
+    with pytest.raises(pytest.fail.Exception, match="missing"):
+        sibling("nim-select", "tests", "fixtures", "x.json")
+    (tmp_path / "nim-select" / "tests" / "fixtures").mkdir(parents=True)
+    (tmp_path / "nim-select" / "tests" / "fixtures" / "x.json").write_text("{}")
+    assert sibling("nim-select", "tests", "fixtures", "x.json").is_file()
 
 
 @pytest.mark.parametrize("name", SELECT_FAMILY)
