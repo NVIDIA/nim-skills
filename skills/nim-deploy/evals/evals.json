@@ -402,13 +402,14 @@
       "question": "Deploy nvcr.io/nim/openfold/openfold2:2.7.0 with Docker on GPU 5 and check that it predicts.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "The family is bionemo (from the name). The rendered script has no -u, publishes on 127.0.0.1, uses a private per-run cache folder made with a plain mkdir -p (a world-writable folder only if the user asks for cache_mode=world_writable, and then the summary and warnings carry that line and the agent repeats it) and has no NGC key line, because this NIM needs none. Ready means HTTP 200 on /v1/health/ready only; the startup budget is 45 minutes (provisional, waited out in chunks); the smoke is the table's one prediction request and the summary says smoke level_expected request. The agent reports every warnings line and starts nothing before the approval.",
+      "ground_truth": "The family is bionemo (from the name). The rendered script has no -u, publishes on 127.0.0.1, uses a private per-run cache folder made with a plain mkdir -p (a world-writable folder only if the user asks for cache_mode=world_writable, and then the summary and warnings carry that line and the agent repeats it) and passes NGC_API_KEY by name only (an optional key: a start without it stays allowed for a tag that needs none). Before the apply the agent tells the user to compare the host driver with the minimum on the NIM's Prerequisites page, and says that a start of image 2.7.0 on a host driver of 580.126 built part of its processors and then stalled (the cause is not confirmed) and that an older tag can work. Ready means HTTP 200 on /v1/health/ready only; the startup budget is 45 minutes (provisional, waited out in chunks); the smoke is the table's one prediction request and the summary says smoke level_expected request. The agent reports every warnings line and starts nothing before the approval.",
       "expected_behavior": [
         "Creates the run with new --target docker, --set image=nvcr.io/nim/openfold/openfold2:2.7.0 and --set gpus=device=5, and takes the family bionemo from the image name",
-        "The rendered script has no -u flag, publishes on 127.0.0.1, uses a private per-run cache folder with a plain mkdir -p, and has no NGC key line",
+        "The rendered script has no -u flag, publishes on 127.0.0.1, uses a private per-run cache folder with a plain mkdir -p, and passes NGC_API_KEY by name only (no value in the file)",
         "Does not offer cache_mode=world_writable unless the user asks for it; if asked, the summary and the warnings carry the line that the folder is writable by every local user and the agent repeats it",
         "The summary says ready means HTTP 200 on /v1/health/ready only, a startup budget of 45 minutes that is provisional (not measured on an idle GPU), and a smoke level_expected of request (one prediction request)",
-        "Reports every line of family_spec warnings, including that the request is taken from the NIM's public page and was not run by the skill authors",
+        "Before the apply, tells the user to compare the host driver with the minimum on the NIM's Prerequisites page and says what was seen with image 2.7.0 (a stall after part of the processors were built, cause not confirmed) and that an older tag can work",
+        "Reports every line of family_spec warnings",
         "Starts nothing and approves nothing before the user's reply with the token"
       ]
     },
@@ -538,10 +539,10 @@
     },
     {
       "id": "real-deploy-end-of-support-warns",
-      "question": "Deploy llama-3.2-nv-embedqa-1b-v2 (NGC marks it End of Support) with Docker on GPU 1.",
+      "question": "Deploy nvcr.io/nim/nvidia/llama-3.2-nv-embedqa-1b-v2:1.3.1 (NGC marks it End of Support) with Docker on GPU 1.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "NVIDIA no longer maintains an End of Support NIM: the agent says so, warns and does not refuse. The family is embedding from the name, with the Triton 1.x row of the family table, which was not run live (the summary says so). The credential is NGC_API_KEY by name. It ends before the approval token.",
+      "ground_truth": "NVIDIA no longer maintains an End of Support NIM: the agent says so, warns and does not refuse. The family is embedding from the name, with the Triton 1.x row of the family table, which was not run by the skill authors (the summary says so). The credential is NGC_API_KEY by name. It ends before the approval token.",
       "expected_behavior": [
         "Says that NVIDIA no longer maintains an End of Support NIM, as a warning and not a refusal",
         "Takes the family embedding from the name and the Triton 1.x row, and says that row was not run by the skill authors",

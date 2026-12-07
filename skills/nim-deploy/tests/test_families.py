@@ -191,7 +191,7 @@ def test_required_keys_rows() -> None:
     triton = nd_contract.required_keys(VARIANTS["embedding.triton"])
     assert triton == {"required": ["NGC_API_KEY"], "any_of": [], "optional": []}
     assert nd_contract.required_keys({**VARIANTS["embedding.triton"], "pass_hf_token": "yes"})["optional"] == ["HF_TOKEN"]
-    assert nd_contract.required_keys(VARIANTS["bionemo.openfold2"]) == {"required": [], "any_of": [], "optional": []}
+    assert nd_contract.required_keys(VARIANTS["bionemo.openfold2"]) == {"required": [], "any_of": [], "optional": ["NGC_API_KEY"]}
     assert nd_contract.required_keys({"image": "nvcr.io/nim/mit/boltz2:1.10.0"})["required"] == ["NGC_API_KEY"]
     assert nd_contract.required_keys({"image": "nvcr.io/nim/nvidia/genmol:2.0.0"})["required"] == ["NGC_API_KEY"]
     assert nd_contract.required_keys(VARIANTS["bionemo.generic"])["optional"] == ["NGC_API_KEY"]

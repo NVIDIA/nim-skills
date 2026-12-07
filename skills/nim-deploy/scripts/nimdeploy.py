@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import families
 import handoff as ho
 import nd_common as nd
 import nd_contract
@@ -199,6 +200,18 @@ def apply_defaults(state: dict[str, Any]) -> None:
             inputs[key] = dict(entry)
 
 
+def refuse_unsupported_family(state: dict[str, Any]) -> None:
+    """Helm and the NIM Operator are not supported for a NeMo Retriever, BioNeMo or told-`other` NIM
+    (`families.refusal`): say so before the run asks for the inputs of that target. The renderer
+    keeps the same check as its second guard. Nothing is saved when this refuses."""
+    inputs = nd.run_inputs(state)
+    family, how = families.detect(inputs)
+    found = families.refusal(family, state["target"], how)
+    if found:
+        code, message, fix = found
+        refuse(state["state"], code, message, fix)
+
+
 def enter_render_when_ready(state: dict[str, Any]) -> None:
     """plan -> render once every required input is set, so the renderer's state check holds."""
     if state["state"] == "plan" and not nd.missing_inputs(state):
@@ -267,6 +280,7 @@ def cmd_new(args: argparse.Namespace) -> None:
             chosen = {k: e["value"] for k, e in plan.values.items() if e["source"] == source}
             accept_inputs(state, chosen, source)
     accept_inputs(state, {**({"model": args.model} if args.model else {}), **values})
+    refuse_unsupported_family(state)
     apply_defaults(state)
     nd.transition(state, "plan")
     enter_render_when_ready(state)
@@ -515,6 +529,10 @@ def cmd_record(args: argparse.Namespace) -> None:
         "attempts": state["attempts"],
         "ts": nd.utc_now().isoformat(),
     }
+    smoke = (state.get("verify") or {}).get("smoke") or {}
+    if smoke.get("smoke_level") in ("request", "image", "health_only"):  # a non-LLM smoke says how far it went
+        entry["smoke_level"] = smoke["smoke_level"]
+        entry["verified"] = bool(smoke.get("verified"))
     fd = os.open(nd.runs_root() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")

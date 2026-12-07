@@ -310,6 +310,7 @@ def family_checks(state: dict[str, Any], inputs: dict[str, Any]) -> tuple[Errors
         fix = f"Set family to one of the six values (nimdeploy.py set {state['run_id']} family=embedding), then render again"
         errors.append(nd.error("family_unknown", message, fix))
     family, _ = families.detect(inputs)
+    warnings += families.ignored_inputs(inputs)  # an input the plan of this run does not use
     if modelsource.is_model_free(inputs.get("image"), inputs):
         return errors, warnings
     row = families.spec(family, inputs)

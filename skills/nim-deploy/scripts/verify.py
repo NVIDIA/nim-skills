@@ -24,6 +24,7 @@ Exit codes: 0 ok, 2 bad input, 3 precondition failed, 4 external tool or endpoin
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -110,11 +111,25 @@ def get_json(
         # The scheme check above keeps file: and custom schemes away from urlopen.
         with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
             raw = response.read().decode(errors="replace")
-            return response.status, json.loads(raw) if raw.strip() else None, ""
+            return response.status, *parse_body(raw)
     except urllib.error.HTTPError as exc:
         return exc.code, None, exc.read().decode(errors="replace")[:300]
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return 0, None, str(exc)[:300]
+
+
+NOT_JSON = "the answer is not JSON"
+
+
+def parse_body(raw: str) -> tuple[Any, str]:
+    """(parsed JSON or None, error text). The HTTP exchange already worked: a body that is not JSON
+    (plain text, an empty or truncated body) keeps its status, and the text says only that."""
+    if not raw.strip():
+        return None, ""
+    try:
+        return json.loads(raw), ""
+    except (ValueError, RecursionError):
+        return None, NOT_JSON
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -125,7 +140,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def is_loopback(host: str | None) -> bool:
-    return bool(host) and (host in ("localhost", "::1") or str(host).startswith("127."))
+    """True for localhost and a loopback ADDRESS (127.0.0.0/8, ::1). A name that only starts with
+    `127.` (127.evil.example.com) is a remote host: the proxy settings apply to it."""
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(str(host)).is_loopback
+    except ValueError:
+        return False
 
 
 def post_json(
@@ -164,8 +188,8 @@ def post_json(
             kind = response.headers.get("Content-Type", "")[:60]
             if len(raw) > MAX_BODY:
                 return response.status, None, "the answer is larger than 64 MiB", kind
-            text = raw.decode(errors="replace")
-            return response.status, json.loads(text) if text.strip() else None, "", kind
+            parsed, problem = parse_body(raw.decode(errors="replace"))
+            return response.status, parsed, problem, kind
     except urllib.error.HTTPError as exc:
         kind = (exc.headers.get("Content-Type", "") if exc.headers else "")[:60]
         if 300 <= exc.code < 400:
@@ -591,7 +615,8 @@ def cmd_smoke(args: argparse.Namespace) -> None:
         smoke_family(args, state, family, how, inputs)
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
-    model = resolve_model(args, state, base, requested)
+    warnings: list[str] = []
+    model = resolve_model(args, state, base, requested, warnings)
     body = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -609,7 +634,10 @@ def cmd_smoke(args: argparse.Namespace) -> None:
         }
         check = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
         if check:  # repeated here so the final report shows it
-            facts.update(profile_check=check, warnings=profile_warning(check))
+            facts.update(profile_check=check)
+            warnings += profile_warning(check)
+        if warnings:
+            facts["warnings"] = warnings
         remember(state, "smoke", facts)
         if state is not None:  # smoke passed: the next step is to record, not to smoke again
             facts["next_command"] = nextstep.script(
@@ -617,6 +645,8 @@ def cmd_smoke(args: argparse.Namespace) -> None:
             )
         finish(state, True, "record", facts)
     facts = {"model": model, "latency_ms": latency, "status": status}
+    if warnings:
+        facts["warnings"] = warnings
     remember(state, "smoke", facts)
     advance(state, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]
@@ -635,15 +665,30 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     )
 
 
+def switched_warning(base: str, requested: str, served: str) -> str:
+    return (
+        f"MODEL ID SWITCHED: the run asks for {nd.clip(requested)!r} but {base}/v1/models "
+        f"serves only {nd.clip(served)!r}; the smoke test used {nd.clip(served)!r}. Tell the user."
+    )
+
+
 def resolve_model(
-    args: argparse.Namespace, state: dict[str, Any] | None, base: str, requested: str | None
+    args: argparse.Namespace,
+    state: dict[str, Any] | None,
+    base: str,
+    requested: str | None,
+    warnings: list[str] | None = None,
 ) -> str:
     """The id to put in a request: `--model` or the run's `model` when served (or when the NIM
-    lists none), else the single served id; several ids and no match is `model_ambiguous`."""
+    lists none), else the single served id; several ids and no match is `model_ambiguous`. When
+    the one served id is not the one asked for, the id is used and `warnings` gets
+    MODEL ID SWITCHED: a smoke never switches silently."""
     _, ids, _ = served_ids(base)
     if requested and (requested in ids or not ids):
         return requested
     if len(ids) == 1:
+        if requested and warnings is not None:
+            warnings.append(switched_warning(base, requested, ids[0]))
         return ids[0]
     shown = [nd.clip(item) for item in ids]
     message = f"{base}/v1/models serves {shown or 'no models'} and none is {requested!r}"
@@ -725,10 +770,11 @@ def smoke_family(
             finish(state, False, "ask_user", {}, [nd.error(exc.code, str(exc), exc.fix)], nd.EXIT_INPUT)
     requested = args.model or (nd.input_value(state, "model") if state else None)
     needs_id = row["models"] == "required" and request is None  # BioNeMo and other: no served id
+    switched: list[str] = []
     if args.dry_run:
         model = requested
     elif needs_id:
-        model = resolve_model(args, state, base, requested)
+        model = resolve_model(args, state, base, requested, switched)
     else:
         model = None
     short = (row.get("nim_name") or "").rsplit("/", 1)[-1] or None
@@ -748,7 +794,7 @@ def smoke_family(
         finish(state, True, "ask_user", plan, None, nd.EXIT_OK)
     guessed = how not in TOLD
     if family == "vlm" and request is None:
-        smoke_vlm(args, state, row, base, model, steps, guessed)
+        smoke_vlm(args, state, row, base, model, steps, guessed, switched)
     facts: dict[str, Any] = {
         "model": model or short, "family": family, "api": row["api"],
         "request_path": steps[0]["path"] if steps else None,
@@ -758,6 +804,7 @@ def smoke_family(
         warnings.append(f"the request is {PUBLIC_PAGE}")
     if request is not None:
         facts["request_file"] = {"basename": request["basename"], "sha256": request["sha256"]}
+    warnings += switched
     if not steps:
         health_only(args, state, row, base, facts)
     step = steps[0]
@@ -779,6 +826,8 @@ def smoke_family(
                       "Check the model id with GET /v1/models, then run verify.py triage")  # fmt: skip
     check = CHECK_KEYS.get(step["step"], "predict")
     facts.update(found, smoke_level="request", smoke_checks={check: "pass"}, verified=True)
+    if found.get("answer") == "not_json":
+        warnings.append("the answer is empty or not JSON, so only HTTP 200 was checked, not its content")
     check_record = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
     if check_record:
         warnings += profile_warning(check_record)
@@ -821,6 +870,7 @@ def smoke_vlm(
     model: str | None,
     steps: list[dict[str, Any]],
     guessed: bool,
+    switched: list[str] | None = None,
 ) -> NoReturn:
     """A text request, an image request and a text-only twin. The image counts when the prompt
     token count of the image request is larger than the twin's. When the family was only guessed
@@ -828,7 +878,7 @@ def smoke_vlm(
     facts: dict[str, Any] = {
         "model": model, "family": "vlm", "api": row["api"], "request_path": steps[0]["path"],
     }  # fmt: skip
-    warnings: list[str] = []
+    warnings: list[str] = list(switched or [])
     answers: dict[str, tuple[bool, dict[str, Any], str, int, str]] = {}
     latency = 0.0
     for step in steps:

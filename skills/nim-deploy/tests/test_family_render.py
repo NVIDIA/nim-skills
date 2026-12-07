@@ -148,7 +148,7 @@ def test_bionemo_has_no_user_flag_and_a_private_cache() -> None:
     assert 'mkdir -p "$HOME/.cache/nim/bionemo/golden"' in text
     assert '-v "$HOME/.cache/nim/bionemo/golden:/opt/nim/.cache"' in flags(text)
     assert "chmod" not in text and "0777" not in text
-    assert "-e NGC_API_KEY" not in text and "This run passes no credential." in text
+    assert "-e NGC_API_KEY" in text and "This run passes no credential." not in text  # optional, by name
     assert "--shm-size=16g" in text and "--ulimit" not in text
 
 

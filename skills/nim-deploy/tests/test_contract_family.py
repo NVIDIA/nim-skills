@@ -214,7 +214,7 @@ def test_the_openfold2_summary_marks_the_budget_provisional_and_the_cache_privat
     facts = summary_for({"image": "nvcr.io/nim/openfold/openfold2:2.7.0", "gpus": "device=5"})
     spec = facts["family_spec"]
     assert spec["startup"]["timeout_min"] == 45 and "not measured on an idle GPU" in spec["startup"]["note"]
-    assert spec["credentials"] == {"required": [], "any_of": [], "optional": [], "passed": "by name only"}
+    assert spec["credentials"] == {"required": [], "any_of": [], "optional": ["NGC_API_KEY"], "passed": "by name only"}
     assert facts["mounts"][0]["host"].startswith("~/.cache/nim/bionemo/") and "chmod" not in json.dumps(facts)
     assert not any("every local user" in line for line in spec["warnings"])
     assert spec["verified"] == "run"
@@ -290,7 +290,7 @@ def test_the_description_says_nims_and_is_not_longer_than_before() -> None:
     text = (SKILLS / "nim-deploy" / "SKILL.md").read_text(encoding="utf-8")
     description = re.search(r"^description:\s*(.*)$", text, re.M).group(1)  # type: ignore[union-attr]
     assert description.startswith("Deploys and verifies NVIDIA NIMs with") and "NIM LLMs" not in description
-    assert len(description) <= 305  # it was 305 before the families: it must not grow (the limit is 300)
+    assert len(description) <= 300  # the limit (it was 305 before the families)
     assert len(text) // 4 < 5000  # the quality gate's token count
 
 

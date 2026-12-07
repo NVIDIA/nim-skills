@@ -214,7 +214,7 @@ def test_smoke_bionemo_openfold2_ok(capsys: pytest.CaptureFixture[str]) -> None:
     facts = payload["facts"]
     assert code == 0 and facts["smoke_checks"] == {"predict": "pass"} and facts["smoke_level"] == "request"
     assert facts["model"] == "openfold2" and facts["family"] == "bionemo" and facts["api"] == "bionemo-rest"
-    assert any("public page" in line for line in facts["warnings"])  # the request is from the docs, not run by us
+    assert not any("public page" in line for line in facts["warnings"])  # the request was run live on 2.5.0
 
 
 def test_smoke_model_is_the_short_name_for_bionemo(capsys: pytest.CaptureFixture[str]) -> None:

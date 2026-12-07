@@ -73,7 +73,8 @@ docker run inputs (required: image; a model-free image also needs model_path and
                      nvidia/Nemotron-3.5-Embed-1B-BF16 (the image holds none)
   precision          NIM_ENGINE_PRECISION of a native NeMo Retriever, e.g. fp16
   bind_address       127.0.0.1 (default for a non-LLM NIM: its API has no authentication) or
-                     0.0.0.0 (every interface; the summary says so)
+                     0.0.0.0 (every interface; the summary says so); a chat NIM publishes on
+                     every interface unless you set 127.0.0.1
   cache_mode         private (default) | world_writable: only a BioNeMo NIM that cannot write to
                      a private cache folder needs the second; the summary says so
   download_provider  hf | ngc: NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER of a native NeMo Retriever
@@ -336,6 +337,13 @@ def _restart(inputs: dict[str, Any], model_free: bool, plan: dict[str, Any] | No
     return restart
 
 
+def restart_for(inputs: dict[str, Any]) -> str:
+    """The `--restart` policy `render_text` puts in the script for these inputs (the approval
+    summary reads this, so the user approves the policy that runs). Raises RenderError."""
+    plan = families.docker_plan(inputs)
+    return _restart(inputs, is_model_free(inputs.get("image"), inputs), plan)
+
+
 def _guard(mount: dict[str, str]) -> str:
     """The script line that stops before `docker run` when a mounted folder is gone."""
     what = {"model": "model folder", "weights": "weights folder", "output": "output folder"}
@@ -404,6 +412,8 @@ def render_text(inputs: dict[str, Any]) -> str:
     guards: list[str] = []
     for mount in entries[1:]:  # the cache is the first entry
         problem = modelsource.mount_problem(mount["host"], must_exist=False)
+        if problem is None and (":" in mount["host"] or any(ord(c) < 32 for c in mount["host"])):
+            problem = "a folder path cannot hold a colon or a control character (it would change the -v spec)"
         if problem:
             raise nd.ModelInputError(
                 "model_source_invalid",
@@ -415,7 +425,8 @@ def render_text(inputs: dict[str, Any]) -> str:
         spec = shlex.quote(f"{mount['host']}:{mount['container']}:{mount['mode']}")
         flags.append(f"-v {spec}")
         guards.append(_guard(mount))
-    bind = f"{plan['bind']}:" if plan and plan["bind"] else ""
+    chosen = plan["bind"] if plan else families.legacy_bind(inputs)
+    bind = f"{chosen}:" if chosen else ""
     flags += [f"-p {bind}{port}:{container_port}", f"--restart {restart}"]
     flags.append(shlex.quote(image))
     flags += [shlex.quote(arg) for arg in nd.parse_extra_args(inputs.get("extra_args"))]
@@ -446,7 +457,7 @@ def render_text(inputs: dict[str, Any]) -> str:
                 'found=1; break; fi; done'
             )
             lines.append(f'[ -n "$found" ] || {{ echo "export one of: {listed}" >&2; exit 1; }}')
-    if pass_hf_token:
+    if pass_hf_token and "HF_TOKEN" in env:  # a family that names HF_TOKEN in an any_of group picks it there
         lines.append(': "${HF_TOKEN:?export HF_TOKEN before running this script}"')
     make = f"mkdir -m {plan['mkdir_mode']} -p" if plan and plan["mkdir_mode"] else "mkdir -p"
     lines += [f"{make} {cache['dir']}", *guards, "docker run -d \\"]

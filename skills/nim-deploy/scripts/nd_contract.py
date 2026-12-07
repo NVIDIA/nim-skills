@@ -92,15 +92,6 @@ def _source_kind(inputs: dict[str, Any]) -> str:
         return "hf"
 
 
-def _hf_token_wanted(inputs: dict[str, Any]) -> bool:
-    import nd_state as ns
-
-    try:
-        return ns.flag(inputs.get("pass_hf_token", False))
-    except ValueError:
-        return False
-
-
 def required_keys(inputs: dict[str, Any]) -> dict[str, list]:
     """Credential NAMES a Docker run needs: {required, any_of, optional}; never values.
 
@@ -109,6 +100,8 @@ def required_keys(inputs: dict[str, Any]) -> dict[str, list]:
     `pass_hf_token`. A NeMo Retriever, BioNeMo or other NIM takes its names from the family table
     (`families.keys`: a native retriever needs one of HF_TOKEN or NGC_API_KEY unless `weights_dir`
     is set; an `any_of` group passes only the first name that is set)."""
+    import nd_state as ns
+
     required: list[str] = []
     optional: list[str] = []
     model_free = modelsource.is_model_free(inputs.get("image"), inputs)
@@ -119,7 +112,7 @@ def required_keys(inputs: dict[str, Any]) -> dict[str, list]:
             required.append("NGC_API_KEY")
     else:
         required.append("NGC_API_KEY")
-    if _hf_token_wanted(inputs):
+    if ns.hf_token_wanted(inputs):
         optional.append("HF_TOKEN")
     return {"required": required, "any_of": [], "optional": optional}
 

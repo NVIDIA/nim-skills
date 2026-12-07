@@ -264,6 +264,7 @@ SAMPLES = {
     "retriever-weights-credential": "Error: resolve model path: MODEL_PATH=/model/embed is not "
     "populated and downloading org/Example-Embed requires HF_TOKEN or NGC_API_KEY",
     "bio-workspace-permission": "PermissionError: [Errno 13] Permission denied: '/opt/nim/workspace'",
+    "ngc-weights-auth": "ManifestDownloadError: Error downloading manifest: Authentication Error",
     "first-start-still-building": "INFO registered 5 alphafold2 pTM models",
 }
 # Lines that look close to a model-free rule and must not match it.
@@ -282,6 +283,7 @@ NEGATIVE_SAMPLES = {
     "stale-cache-manifest": "INFO reusing the cached manifest for this model",
     "retriever-weights-credential": "INFO model path /model/embed is populated",
     "bio-workspace-permission": "INFO workspace folder /opt/nim/workspace is writable",
+    "ngc-weights-auth": "INFO downloading the manifest with the NGC key",
     "first-start-still-building": "INFO registered 5 request handlers",
 }
 

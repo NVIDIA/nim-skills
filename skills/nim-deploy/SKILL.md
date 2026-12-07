@@ -1,6 +1,6 @@
 ---
 name: nim-deploy
-description: Deploys and verifies NVIDIA NIMs with Docker, Helm (nim-llm) or the NIM Operator. Use when someone asks to deploy, render, apply, check, troubleshoot, stop or clean up a NIM image on a GPU host or Kubernetes cluster, or asks to free GPUs on such a host by stopping, killing or removing what uses them.
+description: Deploys and verifies NVIDIA NIMs with Docker, Helm (nim-llm) or the NIM Operator. Use when someone asks to deploy, render, apply, check, troubleshoot, stop or clean up a NIM image on a GPU host or Kubernetes cluster, or asks to free GPUs on that host by stopping, killing or removing what uses them.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

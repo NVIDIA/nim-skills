@@ -384,6 +384,8 @@ def instruction(state: dict[str, Any], rolling_back: bool = False) -> str:
             " For a model-free run show model_source, mounts, engine_args, pin, fit, warnings, "
             "env_unreviewed and the credentials by name."
         )
+    if families.ignored_inputs(nd.run_inputs(state)):
+        text += " Show `warnings`: an input the user set is not used by this run."
     if family_of(state) != "llm":
         text += (
             " For a non-LLM NIM show family_spec and every warnings line; a health_only smoke "
@@ -508,6 +510,18 @@ USER_TEXT = {
 PUBLIC_PAGE_WARNING = "taken from the NIM's public page, not run by the skill authors"
 
 
+def restart_summary(state: dict[str, Any], inputs: dict[str, Any], plan: Any, row: dict[str, Any]) -> str:
+    """The restart policy of the run. On Docker it comes from the function that renders the
+    script (a model-free run has its own default), so it equals the script's `--restart`."""
+    make = getattr(runners.runner_of(state), "restart_for", None) if state["target"] == "docker" else None
+    if make is not None:
+        try:
+            return make(inputs)
+        except ValueError:  # RenderError: the render step refuses this input before approval
+            pass
+    return inputs.get("restart") or (plan["restart"] if plan else row["restart"])
+
+
 def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     """The `family_spec` block of the approval summary for a NIM that is not a catalog LLM: what
     this family needs, so the user sees every flag that differs from an LLM start before the
@@ -587,7 +601,7 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
         "target": row["target"],
         "shm": plan["shm"] if plan else row["shm"],
         "ulimits": plan["ulimits"] if plan else [],
-        "restart": inputs.get("restart") or (plan["restart"] if plan else row["restart"]),
+        "restart": restart_summary(state, inputs, plan, row),
         "publish": publish,
         "weights_source": weights,
         "verified": row["verified"],
@@ -755,6 +769,7 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         "startup": startup_summary(state),
         **({"model_free": model_free_summary(state)} if is_model_free(state) else {}),
         **({"family_spec": family_spec(state)} if family_of(state) != "llm" else {}),
+        **({"warnings": ignored} if (ignored := families.ignored_inputs(nd.run_inputs(state))) else {}),
         "handoff": handoff.summary(state),
         "objects": describe_objects(state, artifacts),
         "artifacts": [

@@ -56,7 +56,7 @@ interface: this API has no authentication".
   download. The served id is the Hugging Face id: `verify.py` reads it from `/v1/models`.
 - Smoke: `POST /v1/embeddings` with `input_type` query, or `POST /v1/ranking` with a query and three
   passages. A 404 or 405 is `wrong_route` (the family may be wrong). `GET /v1/metadata` has no
-  profile field here: `profile_check` is `not_applicable`.
+  profile field here: after a select hand-off `profile_check` is `not_applicable` (a hand-built run has none).
 
 ## NeMo Retriever 1.x (Triton images such as `llama-nemotron-embed-300m-v2`)
 They list profiles, key on `NGC_API_KEY`, and cache at `/opt/nim/.cache` as the LLM images do. Their
@@ -69,7 +69,7 @@ A NIM's row is keyed by its NGC repository. Rows (the first start of each row wa
 
 | NIM | key | shm, ulimits | smoke request | budget |
 |---|---|---|---|---|
-| `openfold/openfold2` | none | 16g | one authored sequence to `predict-structure-from-msa-and-template` (from the public page; its first success on this version is not recorded) | 45 min, provisional |
+| `openfold/openfold2` | optional `NGC_API_KEY` | 16g | one authored sequence to `predict-structure-from-msa-and-template` (run live on image 2.5.0: HTTP 200 with a structure in 0.9 to 1.6 s) | 45 min, provisional |
 | `mit/boltz2` | `NGC_API_KEY` | 16g; `output_dir` mounts at `/opt/nim/output` | one authored sequence to `/biology/mit/boltz2/predict` (public page, not run) | 60 min |
 | `nvidia/genmol` | `NGC_API_KEY` | 2g, `memlock=-1`, `stack=67108864` | `/generate` with one authored masked fragment (public page, not run) | 30 min |
 | any other | optional `NGC_API_KEY` | 16g | none: the result is `health_only` | 60 min |
@@ -85,9 +85,30 @@ A NIM's row is keyed by its NGC repository. Rows (the first start of each row wa
   as under 3 minutes; one start shared its GPU with another job). If ready takes long and no error
   appears, check `nvidia-smi` for another job (triage rule `first-start-still-building`). A wait is
   `ceil(minutes x 60 / 480)` calls of `verify.py ready`: 6 for 45 minutes. Do not stop at the third.
+- OpenFold2 takes `NGC_API_KEY` as an optional key: it is passed by name only when it is set in the
+  shell that runs the script, and a start without it stays allowed. Image 2.7.0 downloaded its
+  weights without a key; image 2.5.0 with an empty cache folder and no key exited after about 5
+  seconds with `Error downloading manifest: Authentication Error` (triage rule `ngc-weights-auth`:
+  export `NGC_API_KEY` by name, or mount a cache folder that already holds the weights with
+  `cache_dir`). With the weights in the cache folder, 2.5.0 was ready in 83 seconds.
 - `/v1/models` is optional here: ready is HTTP 200 on the health route; the smoke result names the
   NIM short name (`openfold2`) as its model. Other NIMs' flags known from public pages are not wired:
   MolMIM's key `NGC_CLI_API_KEY`, Evo 2's two GPUs and `NIM_VARIANT`, DiffDock's ulimits.
+
+### Before you start a BioNeMo NIM
+- Read the NIM's Prerequisites page and compare its minimum driver with the host driver (the
+  environment file of nim-select has `driver_version`; `nvidia-smi` shows it). Say the result.
+- Tell the user before applying, and say what was seen: OpenFold2 image 2.7.0 on a host driver of
+  580.126 built 3 of its 5 per-model processors in about 2 minutes and then logged nothing for hours,
+  with the GPU 100 percent busy and its memory flat, also on a second and on an idle GPU. Its page
+  names a minimum driver of 590.44.01 (also for 2.5.0 and 2.6.0). The cause is not confirmed. Image
+  2.5.0 on the same host was ready in 83 seconds, so an older tag can work.
+- The health path is `/v1/health/ready` only. `/v2/health/ready` answered 500: never use it.
+- Every BioNeMo start logs an INFO record "TagsBasedProfileSelector not able to find the profile: No
+  matching profiles were found" and then "ManifestProfileSelector compatible profile selected". It is
+  not an error, and triage ignores INFO records for `profile-not-found`.
+- A start that stops logging after the `processor built` lines, with the GPU busy and its memory
+  flat, is not a slow start once about 15 minutes have passed on an idle GPU: check the driver first.
 
 ## Vision-language
 Smoke sends three requests: text, an image (a generated 64 by 64 PNG) and a text-only twin. It
@@ -118,7 +139,8 @@ NOT VERIFIED: only the text request was sent." Helm and the Operator stay availa
 
 ## Kubernetes
 Helm is refused for these families (`helm_chart_not_supported`) and the NIM Operator too
-(`family_target_unsupported`): the nim-llm chart values do not fit them, and a native retriever needs
+(`family_target_unsupported`), already by `nimdeploy.py new` (before it asks for any input of that
+target) and again by the renderer: the nim-llm chart values do not fit them, and a native retriever needs
 the `/model` mount that path does not render. Docker is the verified path. `other` is refused only
 when the family came from the user, the select file or a label; a guess from the name gives a
 warning. Say what is missing: a `/model` mount and the NIM's own manifest.

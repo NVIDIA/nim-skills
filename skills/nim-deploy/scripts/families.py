@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import modelsource
+import nd_state as ns
 from nd_render import ModelInputError, RenderError, flag_input
 
 FAMILIES = ("llm", "vlm", "embedding", "reranking", "bionemo", "other")
@@ -245,9 +246,9 @@ ROWS: dict[str, dict[str, Any]] = {
 BIONEMO_ROWS: dict[str, dict[str, Any]] = {
     "openfold/openfold2": {
         "smoke": "bionemo.openfold2", "smoke_timeout_s": 300, "startup_minutes": 45,
-        "keys": {"required": [], "any_of": [], "optional": []}, "verified": "run",
+        "keys": {"required": [], "any_of": [], "optional": ["NGC_API_KEY"]}, "verified": "run",
         "smoke_text": "POST /biology/openfold/openfold2/predict-structure-from-msa-and-template "
-        "with one authored sequence", "level_expected": "request", "request_verified": "docs",
+        "with one authored sequence", "level_expected": "request", "request_verified": "run",
     },
     "mit/boltz2": {
         "smoke": "bionemo.boltz2", "smoke_timeout_s": 420, "startup_minutes": 60,
@@ -273,10 +274,6 @@ IMAGE_FAILS_AS_HOST_USER = (
     "this family's image fails with a host user (recorded start: permission denied under "
     "/opt/nim/workspace)"
 )
-
-
-def _hf_token_wanted(inputs: dict[str, Any]) -> bool:
-    return str(inputs.get("pass_hf_token", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 def spec(family: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -306,8 +303,9 @@ def spec(family: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
             row["keys"]["any_of"] = []
     if row["keys"]["any_of"] and str(inputs.get("weights_dir") or "").strip():
         row["keys"]["any_of"] = []
-    if row["profile"] == "listed" and _hf_token_wanted(inputs) and "HF_TOKEN" not in row["keys"]["optional"]:
-        row["keys"]["optional"].append("HF_TOKEN")
+    named = row["keys"]["optional"] + [name for group in row["keys"]["any_of"] for name in group]
+    if ns.hf_token_wanted(inputs) and "HF_TOKEN" not in named:
+        row["keys"]["optional"].append("HF_TOKEN")  # asked for by the user, so passed by name
     row.update(family=family, protocol=kind or None, protocol_how=how, nim_name=nim,
                row=nim if found else None)  # fmt: skip
     return row
@@ -342,6 +340,38 @@ def _bind(inputs: dict[str, Any], row: dict[str, Any]) -> str | None:
     if value not in BIND_ADDRESSES:
         raise RenderError("bind_address must be 127.0.0.1 or 0.0.0.0")
     return value
+
+
+LLM_IGNORED = ("engine_model_name", "precision", "weights_dir", "output_dir", "download_provider", "cache_mode")
+
+
+def legacy_bind(inputs: dict[str, Any]) -> str | None:
+    """The bind address of a run that has no family plan (a catalog LLM or VLM, a model-free run):
+    None (every interface, as before) unless the user set `bind_address`. Raises RenderError."""
+    value = str(inputs.get("bind_address") or "").strip()
+    if not value:
+        return None
+    if value not in BIND_ADDRESSES:
+        raise RenderError("bind_address must be 127.0.0.1 or 0.0.0.0")
+    return value
+
+
+def ignored_inputs(inputs: dict[str, Any]) -> list[str]:
+    """One warning for each input that is set but that the plan of this run does not use: the
+    inputs of a non-LLM family on a run that renders the chat start (llm, vlm, model-free), and
+    `output_dir` on a family that has no output folder. Never silent: the user asked for it."""
+    family, _ = detect(inputs)
+    free = modelsource.is_model_free(inputs.get("image"), inputs)
+    if family in ("llm", "vlm") or free:
+        kind = "model-free" if free else f"{family}"
+        names = [key for key in LLM_IGNORED if str(inputs.get(key) or "").strip()]
+        hint = "" if free else (
+            "; if this is not a chat NIM, set family=embedding, reranking, bionemo or other")
+        return [f"{key} is ignored for a {kind} NIM: nothing in the start uses it{hint}" for key in names]
+    row = spec(family, inputs)
+    if str(inputs.get("output_dir") or "").strip() and not row["output_container"]:
+        return [f"output_dir is ignored for a {family} NIM: it has no output folder"]
+    return []
 
 
 def _engine_env(inputs: dict[str, Any], row: dict[str, Any]) -> list[tuple[str, str]]:
@@ -442,18 +472,23 @@ def refusal(family: str, target: str, how: str) -> tuple[str, str, str] | None:
         return None
     if family == "other" and how not in ("input", "label"):
         return None
+    article = "an" if family[0] in "aeiou" else "a"
+    wrong = (
+        f" If the {how} gave the wrong family, set family=llm (or vlm) and render again."
+        if how in ("name", "label") else ""
+    )
     if target == "helm":
         return (
             "helm_chart_not_supported",
-            f"the nim-llm chart values do not fit a {family} NIM",
+            f"the nim-llm chart values do not fit {article} {family} NIM",
             "Use Docker (the verified path for this family), or the NIM's own chart from its "
-            "docs; it needs a /model mount and the NIM's own settings that this chart lacks",
+            "docs; it needs a /model mount and the NIM's own settings that this chart lacks." + wrong,
         )
     return (
         "family_target_unsupported",
         f"the NIM Operator path was not verified for the {family} family",
         "Use Docker, or ask the platform team for the NIM's own manifest; the Operator path "
-        "would need the /model mount and the NIM's own settings rendered",
+        "would need the /model mount and the NIM's own settings rendered." + wrong,
     )
 
 
@@ -711,6 +746,10 @@ def judge(row: dict[str, Any], step: dict[str, Any], status: int, payload: Any) 
         return False, {"status": status}, "bad_status"
     if name in ("text", "image", "twin", "chat"):
         return _judge_chat(payload)
+    if name == "request_file" and payload is None:
+        # the user's route may answer plain text or a PDB file (the reader keeps status 200 and
+        # no payload): HTTP 200 is all that is known, and the facts and a warning say so
+        return True, {"answer": "not_json"}, ""
     if not isinstance(payload, dict):
         return False, {"status": status}, "bad_response"
     if name == "embedding":
@@ -811,8 +850,8 @@ def _judge_predict(row: dict[str, Any], payload: dict[str, Any]) -> tuple[bool, 
 # --- the request file -----------------------------------------------------------------------
 
 CREDENTIAL_SHAPES = re.compile(
-    r"nvapi-|hf_[A-Za-z0-9]{8,}|glpat-|ghp_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{8,}"
-    r"|AKIA[0-9A-Z]{16}|(?i:bearer)\s"
+    r"(?<![A-Za-z0-9])(?:nvapi-|glpat-|hf_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{8,})"
+    r"|AKIA[0-9A-Z]{16}|(?i:(?:^|[\s:=\"'])bearer\s+[A-Za-z0-9._~+/=-]{8,})"
 )
 ROUTE = re.compile(r"^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 MAX_REQUEST_FILE = 1 << 20
@@ -826,17 +865,25 @@ def _fail(message: str) -> ModelInputError:
     )  # fmt: skip
 
 
-def _string_values(node: Any, depth: int = 0) -> list[str]:
-    """Every string VALUE under `node` (key names are never tested)."""
-    if depth > 32:
-        return []
-    if isinstance(node, str):
-        return [node]
-    if isinstance(node, dict):
-        return [text for value in node.values() for text in _string_values(value, depth + 1)]
-    if isinstance(node, list):
-        return [text for value in node for text in _string_values(value, depth + 1)]
-    return []
+MAX_BODY_DEPTH = 32
+
+
+def _string_values(node: Any) -> list[str]:
+    """Every string VALUE under `node` (key names are never tested), walked with an explicit stack
+    so that no depth hides a value. Raises ModelInputError for a body nested deeper than
+    MAX_BODY_DEPTH levels: such a body is refused before anything is sent."""
+    found: list[str] = []
+    stack: list[tuple[Any, int]] = [(node, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, (dict, list)):
+            if depth >= MAX_BODY_DEPTH:
+                raise _fail(f"the body is nested deeper than {MAX_BODY_DEPTH} levels")
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+    return found
 
 
 def check_request_file(path: str) -> dict[str, Any]:
@@ -865,6 +912,8 @@ def check_request_file(path: str) -> dict[str, Any]:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise _fail("the request file is not JSON") from None
+    except (RecursionError, MemoryError):  # a file of 100,000 '[' is under 1 MiB
+        raise _fail("the request file is nested too deeply to read") from None
     if not isinstance(data, dict):
         raise _fail("the request file is not a JSON object")
     route, body, timeout = data.get("path"), data.get("body"), data.get("timeout_s", 120)
