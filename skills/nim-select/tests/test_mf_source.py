@@ -17,7 +17,7 @@ from typing import Any
 import mf_source as mfs
 import ns_common as ns
 import pytest
-from ns_testkit import fixture_json, hf_root, hf_routes, serve
+from ns_testkit import fixture_json, hf_config_path, hf_root, hf_routes, serve
 
 QWEN = "Qwen/Qwen3-0.6B"
 
@@ -319,7 +319,7 @@ def test_hub_urls_are_fixed_and_carry_no_credentials(monkeypatch: pytest.MonkeyP
     with serve(hf_routes(QWEN)) as fake:
         monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
         model = mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
-        assert fake.requests == [f"/api/models/{QWEN}?blobs=true", f"/{QWEN}/raw/main/config.json"]
+        assert fake.requests == [f"/api/models/{QWEN}?blobs=true", hf_config_path(QWEN)]
         assert model.repo == QWEN and model.config is not None
         for headers in fake.headers:
             lowered = {k.lower(): v for k, v in headers.items()}
@@ -381,7 +381,7 @@ def test_hub_status_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
     # a model record, then a config.json that is a 401 (gated), a 404, or not JSON
     non_finite = ((200, '{"x": NaN}'), "non_finite")
     for answer, problem in (((401, "x"), "gated"), ((404, "x"), "missing"), ((200, "<b>"), "not_json"), non_finite):
-        routes = {f"/api/models/{QWEN}": (200, info), f"/{QWEN}/raw/main/config.json": answer}
+        routes = {f"/api/models/{QWEN}": (200, info), hf_config_path(QWEN): answer}
         with serve(routes) as fake:
             monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
             model = mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
@@ -416,7 +416,6 @@ def test_lowercase_id_is_canonicalized_in_one_hop(monkeypatch: pytest.MonkeyPatc
     canonical = hf_routes(QWEN)
     routes = {
         "/api/models/qwen/qwen3-0.6b?blobs=true": (307, f"/api/models/{QWEN}?blobs=true"),
-        "/qwen/qwen3-0.6b/raw/main/config.json": (307, f"/{QWEN}/raw/main/config.json"),
         **canonical,
     }
     with serve(routes) as fake:
@@ -620,6 +619,20 @@ def test_read_local_index_total_size_fallback(tmp_path: Path) -> None:
     assert mfs.read_local(str(folder)).index_total_size is None
 
 
+def test_read_local_index_shard_names(tmp_path: Path) -> None:
+    folder = make_model(tmp_path / "m", {}, {"a": 1})
+    index = folder / "model.safetensors.index.json"
+    index.write_text('{"weight_map": {"a": "s-1.safetensors", "b": "s-2.safetensors", "c": "s-1.safetensors"}}')
+    assert mfs.read_local(str(folder)).index_shards == ["s-1.safetensors", "s-2.safetensors"]
+    index.write_text('{"weight_map": {"a": "s-1.safetensors", "b": 7}}')  # a value that is no name is a missing shard
+    assert mfs.read_local(str(folder)).index_shards == ["", "s-1.safetensors"]
+    for text in ('{"weight_map": {}}', '{"weight_map": []}', '{"metadata": {}}', "not json"):
+        index.write_text(text)
+        assert mfs.read_local(str(folder)).index_shards is None
+    index.unlink()
+    assert mfs.read_local(str(folder)).index_shards is None
+
+
 def test_read_local_bin_only(tmp_path: Path) -> None:
     folder = make_model(tmp_path / "m", {"pytorch_model.bin": 500}, {"a": 1})
     sizes = {s["rfilename"]: s["size"] for s in mfs.read_local(str(folder)).siblings}
@@ -692,7 +705,10 @@ def test_a_weight_file_is_never_opened(tmp_path: Path, monkeypatch: pytest.Monke
     assert opened == ["config.json"]
 
 
-def test_a_record_for_another_repository_is_refused_unless_a_redirect_came_first(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_record_for_another_repository_is_refused_even_after_a_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record must name the repository asked for, up to case: a direct answer for another
+    repository, and a redirect to another repository (a renamed or an unrelated one), are both
+    `hf_bad_response`, and the other repository's config.json is never requested."""
     info = {**fixture_json("hf", "Qwen__Qwen3-0.6B.info.json"), "id": "Evil/Other"}
     routes = {f"/api/models/{QWEN}": (200, info), "/Evil/Other/raw/main/config.json": (200, {"x": 1})}
     with serve(routes) as fake:
@@ -700,7 +716,7 @@ def test_a_record_for_another_repository_is_refused_unless_a_redirect_came_first
         with pytest.raises(ns.ScriptError) as raised:
             mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
     assert raised.value.code == "hf_bad_response" and fake.requests == [f"/api/models/{QWEN}?blobs=true"]
-    # a renamed repository answers a redirect: that id is accepted
+    # a redirect to another repository is not followed: no request goes to the target
     renamed = {
         f"/api/models/{QWEN}?blobs=true": (301, "/api/models/New/Name?blobs=true"),
         "/api/models/New/Name?blobs=true": (200, {**info, "id": "New/Name"}),
@@ -708,8 +724,88 @@ def test_a_record_for_another_repository_is_refused_unless_a_redirect_came_first
     }
     with serve(renamed) as fake:
         monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+        with pytest.raises(ns.ScriptError) as raised:
+            mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
+    assert raised.value.code == "hf_bad_response" and fake.requests == [f"/api/models/{QWEN}?blobs=true"]
+    # a redirect to the canonical spelling is followed, but its record must still name that
+    # repository: a redirect that lands on a record for another repository is refused
+    lying = {
+        "/api/models/qwen/qwen3-0.6b?blobs=true": (307, f"/api/models/{QWEN}?blobs=true"),
+        f"/api/models/{QWEN}?blobs=true": (200, {**info, "id": "Evil/Other"}),
+    }
+    with serve(lying) as fake:
+        monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+        with pytest.raises(ns.ScriptError) as raised:
+            mfs.HubClient().fetch(mfs.parse_source("hf://qwen/qwen3-0.6b"))
+    assert raised.value.code == "hf_bad_response" and len(fake.requests) == 2
+    # a case-only difference in the record's own id is the canonical spelling
+    with serve({**hf_routes(QWEN), "/api/models/qwen/qwen3-0.6b?blobs=true": (200, fixture_json("hf", "Qwen__Qwen3-0.6B.info.json"))}) as fake:
+        monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+        model = mfs.HubClient().fetch(mfs.parse_source("hf://qwen/qwen3-0.6b"))
+    assert model.repo == QWEN and model.corrected_from == "qwen/qwen3-0.6b"
+
+
+def test_a_redirect_to_another_repository_is_not_followed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one hop of a redirect names the same repository up to case, on both routes."""
+    for shape_location in (
+        "/api/models/Evil/Other?blobs=true",
+        "/api/models/Evil/Other",
+    ):
+        with serve({"*": (307, shape_location)}) as fake:
+            monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+            with pytest.raises(ns.ScriptError) as raised:
+                mfs.HubClient().fetch(mfs.parse_source("hf://qwen/qwen3-0.6b"))
+        assert raised.value.code == "hf_bad_response" and len(fake.requests) == 1
+    client = mfs.HubClient()
+    sha = "0" * 40
+    assert client._route(f"/qwen/qwen3-0.6b/raw/{sha}/config.json", "config", sha, "Qwen/Qwen3-0.6B") == f"/qwen/qwen3-0.6b/raw/{sha}/config.json"
+    assert client._route(f"/Evil/Other/raw/{sha}/config.json", "config", sha, "Qwen/Qwen3-0.6B") is None
+    assert client._route("/api/models/Evil/Other", "info", "main", "Qwen/Qwen3-0.6B") is None
+    assert client._route("/api/models/QWEN/qwen3-0.6b", "info", "main", "Qwen/Qwen3-0.6B") == "/api/models/QWEN/qwen3-0.6b?blobs=true"
+
+
+def test_config_is_read_at_the_commit_the_record_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If `main` moves between the two requests, the config must still be the one of the commit
+    whose file sizes were read: it is requested by the record's validated sha, never by `main`."""
+    info = fixture_json("hf", "Qwen__Qwen3-0.6B.info.json")
+    sha = info["sha"]
+    old = fixture_json("hf", "Qwen__Qwen3-0.6B.config.json")
+    moved = {**old, "num_hidden_layers": 1}
+    routes = {
+        f"/api/models/{QWEN}?blobs=true": (200, info),
+        f"/{QWEN}/raw/main/config.json": (200, moved),  # the branch moved
+        f"/{QWEN}/raw/{sha}/config.json": (200, old),
+    }
+    with serve(routes) as fake:
+        monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
         model = mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
-    assert model.repo == "New/Name" and model.corrected_from == QWEN
+    assert model.config == old and model.pinned is True
+    assert fake.requests[1] == f"/{QWEN}/raw/{sha}/config.json"
+    # a revision named in the source is replaced by the commit too (a branch or tag can move)
+    revision = {
+        f"/api/models/{QWEN}/revision/dev?blobs=true": (200, info),
+        f"/{QWEN}/raw/dev/config.json": (200, moved),
+        f"/{QWEN}/raw/{sha}/config.json": (200, old),
+    }
+    with serve(revision) as fake:
+        monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+        model = mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}:dev"))
+    assert model.config == old and model.pinned
+
+
+def test_without_a_commit_the_two_answers_are_not_one_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    info = {k: v for k, v in fixture_json("hf", "Qwen__Qwen3-0.6B.info.json").items() if k != "sha"}
+    config = fixture_json("hf", "Qwen__Qwen3-0.6B.config.json")
+    with serve({f"/api/models/{QWEN}?blobs=true": (200, info), f"/{QWEN}/raw/main/config.json": (200, config)}) as fake:
+        monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+        model = mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
+    assert model.sha is None and model.pinned is False and model.config == config
+    # a full commit hash in the source is an immutable revision even when the record has no sha
+    pin = "a" * 40
+    with serve({f"/api/models/{QWEN}/revision/{pin}?blobs=true": (200, info), f"/{QWEN}/raw/{pin}/config.json": (200, config)}) as fake:
+        monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
+        model = mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}:{pin}"))
+    assert model.pinned is True and model.config == config
 
 
 def test_a_request_that_drips_is_stopped_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -720,3 +816,36 @@ def test_a_request_that_drips_is_stopped_at_the_deadline(monkeypatch: pytest.Mon
             mfs.HubClient().fetch(mfs.parse_source(f"hf://{QWEN}"))
     assert (raised.value.code, raised.value.exit_code) == ("hf_unreachable", 4)
     assert "did not answer within 0.3 s" in raised.value.message
+
+
+@pytest.mark.parametrize(
+    "secret_source",
+    [
+        "https://example.com/model?token=SECRETTOKEN123",
+        "hf://org/model?access_token=SECRETTOKEN123",
+        "hf://org/model@SECRETTOKEN123",
+        "s3://SECRETTOKEN123:key@bucket/k",
+        "SECRETTOKEN123://x/y",
+        "ftp://SECRETTOKEN123.example.com/model",
+        "ngc://org/SECRETTOKEN123",
+        "hf://SECRETTOKEN123",
+        "-SECRETTOKEN123",
+        "x/y/SECRETTOKEN123",
+    ],
+)
+def test_a_refused_source_is_never_echoed(secret_source: str) -> None:
+    """A pasted URL may carry a credential: the error says the reason and the accepted forms,
+    never the source (clipping is not redaction)."""
+    with pytest.raises(ns.ScriptError) as info:
+        mfs.parse_source(secret_source)
+    error = info.value
+    assert error.code == "model_source_invalid" and error.fix
+    assert "SECRETTOKEN123" not in f"{error.message} {error.fix} {error}"
+
+
+def test_a_relative_path_error_does_not_echo_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "SECRETDIR" / "model").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ns.ScriptError) as info:
+        mfs.parse_source("SECRETDIR/model")
+    assert "SECRETDIR" not in info.value.message and info.value.code == "model_source_relative_path"

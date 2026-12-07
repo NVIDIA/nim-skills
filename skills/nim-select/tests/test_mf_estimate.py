@@ -520,3 +520,58 @@ def test_a_width_that_does_not_divide_by_tp_is_refused() -> None:
         {**base, "intermediate_size": 1025, "quantization_config": {"quant_method": "fp8", "weight_block_size": [128, 128]}}
     )
     assert est.tp_ok(fp8, 8) != []
+
+
+@pytest.mark.parametrize("key", ["text_config", "llm_config", "language_config"])
+def test_quantization_is_read_from_the_nested_text_model(key: str) -> None:
+    """A multimodal checkpoint keeps its language model (and its quantization) under text_config,
+    llm_config or language_config: an unsupported method there is never read as plain bf16."""
+    base = small_config()
+    nested = {k: v for k, v in base.items() if k != "quantization_config"}
+    unsupported = {**nested, "quantization_config": {"quant_method": "bitsandbytes"}}
+    config = {"model_type": "wrapper", key: unsupported}
+    f = est.facts_from_config(config)
+    assert f.precision == "unknown_quant" and any("quantization" in u for u in f.unknown)
+    result = run_config(config, 1, 80.0)
+    assert result["verdict"] == "unknown" and result["confidence"] == "none"
+    awq = {"model_type": "wrapper", key: {**nested, "quantization_config": {"quant_method": "awq", "group_size": 128}}}
+    assert est.facts_from_config(awq).precision == "int4_awq"
+    assert est.detect_quant(awq, None)[0] == "int4_awq"
+
+
+def test_an_outer_quantization_config_wins_over_the_nested_one() -> None:
+    nested = {"num_hidden_layers": 2, "hidden_size": 64, "num_attention_heads": 4,
+              "quantization_config": {"quant_method": "bitsandbytes"}}  # fmt: skip
+    outer = {"text_config": nested, "quantization_config": {"quant_method": "awq", "group_size": 64}}
+    assert est.detect_quant(outer, None)[:2] == ("int4_awq", 64)
+    assert est.detect_quant({"text_config": nested}, None)[0] == "unknown_quant"
+
+
+def local_data(files: dict[str, int], shards: list[str] | None, total: int | None = None) -> est.ModelData:
+    siblings = [{"rfilename": name, "size": size} for name, size in files.items()]
+    return est.ModelData(siblings, None, total, small_config(), None, local=True, index_shards=shards)
+
+
+def test_a_partly_copied_local_checkpoint_is_not_sized_from_the_shards_present() -> None:
+    """The index names the shards; with one missing the folder cannot be loaded, so the sum of
+    the shards that are there is not its size: unknown, never fits."""
+    gib = 1024**3
+    names = [f"model-0000{i}-of-00004.safetensors" for i in range(1, 5)]
+    files = {n: 4 * gib for n in names[:3]}  # three of four copied: 12 GiB looks like a small model
+    result = est.estimate_model(local_data(files, names, 16 * gib), 1, 80.0)
+    assert result["verdict"] == "unknown" and result["confidence"] == "none" and result["best_tp"] is None
+    assert result["candidates"] == [] and "1 of the 4 weight files" in result["reasons"][0]
+    complete = est.estimate_model(local_data({n: 4 * gib for n in names}, names, 16 * gib), 1, 80.0)
+    assert complete["verdict"] == "fits" and complete["weights"]["bytes"] == 16 * gib
+    # no index: an unsharded checkpoint uses its file size; an index that lists one shard works too
+    single = est.estimate_model(local_data({"model.safetensors": 16 * gib}, None), 1, 80.0)
+    assert single["verdict"] == "fits"
+    one = est.estimate_model(local_data({"model.safetensors": 16 * gib}, ["model.safetensors"]), 1, 80.0)
+    assert one["verdict"] == "fits"
+    # nothing of the weights is there at all, and a shard in a sub-folder cannot be counted
+    assert est.estimate_model(local_data({}, names), 1, 80.0)["verdict"] == "unknown"
+    nested = est.estimate_model(local_data({"model.safetensors": gib}, ["sub/model.safetensors"]), 1, 80.0)
+    assert nested["verdict"] == "unknown"
+    # the check is for a local folder: a Hub record lists the files of the whole repository
+    hub = est.ModelData([{"rfilename": "model.safetensors", "size": 16 * gib}], None, None, small_config(), None, index_shards=names)
+    assert est.estimate_model(hub, 1, 80.0)["verdict"] == "fits"

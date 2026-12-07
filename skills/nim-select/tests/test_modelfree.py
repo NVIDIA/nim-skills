@@ -27,6 +27,7 @@ from ns_testkit import (
     TESTS,
     fixture,
     fixture_json,
+    hf_config_path,
     hf_root,
     hf_routes,
     lightning_routes,
@@ -68,8 +69,9 @@ def write_env(tmp_path: Path, env: dict[str, Any], name: str = "env.json") -> st
 def host_env(**changes: Any) -> dict[str, Any]:
     env = copy.deepcopy(json.loads(ENV.read_text(encoding="utf-8")))
     group = env["groups"][0]
-    group.update({k: v for k, v in changes.items() if k in group})
-    env.update({k: v for k, v in changes.items() if k not in group})
+    in_group = lambda k: k in group or k == "unknown_use"  # noqa: E731
+    group.update({k: v for k, v in changes.items() if in_group(k)})
+    env.update({k: v for k, v in changes.items() if not in_group(k)})
     return env
 
 
@@ -287,7 +289,7 @@ def test_hf_model_fits_and_hands_off() -> None:
     facts = golden()
     got = {k: v for k, v in run.facts.items()}
     assert got == facts
-    assert run.hub == [f"/api/models/{QWEN}?blobs=true", f"/{QWEN}/raw/main/config.json"]
+    assert run.hub == [f"/api/models/{QWEN}?blobs=true", hf_config_path(QWEN)]
     assert not [p for p in run.ngc if "/nim/metadata" in p]  # no Metadata API call, ever
     assert run.facts["metadata"] == "not_applicable"
     assert run.facts["images_considered"][0]["metadata"] == "not_applicable"
@@ -377,14 +379,33 @@ def test_sglang_handoff_is_args_mode() -> None:
 
 
 def test_sglang_hands_off_only_tp() -> None:
-    run = mf(
-        f"hf://{QWEN}", "--engine", "sglang", "--max-model-len", "8192", "--gpu-memory-utilization", "0.8",
-        "--kv-cache-dtype", "fp8", "--need-lora", repos=(QWEN,),
-    )  # fmt: skip
+    run = mf(f"hf://{QWEN}", "--engine", "sglang", "--tensor-parallel-size", "2", repos=(QWEN,))
     handoff = run.handoff
-    assert handoff is not None and handoff["engine_args"] == ["--tensor-parallel-size", "1"]
+    assert handoff is not None and handoff["engine_args"] == ["--tensor-parallel-size", "2"]
     assert (handoff["max_model_len"], handoff["gpu_memory_utilization"], handoff["kv_cache_dtype"]) == (None, None, None)
-    assert any("were used for the estimate only" in n for n in run.facts["notes"])
+    assert handoff["enable_lora"] is False
+
+
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [
+        (["--max-model-len", "8192"], "--max-model-len"),
+        (["--kv-cache-dtype", "fp8"], "--kv-cache-dtype"),
+        (["--gpu-memory-utilization", "0.8"], "--gpu-memory-utilization"),
+        (["--need-lora"], "--need-lora"),
+        (["--max-model-len", "8192", "--kv-cache-dtype", "fp8"], "--max-model-len, --kv-cache-dtype"),
+    ],
+)
+def test_sglang_options_the_handoff_drops_are_refused_before_any_request(args: list[str], named: str) -> None:
+    """The SGLang hand-off carries only the tensor parallel size, so an estimate made with another
+    option would describe a start that is not the one offered: the option is refused up front,
+    for a size that fits and for one that does not alike. The same options are fine for vLLM."""
+    for model in (QWEN, "Qwen/Qwen3-8B"):
+        run = mf(f"hf://{model}", "--engine", "sglang", *args, repos=(model,))
+        assert (run.code, run.error["code"]) == (2, "bad_input") and run.hub == [] and run.ngc == []
+        assert named in run.error["message"] and "vLLM" in run.error["fix"]
+    ok = mf(f"hf://{QWEN}", *args, repos=(QWEN,))
+    assert ok.code == 0 and ok.handoff is not None
 
 
 def test_sglang_is_never_fits() -> None:
@@ -621,6 +642,27 @@ def test_local_folder_handoff_and_note(tmp_path: Path) -> None:
     assert not any("`main`" in n for n in facts["notes"])
 
 
+def test_a_partly_copied_local_checkpoint_is_not_sized(tmp_path: Path) -> None:
+    """Three of the four shards the index lists are in the folder: unknown, no fit claimed."""
+    folder = tmp_path / "acme-7b"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps(fixture_json("hf", "Qwen__Qwen3-8B.config.json")))
+    names = [f"model-0000{i}-of-00004.safetensors" for i in range(1, 5)]
+    (folder / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": 16_000_000_000}, "weight_map": {f"w{i}": n for i, n in enumerate(names)}})
+    )
+    for name in names[:3]:
+        with open(folder / name, "wb") as handle:
+            handle.truncate(4_000_000_000)
+    run = mf(str(folder), "--tensor-parallel-size", "1")
+    assert run.code == 0 and run.facts["verdict"] == "unknown"
+    assert "1 of the 4 weight files" in run.facts["estimate"]["reasons"][0]
+    with open(folder / names[3], "wb") as handle:
+        handle.truncate(4_000_000_000)
+    whole = mf(str(folder))
+    assert whole.payload["state"] == "fits" and whole.handoff is not None
+
+
 def test_local_folder_problems(tmp_path: Path) -> None:
     run = mf(str(tmp_path / "missing"), repos=())
     assert (run.code, run.error["code"]) == (3, "local_path_not_found") and run.payload["next"] == "ask_user"
@@ -647,6 +689,12 @@ def test_a_relative_path_is_refused_before_any_request(tmp_path: Path) -> None:
     run = mf("./models/x", repos=())
     assert (run.code, run.error["code"]) == (2, "model_source_invalid")
     assert run.hub == [] and run.ngc == [] and run.payload["next"] == "fix_errors"
+
+
+def test_a_refused_source_is_not_echoed_in_the_error() -> None:
+    run = mf("https://example.com/m?token=SECRETTOKEN123", repos=())
+    assert (run.code, run.error["code"]) == (2, "model_source_invalid")
+    assert "SECRETTOKEN123" not in json.dumps(run.payload) and run.hub == [] and run.ngc == []
 
 
 def test_no_request_when_the_source_is_invalid() -> None:
@@ -704,7 +752,7 @@ def test_hub_failures_end_as_one_json_error(answer: tuple[int, Any], code: str, 
 def test_a_revision_is_requested_through_the_revision_route() -> None:
     routes = {
         f"/api/models/{QWEN}/revision/abc123?blobs=true": (200, fixture_json("hf", "Qwen__Qwen3-0.6B.info.json")),
-        f"/{QWEN}/raw/abc123/config.json": (200, fixture_json("hf", "Qwen__Qwen3-0.6B.config.json")),
+        hf_config_path(QWEN): (200, fixture_json("hf", "Qwen__Qwen3-0.6B.config.json")),  # at the record's commit
     }
     run = mf(f"hf://{QWEN}:abc123", hub_routes=routes)
     assert run.code == 0 and run.hub[0].endswith("/revision/abc123?blobs=true")
@@ -716,7 +764,6 @@ def test_a_lowercase_id_is_corrected_in_the_handoff() -> None:
     routes = {
         "/api/models/qwen/qwen3-0.6b?blobs=true": (307, f"/api/models/{QWEN}?blobs=true"),
         **hf_routes(QWEN),
-        "/qwen/qwen3-0.6b/raw/main/config.json": (307, f"/{QWEN}/raw/main/config.json"),
     }
     run = mf("hf://qwen/qwen3-0.6b", hub_routes=routes)
     assert run.code == 0 and run.handoff is not None
@@ -738,6 +785,67 @@ def test_pass_through_source_is_unknown_and_asks_for_tp() -> None:
         assert run.facts["estimate"]["confidence"] == "none" and run.hub == []  # nothing was read
         assert any("list-model-profiles" in n for n in run.facts["notes"])
         assert any("--tensor-parallel-size 1, 2, 4 or 8" in n for n in run.facts["notes"])
+
+
+def test_an_unsizable_source_still_respects_the_gpu_capacity(tmp_path: Path) -> None:
+    """ngc:// cannot be sized, but a tensor parallel size above the GPUs that can be used is not
+    handed off, and neither is any size with no usable GPU; the same for unknown GPU memory."""
+    two = write_env(tmp_path, host_env(idle=2, idle_indices=[0, 1]), "two.json")
+    for engine in ("vllm", "sglang"):
+        run = mf("ngc://acme/team/llama-ft:v2", "--tensor-parallel-size", "4", "--engine", engine, env_file=two)
+        assert run.payload["state"] == "does_not_fit" and run.handoff is None
+        assert "only 2 can be used" in " ".join(run.facts["estimate"]["reasons"])
+    ok = mf("ngc://acme/team/llama-ft:v2", "--tensor-parallel-size", "2", env_file=two)
+    assert ok.payload["state"] == "unknown" and ok.handoff is not None and ok.handoff["gpu_ids"] == [0, 1]
+    none = write_env(tmp_path, host_env(idle=0, idle_indices=[]), "none.json")
+    busy = mf("ngc://acme/team/llama-ft:v2", "--tensor-parallel-size", "1", env_file=none)
+    assert busy.payload["state"] == "does_not_fit" and busy.handoff is None
+    # unknown GPU memory: the count is still enforced
+    nomem = write_env(tmp_path, host_env(idle=2, idle_indices=[0, 1], memory_mib=None), "nomem.json")
+    over = mf(f"hf://{QWEN}", "--tensor-parallel-size", "4", repos=(QWEN,), env_file=nomem)
+    assert over.payload["state"] == "does_not_fit" and over.handoff is None
+    within = mf(f"hf://{QWEN}", "--tensor-parallel-size", "2", repos=(QWEN,), env_file=nomem)
+    assert within.payload["state"] == "unknown" and within.handoff is not None
+    assert "gpu_memory_unknown" in within.facts["estimate"]["reasons"][0]
+    # a source that cannot be sized, with no size asked for, still asks for one
+    ask = mf("ngc://acme/team/llama-ft:v2", env_file=two)
+    assert ask.payload["state"] == "unknown" and ask.handoff is None
+    assert any("how many GPUs" in n for n in ask.facts["notes"])
+
+
+def test_gpus_of_unknown_use_are_not_confirmed_availability(tmp_path: Path) -> None:
+    """Idle GPUs are known free; those of unknown use may be. A size that needs more than the
+    known idle ones is capped at `unknown` and never handed off, but sizes up to the GPUs that may
+    be free are still judged (so `does_not_fit` stays a real answer)."""
+    zero = write_env(tmp_path, host_env(count=8, idle=0, idle_indices=[], unknown_use=1), "zero.json")
+    run = mf(f"hf://{QWEN}", repos=(QWEN,), env_file=zero)
+    assert run.payload["state"] == "unknown" and run.handoff is None
+    assert run.facts["estimate"]["gpu_use_unknown"] is True and run.facts["estimate"]["best_tp"] is None
+    assert "gpus_use_unknown" in run.facts["estimate"]["reasons"][0]
+    assert any("whose use is not known" in n for n in run.facts["notes"])
+    assert not any("how many GPUs" in n for n in run.facts["notes"])
+    assert run.facts["group"]["available_gpus"] == 0
+    # one idle GPU and one of unknown use: tp 1 is too tight for a 70B FP8 model, tp 2 fits the
+    # memory: `unknown` (needs the unknown GPU), not `does_not_fit` from testing tp 1 only
+    big = "nvidia/Llama-3.3-70B-Instruct-FP8"
+    one = write_env(tmp_path, host_env(count=8, idle=1, idle_indices=[0], unknown_use=1), "one.json")
+    run = mf(f"hf://{big}", repos=(big,), env_file=one)
+    assert run.payload["state"] == "unknown" and run.handoff is None
+    assert [c["tp"] for c in run.facts["estimate"]["candidates"]] == [1, 2]
+    assert [c["verdict"] for c in run.facts["estimate"]["candidates"]] == ["low_memory", "fits"]
+    assert run.facts["estimate"]["gpu_use_unknown"] is True
+    # a size that fits within the known idle GPUs is handed off as before
+    ok = mf(f"hf://{QWEN}", repos=(QWEN,), env_file=one)
+    assert ok.payload["state"] == "fits" and ok.handoff is not None and ok.handoff["gpu_ids"] == [0]
+    # an explicit size above the idle ones: unknown, no hand-off; above what may be free: does_not_fit
+    two = mf(f"hf://{QWEN}", "--tensor-parallel-size", "2", repos=(QWEN,), env_file=one)
+    assert two.payload["state"] == "unknown" and two.handoff is None
+    four = mf(f"hf://{QWEN}", "--tensor-parallel-size", "4", repos=(QWEN,), env_file=one)
+    assert four.payload["state"] == "does_not_fit" and four.handoff is None
+    # a model that does not fit even on every GPU that may be free stays does_not_fit
+    huge = "deepseek-ai/DeepSeek-V3"
+    no = mf(f"hf://{huge}", repos=(huge,), env_file=one)
+    assert no.payload["state"] == "does_not_fit" and no.handoff is None
 
 
 def test_pass_through_source_with_tp_hands_off() -> None:
@@ -867,19 +975,19 @@ def test_a_hostile_config_is_unknown_with_one_json_object() -> None:
     ]
     for config in configs:
         routes = hf_routes(QWEN)
-        routes[f"/{QWEN}/raw/main/config.json"] = (200, config)
+        routes[hf_config_path(QWEN)] = (200, config)
         run = mf(f"hf://{QWEN}", hub_routes=routes)
         assert run.code == 0 and run.payload["state"] == "unknown" and run.handoff is None
         assert "attacker" not in json.dumps(run.payload)
     nan = hf_routes(QWEN)
-    nan[f"/{QWEN}/raw/main/config.json"] = (200, '{"num_hidden_layers": NaN, "hidden_size": 8}')
+    nan[hf_config_path(QWEN)] = (200, '{"num_hidden_layers": NaN, "hidden_size": 8}')
     run = mf(f"hf://{QWEN}", hub_routes=nan)
     assert run.code == 0 and run.facts["estimate"]["verdict"] == "unknown"
     assert run.facts["estimate"]["reasons"]
     # a number that is not finite is a value out of range, not "not valid JSON"
     for text in ('{"num_hidden_layers": NaN}', '{"hidden_size": Infinity}', '{"hidden_size": 1e999999}'):
         hostile = hf_routes(QWEN)
-        hostile[f"/{QWEN}/raw/main/config.json"] = (200, text)
+        hostile[hf_config_path(QWEN)] = (200, text)
         run = mf(f"hf://{QWEN}", hub_routes=hostile)
         estimate = run.facts["estimate"]
         assert run.code == 0 and estimate["verdict"] == "unknown", text
@@ -927,7 +1035,7 @@ def test_the_estimate_makes_no_state_change() -> None:
 def config_routes(**changes: Any) -> dict[str, Any]:
     """The Hub answers for Qwen3-0.6B, with its config.json changed."""
     routes = hf_routes(QWEN)
-    routes[f"/{QWEN}/raw/main/config.json"] = (200, {**fixture_json("hf", "Qwen__Qwen3-0.6B.config.json"), **changes})
+    routes[hf_config_path(QWEN)] = (200, {**fixture_json("hf", "Qwen__Qwen3-0.6B.config.json"), **changes})
     return routes
 
 

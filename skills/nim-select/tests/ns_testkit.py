@@ -388,18 +388,28 @@ def model_free_routes() -> dict[str, Any]:
 def hf_routes(*repos: str) -> dict[str, Any]:
     """Hugging Face as it answered for the repositories named (`ORG/NAME`), from the reduced
     records in fixtures/hf: the model record (`/api/models/ORG/NAME?blobs=true`) and config.json
-    (`/ORG/NAME/raw/main/config.json`). A gated repository's config.json is a 401. Serve these
-    with `serve` and send the requests there with TEST_HF_BASE (the root, without /v2)."""
+    at the commit the record names (`/ORG/NAME/raw/SHA/config.json`, which is where the command
+    reads it; `hf_config_path` gives the path) and at `main`. A gated repository's config.json is
+    a 401. Serve these with `serve` and send the requests there with TEST_HF_BASE (the root,
+    without /v2)."""
     routes: dict[str, Any] = {}
     for repo in repos:
         key = repo.replace("/", "__")
         info = fixture_json("hf", f"{key}.info.json")
         routes[f"/api/models/{repo}?blobs=true"] = (200, info)
         config = fixture("hf", f"{key}.config.json")
-        routes[f"/{repo}/raw/main/config.json"] = (
-            (200, json.loads(config.read_text(encoding="utf-8"))) if config.exists() else GATED_ANSWER
-        )
+        answer = (200, json.loads(config.read_text(encoding="utf-8"))) if config.exists() else GATED_ANSWER
+        routes[f"/{repo}/raw/main/config.json"] = answer
+        routes[hf_config_path(repo)] = answer
     return routes
+
+
+def hf_config_path(repo: str, revision: str | None = None) -> str:
+    """The path of `repo`'s config.json at `revision`; by default at the commit its recorded model
+    record (fixtures/hf) names, the revision the command asks for."""
+    if revision is None:
+        revision = fixture_json("hf", f"{repo.replace('/', '__')}.info.json")["sha"]
+    return f"/{repo}/raw/{revision}/config.json"
 
 
 def hf_root(fake: FakeNgc) -> str:

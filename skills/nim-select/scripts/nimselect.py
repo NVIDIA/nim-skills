@@ -2391,10 +2391,10 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
 
 MAX_CONTEXT = 2**26
 GMU_RANGE = (0.1, 0.95)
-SGLANG_UNPASSED = (
-    "SGLang: only --tensor-parallel-size is handed off; the options the user passed "
-    "({names}) were used for the estimate only, because SGLang's own option names are not "
-    "verified."
+SGLANG_UNSUPPORTED = (
+    "{names} cannot be used with --engine sglang: the SGLang hand-off carries only "
+    "--tensor-parallel-size (its other option names are not verified), so an estimate made with "
+    "them would describe a start that is not the one offered"
 )
 GATED_NOTE = (
     "The repository is gated: it was sized from the public file sizes alone. The user accepts "
@@ -2428,6 +2428,23 @@ def model_free_options(args: argparse.Namespace) -> modelfree.Options:
             f"--gpu-memory-utilization must be from {GMU_RANGE[0]} to {GMU_RANGE[1]}; got {gmu}",
             "Pass a fraction such as --gpu-memory-utilization 0.9",
         )
+    if args.engine == "sglang":  # before any request: the hand-off drops these, so never size with them
+        dropped = [
+            flag
+            for flag, value in (
+                ("--max-model-len", length),
+                ("--gpu-memory-utilization", gmu),
+                ("--kv-cache-dtype", "fp8" if args.kv_cache_dtype == "fp8" else None),
+                ("--need-lora", args.need_lora or None),
+            )
+            if value is not None
+        ]
+        if dropped:
+            raise ns.ScriptError(
+                "bad_input",
+                SGLANG_UNSUPPORTED.format(names=", ".join(dropped)),
+                "Drop these options for SGLang, or use the default vLLM engine, which hands them off",
+            )
     name = args.served_model_name
     return modelfree.Options(
         engine=args.engine,
@@ -2457,6 +2474,12 @@ def read_model(
                 f"{mf_source.clip(hub.repo, 80)} (the spelling Hugging Face answers to)"
             )
             src = dataclasses.replace(src, repo=hub.repo, uri=f"hf://{hub.repo}{revision}")
+        if not hub.pinned:
+            warnings.append(
+                "Hugging Face named no commit for this repository, so the file sizes and "
+                "config.json were read in two requests and may come from different commits; name "
+                "a full commit hash (hf://ORG/NAME:COMMIT) to pin one snapshot."
+            )
         shown.update(sha=hub.sha, gated=hub.gated, problem=hub.config_problem)
         data = mf_estimate.ModelData(hub.siblings, hub.parameters, None, hub.config, hub.config_problem)
         return data, src, shown
@@ -2464,7 +2487,8 @@ def read_model(
         local = mf_source.read_local(str(src.path))
         shown.update(problem=local.config_problem, files=local.stats.files)
         data = mf_estimate.ModelData(
-            local.siblings, None, local.index_total_size, local.config, local.config_problem, local=True
+            local.siblings, None, local.index_total_size, local.config, local.config_problem, local=True,
+            index_shards=local.index_shards,
         )
         return data, src, shown
     return None, src, shown
@@ -2491,19 +2515,6 @@ def model_free_notes(
         notes.append(modelfree.LORA_NOTE)
     if opts.engine == "sglang":
         notes.append(modelfree.SGLANG_NOTE)
-        passed = [
-            flag
-            for flag, value in (
-                ("--max-model-len", opts.max_model_len),
-                ("--gpu-memory-utilization", opts.gpu_memory_utilization),
-                ("--kv-cache-dtype", opts.kv_cache_dtype),
-            )
-            if value is not None
-        ]
-        if opts.need_lora:
-            passed.append("--need-lora")
-        if passed:
-            notes.append(SGLANG_UNPASSED.format(names=", ".join(passed)))
     return notes
 
 
@@ -2553,7 +2564,10 @@ def cmd_model_free(args: argparse.Namespace) -> NoReturn:
                     )
             notes = [*image["notes"], *model_free_notes(src, opts, evaluation, gated)]
             if handoff is None and evaluation["verdict"] != "does_not_fit":
-                notes.append(modelfree.ASK_TP_NOTE)
+                if evaluation["estimate"].get("gpu_use_unknown"):
+                    notes.append(modelfree.GPU_USE_NOTE)
+                else:
+                    notes.append(modelfree.ASK_TP_NOTE)
             if opts.engine == "sglang":
                 warnings.append(modelfree.SGLANG_WARNING)
             if image["tag"] != modelfree.VERIFIED_TAG:
