@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -183,11 +184,20 @@ def test_overridden_pending_skips_the_profile_question_for_automatic(capsys: pyt
 # --- the image hints ------------------------------------------------------------------------
 
 
-def install_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str) -> None:
+def install_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, fixtures: Path = FIXTURES) -> None:
     bin_dir = tmp_path / "fake-bin"
-    fake_tool(bin_dir, "docker", f'case "$1 $2" in\n  "image inspect") cat {FIXTURES / config};;\nesac\nexit 0')
+    fake_tool(bin_dir, "docker", f'case "$1 $2" in\n  "image inspect") cat {shlex.quote(str(fixtures / config))};;\nesac\nexit 0')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     docker.inspect_image.cache_clear()
+
+
+def test_the_fake_docker_reads_a_fixture_in_a_folder_with_spaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A checkout path with a space stays one `cat` argument (the command quotes the path)."""
+    spaced = tmp_path / "check out"
+    spaced.mkdir()
+    (spaced / "image-config-embedding-native.json").write_text((FIXTURES / "image-config-embedding-native.json").read_text())
+    install_docker(tmp_path, monkeypatch, "image-config-embedding-native.json", spaced)
+    assert docker.inspect_image("images.example.com/acme/textvec:1")
 
 
 def test_the_image_labels_become_recorded_hints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

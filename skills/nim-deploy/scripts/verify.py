@@ -195,10 +195,8 @@ def post_json(
         if 300 <= exc.code < 400:
             return exc.code, None, "redirect refused", kind
         raw = exc.read(4096).decode(errors="replace")
-        try:
-            return exc.code, json.loads(raw), nd.clip(raw, 300), kind
-        except ValueError:
-            return exc.code, None, nd.clip(raw, 300), kind
+        parsed, _ = parse_body(raw)  # a body nested too deep keeps its status, like any other non-JSON body
+        return exc.code, parsed, nd.clip(raw, 300), kind
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return 0, None, str(exc)[:300], ""
 
@@ -628,7 +626,9 @@ def cmd_smoke(args: argparse.Namespace) -> None:
         "max_tokens": 1,
     }
     start = time.perf_counter()
-    status, payload, detail = get_json(f"{base}/v1/chat/completions", body, args.timeout or 120)
+    status, payload, detail = get_json(
+        f"{base}/v1/chat/completions", body, min(float(args.timeout or 120), families.MAX_SMOKE_TIMEOUT_S)
+    )
     latency = round((time.perf_counter() - start) * 1000, 1)
     choices = (payload or {}).get("choices") or [] if isinstance(payload, dict) else []
     if status == 200 and choices:

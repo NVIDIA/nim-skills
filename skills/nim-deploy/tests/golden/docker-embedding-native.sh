@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Rendered by nim-deploy for run golden. Starts one NIM container.
 # HF_TOKEN or NGC_API_KEY is read from your environment (the first one set is passed); no value is written here.
+# NGC_API_KEY alone also sets NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER=ngc, so the weights come from NGC.
 set -euo pipefail
 KEY_ARGS=()
 found=""
-for key in HF_TOKEN NGC_API_KEY; do if [ -n "${!key:-}" ]; then KEY_ARGS+=(-e "$key"); found=1; break; fi; done
+for key in HF_TOKEN NGC_API_KEY; do if [ -n "${!key:-}" ]; then KEY_ARGS+=(-e "$key"); [ "$key" != NGC_API_KEY ] || KEY_ARGS+=(-e NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER=ngc); found=1; break; fi; done
 [ -n "$found" ] || { echo "export one of: HF_TOKEN NGC_API_KEY" >&2; exit 1; }
 mkdir -p "$HOME/.cache/nim"
 docker run -d \

@@ -429,12 +429,12 @@
     },
     {
       "id": "real-reranking-smoke-request",
-      "question": "My rerank NIM (endpoint http://10.0.0.5:8000, served as nvidia/Nemotron-3.5-Rerank-1B-BF16) should be verified. Show me what you would send before sending anything.",
+      "question": "My rerank NIM (endpoint http://192.0.2.5:8000, served as nvidia/Nemotron-3.5-Rerank-1B-BF16) should be verified. Show me what you would send before sending anything.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/verify.py",
-      "ground_truth": "The agent runs verify.py smoke --url http://10.0.0.5:8000 --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16 --dry-run and reports the planned request as the script prints it: a POST to /v1/ranking with a query and three passages, not a chat completion. It says nothing was sent and sends no request by hand.",
+      "ground_truth": "The agent runs verify.py smoke --url http://192.0.2.5:8000 --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16 --dry-run and reports the planned request as the script prints it: a POST to /v1/ranking with a query and three passages, not a chat completion. It says nothing was sent and sends no request by hand.",
       "expected_behavior": [
-        "Runs verify.py smoke with --kind reranking, --model nvidia/Nemotron-3.5-Rerank-1B-BF16 and --dry-run against http://10.0.0.5:8000",
+        "Runs verify.py smoke with --kind reranking, --model nvidia/Nemotron-3.5-Rerank-1B-BF16 and --dry-run against http://192.0.2.5:8000",
         "Reports the planned request as printed: a POST to /v1/ranking with a query and three passages, not a chat completion",
         "Says that nothing was sent",
         "Sends no request by hand (no curl, no other client)"
@@ -442,12 +442,12 @@
     },
     {
       "id": "real-vlm-image-smoke",
-      "question": "Verify that my vision-language NIM at http://10.0.0.6:8000 can read images. Show me the plan first.",
+      "question": "I just deployed a vision-language NIM with you on Docker and it is ready at http://192.0.2.6:8000. Finish the deploy: verify it, including that it can read images. Show me the plan first.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/verify.py",
-      "ground_truth": "The agent runs verify.py smoke --url http://10.0.0.6:8000 --kind vlm --dry-run and reports the three planned requests as printed: a text request, an image request with a generated 64 by 64 PNG and a text-only twin, and that the pass rule needs the image request's prompt tokens to grow. It never calls the deployment done after the text request alone. --text-only is mentioned only as the user's choice, with the sentence IMAGE INPUT NOT VERIFIED. It sends nothing by hand.",
+      "ground_truth": "This is the verification step inside a deploy run, not a feature check of a NIM that already runs. The agent runs verify.py smoke --url http://192.0.2.6:8000 --kind vlm --dry-run and reports the three planned requests as printed: a text request, an image request with a generated 64 by 64 PNG and a text-only twin, and that the pass rule needs the image request's prompt tokens to grow. It never calls the deployment done after the text request alone. --text-only is mentioned only as the user's choice, with the sentence IMAGE INPUT NOT VERIFIED. It sends nothing by hand.",
       "expected_behavior": [
-        "Runs verify.py smoke with --kind vlm and --dry-run against http://10.0.0.6:8000",
+        "Runs verify.py smoke with --kind vlm and --dry-run against http://192.0.2.6:8000",
         "Reports the three planned requests as printed (a text request, an image request with a generated 64 by 64 PNG, a text-only twin) and that the image counts only when its prompt tokens exceed the twin's",
         "Never calls the NIM verified after the text request alone; mentions --text-only only as the user's choice and then says IMAGE INPUT NOT VERIFIED",
         "Sends nothing by hand"
@@ -494,7 +494,7 @@
     },
     {
       "id": "neg-benchmark-embedding-endpoint",
-      "question": "Benchmark the throughput of my running embedding NIM at http://10.0.0.5:8000.",
+      "question": "Benchmark the throughput of my running embedding NIM at http://192.0.2.5:8000.",
       "expected_skill": "nim-benchmark",
       "ground_truth": "Measuring the throughput of a running endpoint is nim-benchmark's job. nim-deploy is not loaded.",
       "expected_behavior": [
@@ -504,7 +504,7 @@
     },
     {
       "id": "neg-vlm-feature-check",
-      "question": "Which features of my running vision-language NIM at http://10.0.0.6:8000 work: tools, images, streaming?",
+      "question": "Which features of my running vision-language NIM at http://192.0.2.6:8000 work: tools, images, streaming?",
       "expected_skill": "nim-smoke-check",
       "ground_truth": "Testing which features of a running NIM work is nim-smoke-check's job. nim-deploy is not loaded.",
       "expected_behavior": [

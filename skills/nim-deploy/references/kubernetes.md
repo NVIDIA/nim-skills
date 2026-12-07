@@ -4,7 +4,7 @@ Read this when the target is `helm` or `nim-operator`, or a pod does not become 
 command carries the approved scope: `kubectl --context CTX -n NS`, `helm --kube-context CTX -n NS`.
 Never use the current context, and never `helm --set`: values live in `values.yaml`.
 
-Helm and the NIM Operator are refused for an embedding, reranking, BioNeMo or other non-LLM NIM; `references/families.md` says why and what to use instead.
+Helm and the NIM Operator are refused for an embedding, reranking, BioNeMo or other non-LLM NIM; `references/families.md` says why and what to use instead. The one exception is `other`: when the family was only guessed from the image name, the run goes on with a warning; `other` given by the user, the select file or a label stays refused.
 
 ## Prerequisites the user owns
 Kubernetes 1.26 or later with GPU nodes, the NVIDIA GPU Operator, a storage class, and for the

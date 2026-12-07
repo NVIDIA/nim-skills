@@ -46,8 +46,10 @@ interface: this API has no authentication".
 - Without `weights_dir` the NIM refuses to start unless `HF_TOKEN` or `NGC_API_KEY` is set, even for
   a public model ("MODEL_PATH ... is not populated and downloading ... requires HF_TOKEN or
   NGC_API_KEY"; triage rule `retriever-weights-credential`). The script passes ONE name, the first
-  that is set, by name. Which of the two downloads the weights is not verified; the weights-folder
-  path is. Never ask for a value: the user exports it in the shell that runs the script.
+  that is set, by name. `NGC_API_KEY` alone also sets `NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER=ngc`, because
+  the NIM downloads from Hugging Face unless told otherwise (its public configuration page); a
+  `download_provider` or `env` entry of the user is kept. Never ask for a value: the user exports it
+  in the shell that runs the script.
 - No key and no model files: download the public model files with the user's own tool into a folder
   (`DIR/embed` for the embedding NIM, `DIR` for the reranking NIM; each checked for one model), then
   set `weights_dir`. The mount is read-only; if a start fails writing beside the model files, report
@@ -154,7 +156,7 @@ startup budget, the target, shm, ulimits, restart, where it is published, where 
 from, and `warnings`. Show it and every warning line before the token. For a native retriever say:
 "Family: embedding (from the image name). Model: MODEL (you chose it; the image does not contain
 one). Profile: none to pin; this NIM chooses its own build. Credentials by name: HF_TOKEN or
-NGC_API_KEY (one is enough; which one downloads the weights is not verified), not needed when you give
+NGC_API_KEY (one is enough; NGC_API_KEY alone also selects the NGC download), not needed when you give
 a weights folder. Published on 127.0.0.1 only. Smoke: POST /v1/embeddings with input_type query. A
 first start can take up to 30 minutes."
 

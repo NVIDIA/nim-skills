@@ -131,7 +131,8 @@ def test_engine_env_inputs_render_by_name() -> None:
     for bad in ({"engine_model_name": "org/m; rm"}, {"precision": "fp 16"}, {"engine_model_name": "-x"}, {"download_provider": "s3"}):
         with pytest.raises(nd.RenderError):
             render("embedding-native", **bad)
-    assert "NIM_ENGINE" not in render("embedding-native", engine_model_name="", precision="")  # blank is unset
+    # blank is unset: no -e flag (the key loop of the script names the provider variable on its own line)
+    assert not any("NIM_ENGINE" in item for item in flags(render("embedding-native", engine_model_name="", precision="")))
 
 
 def test_a_native_retriever_never_renders_a_profile() -> None:

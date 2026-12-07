@@ -64,7 +64,7 @@ Base: `https://docs.nvidia.com/nim/nemo-retriever/embedding/latest/`
 |---|---|---|
 | `NIM_ENGINE_MODEL_NAME` | the model the NIM serves (its Hugging Face id); the image holds none | `engine_model_name` |
 | `NIM_ENGINE_PRECISION` | the precision the engine runs (only `fp16` was run by the skill authors) | `precision` |
-| `NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER` | where the weights come from when the model folder is empty | `download_provider` (`hf` or `ngc`); nothing sets it by default, which key downloads is not verified |
+| `NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER` | where the weights come from when the model folder is empty | `download_provider` (`hf` or `ngc`); without it the script sets `ngc` only when `NGC_API_KEY` is the credential it passes, and a user choice is kept |
 | `NIM_ENGINE_COUNT`, `NIM_ENGINE_DEVICES` | how many engines run and on which devices | not set by this skill; one container gets the GPUs of `gpus` |
 | `NIM_SERVER_SERVED_MODEL_NAME` | the id shown by `/v1/models` | not set by this skill |
 

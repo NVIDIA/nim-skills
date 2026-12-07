@@ -270,6 +270,7 @@ ENGINE_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 BIND_ADDRESSES = ("127.0.0.1", "0.0.0.0")  # nosec B104 - the second is an explicit user choice
 CACHE_MODES = ("private", "world_writable")
 DOWNLOAD_PROVIDERS = ("hf", "ngc")
+PROVIDER_ENV = "NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER"
 IMAGE_FAILS_AS_HOST_USER = (
     "this family's image fails with a host user (recorded start: permission denied under "
     "/opt/nim/workspace)"
@@ -387,7 +388,7 @@ def _engine_env(inputs: dict[str, Any], row: dict[str, Any]) -> list[tuple[str, 
     if provider not in (None, ""):
         if provider not in DOWNLOAD_PROVIDERS:
             raise RenderError("download_provider must be hf or ngc")
-        env.append(("NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER", str(provider)))
+        env.append((PROVIDER_ENV, str(provider)))
     pair = row.get("output_env")
     if pair and str(inputs.get("output_dir") or "").strip():
         env.append((str(pair[0]), str(pair[1])))

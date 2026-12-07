@@ -430,6 +430,7 @@ def render_text(inputs: dict[str, Any]) -> str:
     flags += [f"-p {bind}{port}:{container_port}", f"--restart {restart}"]
     flags.append(shlex.quote(image))
     flags += [shlex.quote(arg) for arg in nd.parse_extra_args(inputs.get("extra_args"))]
+    provider_set = any(f"{families.PROVIDER_ENV}=" in item for item in env)  # the user chose one: it stays
     names = keys["required"] or keys["optional"] or [n for group in keys["any_of"] for n in group][:1]
     note = (
         f"# {names[0]} is read from your environment; its value is never written to this file."
@@ -439,6 +440,8 @@ def render_text(inputs: dict[str, Any]) -> str:
     if keys["any_of"] and not (keys["required"] or keys["optional"]):
         listed = " or ".join(keys["any_of"][0])
         note = f"# {listed} is read from your environment (the first one set is passed); no value is written here."
+        if "NGC_API_KEY" in keys["any_of"][0] and not provider_set:
+            note += f"\n# NGC_API_KEY alone also sets {families.PROVIDER_ENV}=ngc, so the weights come from NGC."
     lines = [
         "#!/usr/bin/env bash",
         f"# Rendered by nim-deploy for run {inputs.get('run_id', '')}. Starts one NIM container.",
@@ -451,9 +454,15 @@ def render_text(inputs: dict[str, Any]) -> str:
         lines.append("KEY_ARGS=()")
         for group in keys["any_of"]:
             listed = " ".join(group)
+            # the NIM downloads from Hugging Face unless told otherwise: an NGC key alone selects NGC
+            ngc = (
+                f' [ "$key" != NGC_API_KEY ] || KEY_ARGS+=(-e {families.PROVIDER_ENV}=ngc);'
+                if "NGC_API_KEY" in group and not provider_set
+                else ""
+            )
             lines.append('found=""')
             lines.append(
-                f'for key in {listed}; do if [ -n "${{!key:-}}" ]; then KEY_ARGS+=(-e "$key"); '
+                f'for key in {listed}; do if [ -n "${{!key:-}}" ]; then KEY_ARGS+=(-e "$key");{ngc} '
                 'found=1; break; fi; done'
             )
             lines.append(f'[ -n "$found" ] || {{ echo "export one of: {listed}" >&2; exit 1; }}')

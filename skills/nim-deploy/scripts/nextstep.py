@@ -533,8 +533,14 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     plan = families.docker_plan(inputs) if state["target"] == "docker" else None
     port = inputs.get("port") or inputs.get("container_port") or 8000
     bind = plan["bind"] if plan else None
+    legacy = state["target"] == "docker" and not plan  # a catalog VLM or model-free run: the script's own start
+    if legacy:
+        try:
+            bind = families.legacy_bind(inputs)  # None: every interface, unless the user set bind_address
+        except ValueError:  # RenderError: the render step refuses this input before approval
+            bind = None
     publish = f"{bind}:{port} (this machine only)" if bind == "127.0.0.1" else (
-        f"every interface, port {port}" if bind else f"port {port}")  # fmt: skip
+        f"every interface, port {port}" if bind or legacy else f"port {port}")  # fmt: skip
     native = family in ("embedding", "reranking") and row["protocol"] == families.NATIVE_PROTOCOL
     model = inputs.get("engine_model_name") or (
         "NIM default (not pinned): it may download a larger model" if native else "not applicable")  # fmt: skip
@@ -552,6 +558,8 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     credentials = {**keys, "passed": (
         f"the first of {', '.join(names)} that is set when the script runs" if names else "by name only")}  # fmt: skip
     warnings = list(plan["warnings"]) if plan else []
+    if legacy and bind != "127.0.0.1":
+        warnings.append("published on every interface: this API has no authentication")
     if plan:
         warnings += families.cache_warnings(inputs, plan)
         if folder and row["profile"] == "none":
