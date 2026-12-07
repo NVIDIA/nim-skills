@@ -252,15 +252,14 @@ def test_a_model_free_select_file_is_hostile_input(tmp_path: Path) -> None:
 
 
 def test_unknown_enum_values_fall_back(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # a value outside the six reads as `other` (a branch 1 test pinned `llm`; the contract says
-    # `other`, so an unknown NIM never gets chat requests)
+    # a value outside the six reads as `other`, so an unknown NIM never gets chat requests
     assert nd_contract.family_of({"family": "quantum"}) == "other"
     assert nd_contract.family_of({}) == "llm" and nd_contract.family_of({"family": None}) == "llm"
     assert nd_contract.family_of({"family": "EMBEDDING"}) == "embedding"
     data = golden("select-model-free-hf.json")
     data["handoff"].update(family="quantum", family_source="telepathy", support_state="odd", pull="odd")
     plan = build([write(tmp_path, "s.json", data)])
-    # a value outside the six becomes `other` with a plan warning (it was ignored in branch 1)
+    # a value outside the six becomes `other` with a plan warning
     assert values(plan)["family"] == "other" and plan.record["family_source"] == "telepathy"
     assert any("family this skill does not know" in item for item in plan.record["warnings"])
     state = make_run({"image": FREE, "model_free": "true", "family": "quantum"}, target="docker")

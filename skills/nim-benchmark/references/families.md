@@ -118,9 +118,10 @@ machine. A BioNeMo request has no model id; `--model` is the NIM's short name (a
   requests per second, shed requests. The verdict uses p50 latency and requests per second.
 - `--client docker` or `kubernetes` is `family_client_unsupported`: omit `--client`. The key comes
   from `--api-key-env` and goes in a header to the endpoint only; a redirect is never followed.
-- Not verified on a real NIM by the skill authors: the predict route of OpenFold2, the
-  `GET /v1/health/ready` route (`check` and the client need it to answer 200) and the shed
-  behaviour under admission control. The first run of a NIM can take minutes (kernels build).
+- Run on a real NIM (OpenFold2 2.5.0, one GPU): `GET /v1/health/ready` answered 200, the predict route
+  answered 200 with a structure, and loads 1 and 2 shed nothing. Not run: the shed behaviour under
+  admission control, a degraded NIM against the quality suites, and a cold start that downloads the
+  weights. The first run of a NIM can take minutes (kernels build).
 
 ## What each run saves
 `manifest.json` holds the family, the endpoint type and the workload; `perf/cLOAD-rREPEAT/` holds the

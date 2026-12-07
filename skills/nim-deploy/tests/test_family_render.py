@@ -3,7 +3,7 @@
 
 """The docker script, Helm and the NIM Operator for NeMo Retriever, BioNeMo and other NIMs: golden
 scripts, the user and the cache folder per family, the publish address, the refusals, and the
-seams of the branch 1 renderer that the families extend. Nothing here starts a container."""
+seams of the model-free renderer that the families extend. Nothing here starts a container."""
 
 from __future__ import annotations
 
@@ -248,7 +248,7 @@ def test_llm_and_model_free_ports_are_unchanged() -> None:
 
 
 def test_llm_goldens_are_unchanged() -> None:
-    """The branch 1 goldens are byte-identical: no plan reaches a catalog LLM or a model-free run."""
+    """The model-free and catalog goldens are byte-identical: no plan reaches a catalog LLM or a model-free run."""
     expected = {p.name for p in GOLDEN.glob("docker-*.sh")} - {f"docker-{case}.sh" for case in CASES}
     assert expected == {
         "docker-all-gpus.sh", "docker-devices-profile.sh", "docker-model-free-local.sh",
@@ -304,7 +304,7 @@ def test_weights_folder_empty_and_missing_codes(tmp_path: Path) -> None:
     (leaky / "w.bin").symlink_to(outside)
     assert run_checks({"image": EMBED, "weights_dir": str(leaky)})[0] == ["local_model_symlink_escape"]
     home = {"image": EMBED, "weights_dir": str(Path.home())}
-    assert run_checks(home)[0] == ["model_source_invalid"]  # the branch 1 mount rules apply
+    assert run_checks(home)[0] == ["model_source_invalid"]  # the model-free mount rules apply
 
 
 def test_validate_family_checks(tmp_path: Path) -> None:
