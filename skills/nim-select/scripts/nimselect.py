@@ -417,6 +417,7 @@ def resolve_model(
     source: str = "ngc",
     nim_version: str | None = None,
     host_arch: str | None = None,
+    plain_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], ImageList]:
     """Resolve MODEL (and --tag) to the resolve facts; also return the NGC repo object and its
     image list. On a China NIM distributor (`source`), MODEL is its image or a name for its
@@ -464,7 +465,7 @@ def resolve_model(
             ns.EXIT_PRECONDITION,
         )
     listed = read_image_list(resource_id)
-    tag, tag_source, tag_notes = ngc_api.choose_tag(repo, requested, listed.digests)
+    tag, tag_source, tag_notes = ngc_api.choose_tag(repo, requested, listed.digests, plain_only)
     notes.extend(tag_notes)
     found = resource_id if mapping == "search" else None
     warnings = restate_mirror_warning(ref, warnings, tag_source == "requested", found)
@@ -2530,11 +2531,11 @@ def cmd_model_free(args: argparse.Namespace) -> NoReturn:
         warnings: list[str] = []
         data, src, read = read_model(src, warnings)
         resolved, repo, _ = resolve_model(
-            modelfree.MODEL_FREE_REPOS[opts.engine], args.tag, "ngc", None, env.get("arch")
+            modelfree.MODEL_FREE_REPOS[opts.engine], args.tag, "ngc", None, env.get("arch"), True
         )
         image = modelfree.choose_image(opts.engine, resolved, repo, env)
         try:
-            evaluation = modelfree.evaluate(data, src, env, fit_options, opts)
+            evaluation = modelfree.evaluate(data, src, env, fit_options, opts, image["image_facts"]["architectures"])
             config = data.config if data is not None else None
             family, family_source = modelfree.family_of_config(config)
             gated = bool(read["gated"]) or read["problem"] == "gated"
@@ -2548,7 +2549,9 @@ def cmd_model_free(args: argparse.Namespace) -> NoReturn:
             }
             tp = evaluation["tp"]
             handoff = None
-            if tp is not None and evaluation["verdict"] != "does_not_fit":
+            # a context above the model's own limit is rejected by the engine: ask for a valid one
+            over_limit = evaluation["estimate"].get("max_model_len_limit")
+            if tp is not None and evaluation["verdict"] != "does_not_fit" and not over_limit:
                 group = evaluation["group"]
                 chosen = {"gpus_required": tp, "min_cpu_count": None, "system_memory_per_device_gb": None}
                 gpu_part = handoff_gpus(group, tp * modelfree.PROFILE_PP, env)
@@ -2564,7 +2567,9 @@ def cmd_model_free(args: argparse.Namespace) -> NoReturn:
                     )
             notes = [*image["notes"], *model_free_notes(src, opts, evaluation, gated)]
             if handoff is None and evaluation["verdict"] != "does_not_fit":
-                if evaluation["estimate"].get("gpu_use_unknown"):
+                if over_limit:
+                    notes.append(modelfree.LENGTH_NOTE.format(asked=opts.max_model_len, limit=over_limit))
+                elif evaluation["estimate"].get("gpu_use_unknown"):
                     notes.append(modelfree.GPU_USE_NOTE)
                 else:
                     notes.append(modelfree.ASK_TP_NOTE)
