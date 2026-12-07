@@ -264,6 +264,29 @@ def test_a_wrong_mapping_shows_up_as_a_clear_port_message(
     assert "container_port=N" in error["fix"]
 
 
+def test_an_exited_container_is_not_reported_as_a_port_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`docker port` of an exited container prints nothing: that must not read as a wrong mapping,
+    the first `ready` has to stop on the exit (a model-free start that failed)."""
+    host = free_port()
+    docker = (
+        'case "$1" in\n'
+        '  inspect) echo "exited 1 0";;\n'
+        '  port) exit 0;;\n'  # nothing printed, exit code 0
+        "esac\nexit 0"
+    )
+    fake_tool(tmp_path / "gone", "docker", docker)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'gone'}{os.pathsep}{os.environ['PATH']}")
+    docker_run(host, container_port=8000, image_ports="8000")
+    code, payload = ready(capsys, f"http://127.0.0.1:{host}")
+    assert (code, payload["state"]) == (4, "diagnose")
+    error = payload["errors"][0]
+    assert error["code"] == "not_ready" and "exited with code 1" in error["message"]
+    assert payload["facts"]["container"] == {"status": "exited", "exit_code": 1, "restarts": 0}
+    assert "port_mismatch" not in json.dumps(payload)
+
+
 def test_a_matching_mapping_goes_on_to_probe_the_endpoint(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -82,6 +82,7 @@ def test_the_select_image_pattern_is_anchored() -> None:
 
 # --- the source grammar: (value, kind, reason); a copy of the shared table ------------------
 
+# This table is a copy of nim-tune's SOURCE_TABLE (tests/test_tune_source.py) plus one row of its own.
 SOURCE_TABLE: list[tuple[str, str | None, str]] = [
     ("hf://Qwen/Qwen3-0.6B", "hf", ""),
     ("hf://Qwen/Qwen3-0.6B:main", "hf", ""),
@@ -121,7 +122,8 @@ SOURCE_TABLE: list[tuple[str, str | None, str]] = [
     ("s3://bucket/../x", None, "grammar"),
     ("gs://bucket//x", None, "grammar"),
     ("HF://org/model", None, "scheme"),
-    ("file:///data/models/x", None, "scheme"),
+    ("file:///data/x", None, "scheme"),
+    ("file:///data/models/x", None, "scheme"),  # the one row only this skill holds
     ("local:///data/x", None, "scheme"),
     ("http://host/model", None, "scheme"),
     ("https://huggingface.co/org/model", None, "scheme"),
@@ -150,6 +152,16 @@ SOURCE_TABLE: list[tuple[str, str | None, str]] = [
     ("/home/nim/x", None, "reserved_path"),
     ("/proc/1", None, "reserved_path"),
     ("/optional/models", "local", ""),  # a component test, never a string prefix
+    # the dot rule belongs to repository, bucket and team names; a revision and a local folder
+    # name have none of their own (the same rows are in the tables of nim-select and nim-deploy)
+    ("/data/a..b", "local", ""),
+    ("/data/model.", "local", ""),
+    ("hf://org/m:1.", "hf", ""),
+    ("hf://org/m:a..b", "hf", ""),
+    ("ngc://o/n:1.", "ngc", ""),
+    ("s3://b/./k", None, "grammar"),
+    ("s3://b/k/.", None, "grammar"),
+    ("gs://b/k/", None, "grammar"),
 ]
 
 
@@ -247,6 +259,9 @@ def test_served_name_grammar_refuses(name: object) -> None:
 # --- host folders: mount safety (a copy of the shared table) -----------------------------------
 
 HOME = "/users/alice"
+# a macOS home prefix, built here so no line of the file holds a personal path
+MAC = "/" + "Users"
+LIN = "/" + "home"
 MOUNT_TABLE: list[tuple[str, str | None]] = [
     ("/", "root"),
     ("/etc", "system"),
@@ -279,8 +294,22 @@ MOUNT_TABLE: list[tuple[str, str | None]] = [
     (HOME + "/.pypirc", "credentials"),
     (HOME + "/.cache/huggingface/hub", "credentials"),
     (HOME + "/.huggingface", "credentials"),
+    # another user's home folder and credential folders, whatever HOME is (the same rule as nim-tune)
+    (f"{LIN}/bob", "home"),
+    (f"{MAC}/bob", "home"),
+    (f"{LIN}/bob/.ssh", "credentials"),
+    (f"{LIN}/bob/.aws", "credentials"),
+    (f"{LIN}/bob/.netrc", "credentials"),
+    (f"{LIN}/bob/.kube", "credentials"),
+    (f"{LIN}/bob/.gnupg", "credentials"),
+    (f"{MAC}/bob/.ssh/keys", "credentials"),
+    (f"{MAC}/bob/.config/gcloud", "credentials"),
+    ("/data/.aws/cache", "credentials"),
+    (MAC, "broad"),
     ("relative/models", "absolute"),
     ("", "absolute"),
+    (f"{LIN}/bob/models", None),
+    (f"{MAC}/bob/.cache/pip", None),
     ("/data/models/acme-7b", None),
     ("/var/lib/models", None),
     ("/opt/models", None),

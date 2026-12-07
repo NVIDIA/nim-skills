@@ -220,10 +220,16 @@ def runs_root() -> Path:
     return ensure_runs_root(Path(home) if home else default_runs_root())
 
 
-def run_dir(run_id: str) -> Path:
+def run_path(run_id: str) -> Path:
+    """The folder of a run, not created (a look-up of a run id that may not exist)."""
     if not RUN_ID.fullmatch(run_id):
         raise ValueError(f"invalid run id: {run_id!r}")
-    path = runs_root() / "runs" / run_id
+    return runs_root() / "runs" / run_id
+
+
+def run_dir(run_id: str) -> Path:
+    """The folder of a run, created (mode 0700) when a run writes into it."""
+    path = run_path(run_id)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
@@ -259,7 +265,7 @@ def sha256_file(path: str | Path) -> str:
 
 
 def load_state(run_id: str) -> dict[str, Any]:
-    path = run_dir(run_id) / "state.json"
+    path = run_path(run_id) / "state.json"  # look before creating: a wrong id leaves no folder
     if not path.exists():
         raise FileNotFoundError(f"no run {run_id!r} under {runs_root()}")
     state: dict[str, Any] = json.loads(path.read_text())

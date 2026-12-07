@@ -359,6 +359,9 @@ def cmd_ready(args: argparse.Namespace) -> None:
     stop_if_budget_spent(args)
     state = nimdeploy.load_or_fail(args.run) if args.run else None
     advance(state, "wait_ready")
+    dead = container_problem(state)  # before the port: an exited container has no port mapping
+    if dead:
+        container_exited(state, args.url, dead, 0)
     mismatch = port_problem(state)
     if mismatch:
         remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]})
@@ -476,10 +479,16 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
     _, ids, _ = served_ids(base)
+    warnings: list[str] = []
     if requested and (requested in ids or not ids):
         model = requested
     elif len(ids) == 1:
         model = ids[0]
+        if requested:  # the one served id is not the one asked for: say so, never switch silently
+            warnings.append(
+                f"MODEL ID SWITCHED: the run asks for {nd.clip(requested)!r} but {base}/v1/models "
+                f"serves only {nd.clip(model)!r}; the smoke test used {nd.clip(model)!r}. Tell the user."
+            )
     else:
         shown = [nd.clip(item) for item in ids]
         message = f"{base}/v1/models serves {shown or 'no models'} and none is {requested!r}"
@@ -514,7 +523,10 @@ def cmd_smoke(args: argparse.Namespace) -> None:
         }
         check = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
         if check:  # repeated here so the final report shows it
-            facts.update(profile_check=check, warnings=profile_warning(check))
+            facts.update(profile_check=check)
+            warnings += profile_warning(check)
+        if warnings:
+            facts["warnings"] = warnings
         remember(state, "smoke", facts)
         if state is not None:  # smoke passed: the next step is to record, not to smoke again
             facts["next_command"] = nextstep.script(
@@ -522,6 +534,8 @@ def cmd_smoke(args: argparse.Namespace) -> None:
             )
         finish(state, True, "record", facts)
     facts = {"model": model, "latency_ms": latency, "status": status}
+    if warnings:
+        facts["warnings"] = warnings
     remember(state, "smoke", facts)
     advance(state, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]
