@@ -2429,6 +2429,78 @@ def test_the_route_guard_turns_a_404_or_405_of_the_chat_route_into_wrong_route(
     expect(result, "fail", "http_error")
 
 
+def test_a_404_names_a_missing_model_only_when_it_says_model(ev: nc.Evidence) -> None:
+    """"This route does not exist" is no model_not_served: the route guard (or http_error)
+    reads it. A body that names the model keeps the model diagnostic, the guard or not."""
+    generic = ({"detail": "This route does not exist"}, {"error": {"type": "NotFoundError",
+                "message": "no such route"}}, "Not Found: this resource does not exist")
+    for body in generic:
+        with kit.FakeNim(MODEL, routes=chat_route((404, body))) as nim:
+            guarded = nc.check_chat(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                                    MODEL, entry("chat", {"max_tokens": 64}))
+            plain = nc.check_chat(endpoint(nim.url, loopback=True), ev, MODEL,
+                                  entry("chat", {"max_tokens": 64}))
+        expect(guarded, "fail", "wrong_route")
+        expect(plain, "fail", "http_error")
+    named = ({"error": {"message": "The model `x/y` does not exist.", "type": "NotFoundError"}},
+             {"detail": "Model x/y does not exist"},
+             {"error": {"message": "not found", "param": "model", "type": "NotFoundError"}})
+    for body in named:
+        with kit.FakeNim(MODEL, routes=chat_route((404, body))) as nim:
+            for guard in (True, False):
+                result = nc.check_chat(endpoint(nim.url, loopback=True, route_guard=guard), ev,
+                                       MODEL, entry("chat", {"max_tokens": 64}))
+                expect(result, "fail", "model_not_served")
+
+
+def test_concurrency_checks_the_route_with_one_request_unless_it_is_confirmed(
+    ev: nc.Evidence,
+) -> None:
+    body = {"detail": "This route does not exist"}
+    with kit.FakeNim(MODEL, routes=chat_route((404, body))) as nim:
+        result = nc.check_concurrency(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                                      MODEL, entry("concurrency"), n=4, route_confirmed=False)
+        assert len(nim.posts()) == 1
+    expect(result, "fail", "wrong_route")
+    assert result.attempts == 1 and result.evidence == ["evidence/concurrency-1.json"]
+    with kit.FakeNim(MODEL) as nim:
+        result = nc.check_concurrency(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                                      MODEL, entry("concurrency"), n=3, route_confirmed=False)
+        assert len(nim.posts()) == 4
+    expect(result, "pass", "ok")
+    assert result.details["n"] == 3 and len(result.evidence) == 4
+    with kit.FakeNim(MODEL, routes=chat_route((404, body))) as nim:  # no guard, or confirmed
+        for ep in (endpoint(nim.url, loopback=True), endpoint(nim.url, loopback=True,
+                                                              route_guard=True)):
+            nc.check_concurrency(ep, ev, MODEL, entry("concurrency"), n=2)  # confirmed
+        assert len(nim.posts()) == 4
+
+
+def test_an_empty_models_list_can_wait_for_the_kind(ev: nc.Evidence) -> None:
+    empty = {"/v1/models": (200, {"object": "list", "data": []})}
+    with kit.FakeNim(MODEL, routes=empty) as nim:
+        ep = endpoint(nim.url, loopback=True)
+        with pytest.raises(nsc.ScriptError) as raised:
+            nc.check_models(ep, None, ev)
+        assert raised.value.code == "no_models"
+        result, chosen, cards = nc.check_models(ep, None, ev, defer_no_models=True)
+        assert (result.status, result.reason, chosen, cards) == ("fail", "no_models", None, [])
+        assert nc.deferred_no_models(result)
+        error = nc.models_error(result)
+        assert (error.code, error.exit_code) == ("no_models", nsc.EXIT_PRECONDITION)
+        assert error.facts["result"]["details"] == {"served": [], "base_models": []}
+        shown, chosen, cards = nc.models_evidence(result)
+        assert (shown.status, shown.reason, chosen, cards) == ("not_applicable",
+                                                               "not_this_kind", None, [])
+        assert shown.evidence == result.evidence and not nc.deferred_no_models(shown)
+        # a known kind decides at once: the model-free kinds read the list as evidence
+        for kind in ("bionemo", "other"):
+            assert nc.check_models(ep, None, ev, kind=kind, defer_no_models=True)[0].status == (
+                "not_applicable")
+        with pytest.raises(nsc.ScriptError):  # llm needs a served id: not deferred
+            nc.check_models(ep, None, ev, kind="llm", defer_no_models=True)
+
+
 def test_post_takes_a_route_a_timeout_and_can_keep_only_the_hash_of_a_body(
     ev: nc.Evidence,
 ) -> None:

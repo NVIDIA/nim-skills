@@ -1266,6 +1266,19 @@ def _transport(res: nsc.HttpResult) -> tuple[str, str] | None:
     return None
 
 
+def _names_missing_model(res: nsc.HttpResult, detail: str) -> bool:
+    """Whether a 404 says that a model is missing, not that a route is: vLLM and its gateways
+    word it "The model `X` does not exist." (type NotFoundError, param model). A generic
+    "This route does not exist" or "Not Found" names no model, so it is no model_not_served: the
+    route guard (a NIM of another kind) or http_error reads it."""
+    data = res.json_body()
+    error = data.get("error") if isinstance(data, Mapping) else None
+    if isinstance(error, Mapping) and error.get("param") == "model":
+        return True
+    missing = "does not exist" in detail or b"NotFoundError" in res.body
+    return missing and re.search(r"\bmodel\b", detail, re.IGNORECASE) is not None
+
+
 def _status_failure(
     res: nsc.HttpResult, ep: Endpoint, keyed: bool | None = None
 ) -> tuple[str, str]:
@@ -1282,7 +1295,7 @@ def _status_failure(
         else:
             why = "the endpoint wants a key: export it and pass --api-key-env NAME"
         return "unauthorized", f"HTTP {res.status}: {why}"
-    if res.status == 404 and ("does not exist" in detail or b"NotFoundError" in res.body):
+    if res.status == 404 and _names_missing_model(res, detail):
         return "model_not_served", f"HTTP 404: {detail}"
     if res.status == 410:
         return "model_end_of_life", f"HTTP 410: {detail}"
@@ -1721,12 +1734,50 @@ KIND_404_HINT = ("no kind was given, so this is read as a chat NIM: if it is not
                  "--kind bionemo, embedding or reranking")
 
 
+MODEL_OPTIONAL_KINDS = ("bionemo", "other")  # no request of these kinds names a served model
+
+
+def _no_models_error(url: str, result: Result) -> nsc.ScriptError:
+    return nsc.ScriptError(
+        "no_models",
+        f"GET {url} lists no model",
+        "Ask the user whether the NIM finished loading (nim-deploy checks a deployment), "
+        "then rerun",
+        nsc.EXIT_PRECONDITION,
+        {"result": result.as_dict()},
+    )
+
+
+def deferred_no_models(result: Result) -> bool:
+    """Whether `result` is the no_models that check_models(defer_no_models=True) returned."""
+    return result.reason == "no_models" and bool(result.details.get("deferred"))
+
+
+def models_error(result: Result) -> nsc.ScriptError:
+    """The no_models error check_models raises, built from its deferred result."""
+    kept = {key: value for key, value in result.details.items()
+            if key not in ("deferred", "url", "status", "shape")}
+    return _no_models_error(str(result.details.get("url")),
+                            dataclasses.replace(result, details=kept))
+
+
+def models_evidence(result: Result) -> tuple[Result, None, list]:
+    """The models result of a kind that takes no model id from /v1/models (bionemo, other) for
+    a deferred no_models: the GET stays as evidence, nothing is judged (not_applicable)."""
+    shown = dataclasses.replace(
+        result, status=NOT_APPLICABLE, reason="not_this_kind", message=MODELS_EVIDENCE_ONLY,
+        details={"status": result.details.get("status"), "shape": result.details.get("shape")},
+    )
+    return shown, None, []
+
+
 def check_models(
     ep: Endpoint,
     requested: str | None,
     ev: Evidence | None = None,
     plan_entry: Mapping[str, Any] | None = None,
     kind: str | None = None,
+    defer_no_models: bool = False,
 ) -> tuple[Result, str | None, list[dict[str, Any]]]:
     """GET /v1/models (hosted, with a requested id: GET /v1/models/ID, which needs no key) and
     choose the model the other checks test: the requested id when it is served; with no
@@ -1741,6 +1792,11 @@ def check_models(
     required) and evidence only otherwise. With no kind a list in the available_models shape is
     evidence only too (it is no chat NIM's: the caller reads details["shape"]); no other check
     changes.
+
+    `defer_no_models`: with no `kind`, an empty list is returned as a failed result (reason
+    no_models, details["deferred"]) instead of raised, because a probe the caller has not read
+    yet may show a kind that needs no served id (bionemo). The caller then raises
+    models_error(result) for a kind that does need one, or calls models_evidence(result).
 
     Returns (result, chosen id or None, cards: id, root, parent, owned_by, max_model_len).
     chosen is None when nothing can be tested (model_not_served, model_end_of_life, or a failed
@@ -1820,15 +1876,13 @@ def check_models(
     s.details = {"served": ids[:50], "base_models": base[:50]}
     if not ids and kind == "other":
         return _models_evidence_only(s, res)
+    if not ids and defer_no_models and kind is None:
+        s.details = {**s.details, "deferred": True, "url": url, "status": res.status,
+                     "shape": _models_shape(res)}
+        return s.result(FAIL, "no_models", "/v1/models lists no model",
+                        latency_ms=res.elapsed_ms), None, []
     if not ids:
-        raise nsc.ScriptError(
-            "no_models",
-            f"GET {url} lists no model",
-            "Ask the user whether the NIM finished loading (nim-deploy checks a deployment), "
-            "then rerun",
-            nsc.EXIT_PRECONDITION,
-            {"result": s.result(FAIL, "no_models", "/v1/models lists no model").as_dict()},
-        )
+        raise _no_models_error(url, s.result(FAIL, "no_models", "/v1/models lists no model"))
     if requested and requested in ids:
         chosen = requested
     elif requested:
@@ -2576,6 +2630,7 @@ def check_concurrency(
     model: str,
     plan_entry: Mapping[str, Any] | None = None,
     n: int | None = None,
+    route_confirmed: bool = True,
 ) -> Result:
     """N copies of the chat request (max_tokens 64, the family's off switch when there is one)
     sent at the same moment from N threads; no readiness probe while they run. Pass: all N
@@ -2583,7 +2638,13 @@ def check_concurrency(
     rate_limited (429, never retried), empty_completion, answer_missing (reasoning, no answer,
     finish_reason stop; with length a warning), http_error. N is `n`, else
     request.concurrency, else 4; at most 8, and at most 4 on the hosted API, whose rate limits
-    apply (concurrency_too_high: a load test is nim-benchmark's job)."""
+    apply (concurrency_too_high: a load test is nim-benchmark's job).
+
+    `route_confirmed` False, on a target whose kind is only a guess (ep.route_guard): one
+    request goes first, alone (request 1), and when it gets 404 or 405 (wrong_route) the batch
+    is not sent, so a NIM with no chat route sees one POST, not N; otherwise the N requests
+    follow (numbers 2 to N + 1). The runner passes it False until a chat request of the run has
+    shown that the route exists."""
     s = _Session(ep, ev, "concurrency", plan_entry)
     if s.not_applicable:
         return s.not_applicable_result()
@@ -2600,6 +2661,15 @@ def check_concurrency(
         )
     max_tokens = int(s.request.get("max_tokens") or nf.CONCURRENCY_TOKENS)
     body = chat_body(model, CHAT_PROMPT, max_tokens=max_tokens, switch=s.request.get("switch"))
+    first = 0  # the number of the request before the first of the batch
+    if ep.route_guard and not route_confirmed:
+        probe = s.post(body, role="route check", number=1, count=False)
+        reason, text = _concurrency_reason(probe, ep)
+        if reason == "wrong_route":
+            s.attempts = 1
+            return s.result(FAIL, reason, text, details={"n": count, "route_checked": True},
+                            latency_ms=probe.res.elapsed_ms)
+        first = 1
     exchanges: list[_Exchange | None] = [None] * count
     crashed: list[BaseException] = []
     barrier = threading.Barrier(count)
@@ -2609,7 +2679,7 @@ def check_concurrency(
             barrier.wait(timeout=30)
         try:
             exchanges[index] = s.post(body, role=f"request {index + 1} of {count}",
-                                      number=index + 1, count=False)
+                                      number=first + index + 1, count=False)
         except Exception as exc:  # raised again below, in the caller's thread
             crashed.append(exc)
 

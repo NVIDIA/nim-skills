@@ -75,7 +75,7 @@ report's structure.
 | `response_too_large` | the body passed the read limit (8 MB JSON, 2 MB stream) |
 | `unauthorized` | 401 or 403: no key (pass `--api-key-env NAME`), or the key was refused |
 | `rate_limited` | 429: the endpoint's limit, not the model's; never retried. Hosted rate limits "vary per model" (https://forums.developer.nvidia.com/raw/300317) |
-| `model_not_served` | 404 ``The model `X` does not exist.`` (https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/serving.py) |
+| `model_not_served` | 404 ``The model `X` does not exist.`` (https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/serving.py). Only a 404 whose message names the model (or `param` is `model`) is this reason: a generic 404 such as `This route does not exist` is `wrong_route` on a NIM of unknown kind, else `http_error` |
 | `model_end_of_life` | hosted 410: the model "has reached its end of life" |
 | `http_error` | any other status than 200 |
 | `not_json` | a 200 that is not JSON, such as a proxy page, JSON nested deeper than 64 levels, or JSON with `NaN`, `Infinity` or a number too large for a float, which JSON does not have (such an answer is kept as text, and never ends the run) |
@@ -417,9 +417,11 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/about-nim-llm/release-no
 | pass | all N answer 200 with text; each latency and the wall time are recorded |
 | warnings | through a kubectl port-forward every request reaches one pod, so the Service's load balancing is not tested (https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/); answers with reasoning but no `content` and `finish_reason` `length`: reasoning used the budget |
 | not applicable | only an out-of-scope family |
+| route check | on a NIM whose kind is only the default (nothing named it) and no chat check of the run has passed yet, one request is sent alone first: HTTP 404 or 405 is `wrong_route` and the N requests are not sent; otherwise the N follow, so the NIM gets N + 1 requests (evidence 1 to N + 1). After a passed chat check, or for a known kind, the N go at once |
 
 | fail reason | when |
 |---|---|
+| `wrong_route` | the route check got 404 or 405: the NIM does not serve chat, so its kind may be another one (`--kind`) |
 | `rejected_503` | 503: a queue limit is set (vLLM `--max-num-queued-reqs`, `--max-num-queued-tokens`; SGLang `--max-queued-requests`) |
 | `gateway_error` | 502 or 504 from a proxy or gateway |
 | `rate_limited` | 429; never retried |
@@ -480,7 +482,7 @@ Check results (`status` is the one a check gives with the reason):
 | `health_route_not_served` | not_applicable | health | neither ready nor `/health` is served |
 | `health_port_not_reached` | not_applicable | health | `NIM_HEALTH_PORT` moved the health routes to a port this run cannot reach |
 | `hosted_no_health_route` | not_applicable | health | the hosted API has no health route |
-| `no_models` | error, exit 3 | models | `/v1/models` lists no model |
+| `no_models` | error, exit 3 | models | `/v1/models` lists no model. With no kind named, the error waits for the `/openapi.json` probe: a BioNeMo NIM (it needs no served id) gets `models` `not_applicable` (`not_this_kind`) instead; every other kind keeps `no_models` |
 | `empty_completion` | fail | chat, concurrency | no generated text, or zero completion tokens |
 | `control_tokens_in_content` | fail | chat, reasoning_on | raw control tokens in `content` |
 | `rejected_503` | fail | concurrency | a queue limit rejected a request |

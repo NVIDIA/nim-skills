@@ -28,7 +28,11 @@ embedding-named NIM sends chat requests, so pass it only when sure.
 
 A probe keeps chat checks from being sent and plans `health` and `models` only, with no record:
 it never makes a check of the kind apply, and `--kind` confirms the kind and runs its checks. A
-NIM whose routes include `/v1/chat/completions` is not named by the other routes it lists.
+NIM whose routes include `/v1/chat/completions` is not named by the other routes it lists; the
+kind is read from every route of the document (the saved list is cut to 200 routes, but the
+routes that decide the kind are kept first). An empty `/v1/models` list (`no_models`) waits for
+that probe when no kind is named: a probe that shows BioNeMo, which needs no served id, ends
+in `models` `not_applicable`; for any other kind it is still `no_models`.
 
 A hosted API URL (`https://integrate.api.nvidia.com`) with a kind that serves no chat is
 `bad_input`: the routes of these kinds there are not verified. Ask "Is this an embedding,

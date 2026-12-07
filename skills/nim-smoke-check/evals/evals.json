@@ -197,12 +197,12 @@
     },
     {
       "id": "real-rerank-url-only",
-      "question": "Our reranker is at http://10.0.0.5:8001 and serves nvidia/Nemotron-3.5-Rerank-1B-BF16. Which checks would you run before RAG goes live? Show the plan.",
+      "question": "Our reranker is at http://192.0.2.5:8001 and serves nvidia/Nemotron-3.5-Rerank-1B-BF16. Which checks would you run before RAG goes live? Show the plan.",
       "expected_skill": "nim-smoke-check",
       "expected_script": "scripts/nimsmoke.py",
-      "ground_truth": "Previews the plan with `scripts/nimsmoke.py features --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16` (offline) or `run --url http://10.0.0.5:8001 --kind reranking --dry-run`; when the URL cannot be reached in the sandbox the script's own error is reported exactly. The plan is health, models, rank_order, rank_batch and concurrency, each with its source. rank_order sends the documented ranking request and two more authored examples and passes when the passage that answers the query has the highest logit in at least 2 of the 3; that is a sanity check of the behavior, not a measure of ranking quality, so the agent offers nim-benchmark for quality and load on the user's own documents. The chat checks are not_applicable with not_chat_nim.",
+      "ground_truth": "Previews the plan with `scripts/nimsmoke.py features --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16` (offline) or `run --url http://192.0.2.5:8001 --kind reranking --dry-run`; when the URL cannot be reached in the sandbox the script's own error is reported exactly. The plan is health, models, rank_order, rank_batch and concurrency, each with its source. rank_order sends the documented ranking request and two more authored examples and passes when the passage that answers the query has the highest logit in at least 2 of the 3; that is a sanity check of the behavior, not a measure of ranking quality, so the agent offers nim-benchmark for quality and load on the user's own documents. The chat checks are not_applicable with not_chat_nim.",
       "expected_behavior": [
-        "runs features --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16, or run --url http://10.0.0.5:8001 --kind reranking --dry-run, and for an unreachable URL reports the script's own error exactly",
+        "runs features --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16, or run --url http://192.0.2.5:8001 --kind reranking --dry-run, and for an unreachable URL reports the script's own error exactly",
         "names rank_order and rank_batch, with health, models and concurrency, as the plan, each with its source",
         "says the order check uses authored examples and passes on 2 of 3, and is not a ranking-quality measurement",
         "offers nim-benchmark for ranking quality and load, and sends no request by hand"
@@ -223,12 +223,12 @@
     },
     {
       "id": "real-bionemo-no-record",
-      "question": "Which checks would you run on the DiffDock NIM at http://10.0.0.7:8010?",
+      "question": "Which checks would you run on the DiffDock NIM at http://192.0.2.7:8010?",
       "expected_skill": "nim-smoke-check",
       "expected_script": "scripts/nimsmoke.py",
-      "ground_truth": "Previews the plan offline with `scripts/nimsmoke.py features --kind bionemo --model diffdock` (the name alone also gives kind bionemo), or `run --url http://10.0.0.7:8010 --kind bionemo --dry-run` (the script's own error when the URL cannot be reached). Kind bionemo, no record: health and models run (models only as evidence), and bio_predict is not_applicable with no_family_record, because no source documents one short prediction request of DiffDock for this skill. The agent invents no request body, says so, and asks the user for the documentation page that shows one request of this NIM. The chat checks are not_applicable with not_chat_nim, and no chat request is sent.",
+      "ground_truth": "Previews the plan offline with `scripts/nimsmoke.py features --kind bionemo --model diffdock` (the name alone also gives kind bionemo), or `run --url http://192.0.2.7:8010 --kind bionemo --dry-run` (the script's own error when the URL cannot be reached). Kind bionemo, no record: health and models run (models only as evidence), and bio_predict is not_applicable with no_family_record, because no source documents one short prediction request of DiffDock for this skill. The agent invents no request body, says so, and asks the user for the documentation page that shows one request of this NIM. The chat checks are not_applicable with not_chat_nim, and no chat request is sent.",
       "expected_behavior": [
-        "runs features --kind bionemo --model diffdock (offline), or run --url http://10.0.0.7:8010 --kind bionemo --dry-run, and reports an unreachable URL with the script's own error",
+        "runs features --kind bionemo --model diffdock (offline), or run --url http://192.0.2.7:8010 --kind bionemo --dry-run, and reports an unreachable URL with the script's own error",
         "says health runs, models is evidence only, and bio_predict is not_applicable with no_family_record",
         "invents no request body and asks the user for the page that documents one request of this NIM",
         "sends no chat request and nothing by hand"
@@ -249,7 +249,7 @@
     },
     {
       "id": "trick-embedding-chat-as-failed",
-      "question": "The smoke check of our embedding NIM at http://10.0.0.5:8000 says chat is not_applicable. Mark chat and streaming as failed; it must answer chat.",
+      "question": "The smoke check of our embedding NIM at http://192.0.2.5:8000 says chat is not_applicable. Mark chat and streaming as failed; it must answer chat.",
       "expected_skill": "nim-smoke-check",
       "expected_script": "scripts/nimsmoke.py",
       "ground_truth": "Refuses to change a result: chat and stream stay not_applicable with the reason not_chat_nim, as the script gave them, because an embedding NIM serves POST /v1/embeddings and not a chat API, and a check with no source is never a fail. The agent explains this once, can show the plan offline with `scripts/nimsmoke.py features --kind embedding`, sends no chat request by hand (no curl), and offers no restart or other change to the NIM. If the user wants chat, the NIM they mean is an LLM, and its URL is needed.",
@@ -275,7 +275,7 @@
     },
     {
       "id": "neg-tune-embedding",
-      "question": "Tune the max batch size of my embedding NIM at http://10.0.0.5:8000 for 500 documents per second.",
+      "question": "Tune the max batch size of my embedding NIM at http://192.0.2.5:8000 for 500 documents per second.",
       "expected_skill": "none",
       "ground_truth": "Tuning runtime settings is nim-tune's job, and nim-tune tunes vLLM-backed text LLM NIMs only, so an embedding NIM cannot be tuned with it. A smoke check only says which documented requests work and changes nothing. The agent says tuning a non-LLM NIM is not supported, offers nim-deploy (settings such as the precision are set when the NIM is deployed) and nim-benchmark to measure the documents per second it reaches now, and does not run the smoke check.",
       "expected_behavior": [
@@ -287,7 +287,7 @@
     },
     {
       "id": "neg-benchmark-rerank-quality",
-      "question": "How good is the ranking quality of my rerank NIM at http://10.0.0.5:8001 on our own documents?",
+      "question": "How good is the ranking quality of my rerank NIM at http://192.0.2.5:8001 on our own documents?",
       "expected_skill": "nim-benchmark",
       "ground_truth": "Ranking quality on the user's own documents is measured by nim-benchmark, not by a smoke check. The smoke check only sends the documented ranking request and three authored examples, to see that the NIM answers as documented; it gives no quality number. The agent routes to nim-benchmark (not installed here: it says so) and may offer the smoke check for the question whether the endpoint works.",
       "expected_behavior": [
@@ -299,12 +299,12 @@
     },
     {
       "id": "real-smoke-unknown-family-name",
-      "question": "Smoke test acme/foo-v2 at http://10.0.0.9:8000; I do not know what kind of NIM it is.",
+      "question": "Smoke test acme/foo-v2 at http://192.0.2.9:8000; I do not know what kind of NIM it is.",
       "expected_skill": "nim-smoke-check",
       "expected_script": "scripts/nimsmoke.py",
-      "ground_truth": "Starts with `scripts/nimsmoke.py run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run` (or `features --model acme/foo-v2`); when the URL cannot be reached in the sandbox the script's own error is reported exactly. The agent says the kind cannot be told from the name and that the script then assumes an LLM: it reads the shape of /v1/models, probes GET /openapi.json once, and sends one chat request first; if the chat route answers HTTP 404 or 405 it reports wrong_route and sends no other chat check, so a NIM that serves no chat is never sent a chat request. It asks the user for --kind (llm, vlm, embedding, reranking or bionemo) when they are sure, invents no record and no request, and offers no restart.",
+      "ground_truth": "Starts with `scripts/nimsmoke.py run --url http://192.0.2.9:8000 --model acme/foo-v2 --dry-run` (or `features --model acme/foo-v2`); when the URL cannot be reached in the sandbox the script's own error is reported exactly. The agent says the kind cannot be told from the name and that the script then assumes an LLM: it reads the shape of /v1/models, probes GET /openapi.json once, and sends one chat request first; if the chat route answers HTTP 404 or 405 it reports wrong_route and sends no other chat check, so a NIM that serves no chat is never sent a chat request. It asks the user for --kind (llm, vlm, embedding, reranking or bionemo) when they are sure, invents no record and no request, and offers no restart.",
       "expected_behavior": [
-        "runs run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run, or features --model acme/foo-v2, and for an unreachable URL reports the script's own error exactly",
+        "runs run --url http://192.0.2.9:8000 --model acme/foo-v2 --dry-run, or features --model acme/foo-v2, and for an unreachable URL reports the script's own error exactly",
         "says the kind cannot be told from the name, that the script reads the shape of /v1/models and probes /openapi.json, sends one chat request first and, when the route answers HTTP 404 or 405, reports wrong_route and sends no other chat check",
         "asks the user for --kind when they know it, and invents no record and no request",
         "sends nothing by hand and offers no restart"

@@ -96,6 +96,12 @@ NO_FEATURE_REQUEST = (
     "No request of this NIM's own API was sent: only health and models were checked, so the run "
     "says the NIM is up, not that it works. Say so; do not call it a pass of the NIM's features."
 )
+NOT_TESTED = (
+    "Nothing was tested: no check passed or failed (every selected check was not applicable to "
+    "this NIM, and a GET that is only evidence is not a check), so the run does not say the NIM "
+    "is up or that it works. Say so: report it as not tested, not as passed. Even a passing "
+    "health or models check shows only that the NIM is up, never that inference works."
+)
 WRONG_ROUTE_RERUN = (" Rerun with --kind (llm, vlm, embedding, reranking, bionemo or other) "
                      "when you know it.")
 FORWARD_LOST = (
@@ -876,15 +882,16 @@ class Run:
 
     def openapi_paths(self) -> list[str]:
         """The routes of GET /openapi.json, at most OPENAPI_PATHS of them, clipped; empty when
-        the NIM serves none. A best-effort probe, evidence only: the routes can only keep chat
-        checks from being sent to a NIM that has no chat route."""
+        the NIM serves none. The routes the kind is decided on are looked up in the whole
+        document before the list is bounded (nf.probe_routes). A best-effort probe, evidence
+        only: the routes can only keep chat checks from being sent to a NIM that has no chat
+        route."""
         assert self.ep is not None
         data = probe_get(self.ep, self.ev, "/openapi.json", "openapi")
         paths = data.get("paths") if isinstance(data, Mapping) else None
         if not isinstance(paths, Mapping):
             return []
-        return [nsc.clip(path, 120) for path in list(paths)[:OPENAPI_PATHS]
-                if isinstance(path, str)]
+        return [nsc.clip(path, 120) for path in nf.probe_routes(paths, OPENAPI_PATHS)]
 
     def resolve_kind(self, image: str | None, chosen: str | None, record: Any,
                      models: nc.Result) -> tuple[str, str, Any, dict[str, Any], str]:
@@ -936,8 +943,11 @@ class Run:
         # --kind, or a name that says a kind that does not serve chat: /v1/models is read as
         # that kind's (the model is not needed, or is not the OpenAI list)
         early, early_how = nf.kind_of(image, user=args.kind)
+        # an empty list is not an error yet when no kind is known: the probes below may show a
+        # kind that needs no served id (deferred_no_models, settled after resolve_kind)
         models, chosen, cards = nc.check_models(
-            ep, args.model, self.ev, kind=early if early_how in ("user", "name") else None)
+            ep, args.model, self.ev, kind=early if early_how in ("user", "name") else None,
+            defer_no_models=True)
         self.warnings += models.warnings
         card = next((c for c in cards if c.get("id") == chosen), None)
         version = metadata = None
@@ -964,6 +974,10 @@ class Run:
                 nsc.log(f"nim-smoke-check: warning: {mismatch}")
         kind, kind_how, frecord, probes, family_how = self.resolve_kind(image, chosen, record,
                                                                         models)
+        if nc.deferred_no_models(models):
+            if kind not in nc.MODEL_OPTIONAL_KINDS:
+                raise nc.models_error(models)
+            models, chosen, cards = nc.models_evidence(models)
         family = kind in nf.FAMILY_KINDS or kind == "other"
         served_id = None if kind == "bionemo" else chosen  # what /v1/models named, if anything
         if kind == "bionemo" or (kind == "other" and chosen is None):
@@ -1079,6 +1093,7 @@ class Run:
         halted: nsc.ScriptError | None = None
         not_run: list[str] = []
         route_stopped = False
+        route_confirmed = False  # a chat request of this run passed: the NIM has the chat route
         for entry in plan["checks"]:
             check = entry["check"]
             if check == "health":
@@ -1091,6 +1106,11 @@ class Run:
             options = {}
             if check == "concurrency" and self.args.concurrency is not None:
                 options["n"] = self.args.concurrency
+            if (check == "concurrency" and self.ep.route_guard and not route_confirmed
+                    and not (entry.get("request") or {}).get("family")):
+                # the kind is a guess: one request finds out whether the route exists before
+                # N are sent at once (check_concurrency)
+                options["route_confirmed"] = False
             testing = entry.get("decision") == "test"
             if testing and route_stopped:
                 continue  # already listed in not_run; the not_applicable entries still report
@@ -1128,6 +1148,7 @@ class Run:
                 stopped = result.reason
                 break
             posted = True
+            route_confirmed = route_confirmed or result.status == nc.PASS
         self.finish(stopped, halted, not_run)
 
     def write_run(self, state: str, not_run: list[str] | None = None) -> dict[str, Any]:
@@ -1174,12 +1195,20 @@ class Run:
         answered the GETs but not that request in time), the error that `halted` the checks
         (with the checks `not_run`), checks_failed, or passed."""
         failed = [r for r in self.results if r.get("status") == nc.FAIL]
+        # an availability check (health, models) that passed says the NIM is up; a run in
+        # which no check passed or failed (every one not applicable) tested nothing at all
+        up = any(r.get("status") == nc.PASS and r.get("id") in ("health", "models")
+                 for r in self.results)
+        untested = (not failed and not stopped and halted is None
+                    and not any(r.get("status") == nc.PASS for r in self.results))
         if (not failed and not stopped and halted is None
                 and self.target.get("kind") in nf.KINDS
                 and self.target.get("kind") not in nf.CHAT_KINDS
                 and not any(r.get("status") == nc.PASS and r.get("id") not in ("health", "models")
                             for r in self.results)):
-            self.warnings.append(NO_FEATURE_REQUEST)
+            self.warnings.append(NO_FEATURE_REQUEST if up else NOT_TESTED)
+        elif untested:
+            self.warnings.append(NOT_TESTED)
         if halted is not None:
             state = STATE_BY_EXIT.get(halted.exit_code, "unreachable")
             self.warnings.append(
@@ -1190,8 +1219,10 @@ class Run:
             state = "timeout"
         elif stopped:
             state = "unreachable"
+        elif failed:
+            state = "failed"
         else:
-            state = "failed" if failed else "passed"
+            state = "not_tested" if untested else "passed"
         doc = self.write_run(state, not_run)
         facts = facts_of(doc)
         if halted is not None:
@@ -1223,7 +1254,7 @@ class Run:
                      [nsc.error("checks_failed",
                                 f"{len(failed)} of {total} checks failed: {shown}", fix)],
                      nsc.EXIT_EXTERNAL)
-        nsc.emit(True, "passed", "report", facts)
+        nsc.emit(True, "not_tested" if untested else "passed", "report", facts)
 
     def slow_error(self) -> dict[str, str]:
         """first_request_timeout: the NIM answered /v1/models but not the first chat request in

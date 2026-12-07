@@ -368,6 +368,22 @@ def image_name_text(image: str | None) -> str | None:
     return path.rsplit("/", 1)[-1]
 
 
+PROBE_ROUTES = ("/v1/chat/completions", "/v1/embeddings", "/v1/ranking")  # decide a kind
+PROBE_PREFIX = "/biology/"  # any route under it shows BioNeMo
+
+
+def probe_routes(paths: Iterable[Any], limit: int) -> list[str]:
+    """The routes of a GET /openapi.json document to keep as probe evidence: those that
+    kind_from_probes decides on (PROBE_ROUTES, and the first route under /biology/) are looked
+    up in the whole document first, then the others fill the list up to `limit` in document
+    order. A long document cannot hide the chat route behind the first `limit` keys."""
+    every = [path for path in paths if isinstance(path, str)]
+    decisive = [path for path in PROBE_ROUTES if path in every]
+    decisive += [path for path in every if path.startswith(PROBE_PREFIX)][:1]
+    rest = [path for path in every if path not in decisive]
+    return [*decisive, *rest][:max(limit, len(decisive))]
+
+
 def kind_from_probes(probes: Mapping[str, Any] | None) -> str | None:
     """The kind two read-only probes show, or None: the routes of GET /openapi.json
     (/v1/embeddings, /v1/ranking, a /biology/ route), or a /v1/models answer in the

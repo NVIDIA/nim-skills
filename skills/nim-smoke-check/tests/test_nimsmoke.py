@@ -2284,3 +2284,149 @@ def test_concurrency_option_reaches_the_family_check(tmp_path: Path) -> None:
                                  "3", "--kind", "reranking")
         assert len(nim.posts()) == 3
     assert code == 0 and by_id(payload)["concurrency"]["status"] == "pass"
+
+
+# --- review fixes: probe routes, concurrency guard, empty model list, nothing tested ---------------
+
+
+def openapi_routes(*first_and_last: str, filler: int = 250) -> dict[str, Any]:
+    """A /openapi.json answer: the first routes, `filler` others, then the last ones."""
+    first, last = first_and_last[:1], first_and_last[1:]
+    paths = [*first, *(f"/v1/extra/{index}" for index in range(filler)), *last]
+    return {"/openapi.json": (200, {"openapi": "3.1.0", "paths": {p: {} for p in paths}})}
+
+
+def test_the_chat_route_past_the_evidence_limit_still_keeps_the_kind_unknown(
+    tmp_path: Path,
+) -> None:
+    """The document lists /v1/embeddings first and /v1/chat/completions after more routes than
+    the evidence keeps: the kind is looked up in the whole document, so it is not embedding and
+    the chat checks run; the saved list stays bounded."""
+    routes = openapi_routes("/v1/embeddings", "/v1/chat/completions")
+    with kit.FakeNim(UNKNOWN, routes=routes) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--checks", "health,models,chat")
+        assert nim.gets("/openapi.json") and len(chat_posts(nim)) == 1
+    assert code == 0, payload
+    target = payload["facts"]["target"]
+    assert (target["kind"], target["kind_how"]) == ("llm", "default")
+    assert statuses(payload)["chat"] == ("pass", "ok")
+    # the same document without a chat route is an embedding NIM, however far its route is
+    late = openapi_routes("/v1/extra/first", "/v1/embeddings")
+    with kit.FakeNim(UNKNOWN, routes=late) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "late", "--checks", "health,models,chat")
+        assert chat_posts(nim) == []
+    assert payload["facts"]["target"]["kind"] == "embedding"
+
+
+def test_probe_routes_keep_the_deciding_routes_and_bound_the_rest() -> None:
+    paths = [f"/v1/extra/{index}" for index in range(300)]
+    kept = nf.probe_routes([*paths, "/biology/a/predict", "/biology/b/predict",
+                            "/v1/chat/completions", "/v1/ranking", 7], 200)
+    assert len(kept) == 200
+    assert {"/v1/chat/completions", "/v1/ranking", "/biology/a/predict"} <= set(kept)
+    assert "/biology/b/predict" not in kept and 7 not in kept
+    assert nf.kind_of(probes={"openapi_paths": kept}) == ("llm", "default")
+    assert nf.probe_routes(["/a", "/b"], 200) == ["/a", "/b"]
+    assert nf.probe_routes(["/a", "/v1/chat/completions"], 0) == ["/v1/chat/completions"]
+
+
+def test_concurrency_alone_on_an_unknown_target_sends_one_post_before_the_batch(
+    tmp_path: Path,
+) -> None:
+    """No chat check ran before concurrency, and the kind is only a guess: a NIM with no chat
+    route gets one POST (404 or 405 is wrong_route), not the whole batch."""
+    with kit.FakeNim("acme/foo-v2", kind="embedding") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--checks", "concurrency")
+        assert [s.path for s in nim.posts()] == ["/v1/chat/completions"]
+    assert (code, payload["state"]) == (4, "failed")
+    assert statuses(payload)["concurrency"] == ("fail", "wrong_route")
+    assert any("wrong_route" in w for w in payload["facts"]["warnings"])
+    # a chat route that exists: the one request, then the batch, in parallel
+    with kit.FakeNim(UNKNOWN, delay=HOLD) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "chat", "--checks", "concurrency")
+        assert len(chat_posts(nim)) == 5 and nim.peak == 4
+    assert code == 0, payload
+    assert statuses(payload)["concurrency"] == ("pass", "ok")
+    assert payload["facts"]["target"]["kind_how"] == "default"
+    evidence = by_id(payload)["concurrency"]["evidence"]
+    assert len(evidence) == 5 and evidence[0].endswith("concurrency-1.json")
+
+
+def test_concurrency_after_a_passed_chat_check_sends_no_extra_post(tmp_path: Path) -> None:
+    with kit.FakeNim(UNKNOWN, delay=0.2) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--checks", "chat,concurrency")
+        assert len(chat_posts(nim)) == 1 + 4
+    assert code == 0 and statuses(payload)["concurrency"] == ("pass", "ok")
+    assert len(by_id(payload)["concurrency"]["evidence"]) == 4
+    # a target whose kind is known has no guard and no extra request either
+    with kit.FakeNim(LLAMA) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "known", "--checks", "concurrency")
+        assert len(chat_posts(nim)) == 4
+    assert code == 0 and len(by_id(payload)["concurrency"]["evidence"]) == 4
+
+
+def test_a_generic_404_of_the_chat_route_reaches_the_route_guard(tmp_path: Path) -> None:
+    """A gateway that answers {"detail": "This route does not exist"} names no model: it is
+    wrong_route on a target of unknown kind, and the checks after it are not sent."""
+    routes = {"/v1/chat/completions": (404, {"detail": "This route does not exist"})}
+    with kit.FakeNim("acme/foo-v2", routes=routes) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--checks", "chat,stream")
+        assert len(chat_posts(nim)) == 1
+    assert statuses(payload)["chat"] == ("fail", "wrong_route")
+    assert "stream" not in statuses(payload)
+    assert "stream" in json.loads(
+        (tmp_path / "out" / "results.json").read_text(encoding="utf-8"))["not_run"]
+
+
+def test_an_unnamed_endpoint_with_no_models_and_biology_routes_reaches_planning(
+    tmp_path: Path,
+) -> None:
+    """{"data": []} on /v1/models is no_models for a NIM that needs a served id; a BioNeMo NIM
+    takes none, and the probe that shows it is read before the error."""
+    routes = {"/v1/models": (200, {"object": "list", "data": []}),
+              **openapi_routes("/biology/mit/boltz2/predict", filler=3)}
+    with kit.FakeNim("acme/x", routes=routes) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "bio")
+        assert nim.posts() == [] and nim.gets("/openapi.json")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    assert payload["facts"]["target"]["kind"] == "bionemo"
+    assert statuses(payload)["models"] == ("not_applicable", "not_this_kind")
+    assert statuses(payload)["health"] == ("pass", "ok")
+    assert by_id(payload)["models"]["evidence"] == ["evidence/models-1.json"]
+    # kinds that need a served id keep no_models: an embedding route, no route at all, --kind
+    embed = {"/v1/models": (200, {"object": "list", "data": []}),
+             **openapi_routes("/v1/embeddings", filler=3)}
+    for name, extra, served in (("embed", (), embed), ("none", (), {
+            "/v1/models": (200, {"object": "list", "data": []})}),
+            ("llm", ("--kind", "llm"), {"/v1/models": (200, {"object": "list", "data": []}),
+                                         **openapi_routes("/biology/x/predict", filler=1)})):
+        with kit.FakeNim("acme/x", routes=served) as nim:
+            code, payload, _ = smoke(nim, tmp_path / name, *extra)
+            assert nim.posts() == []
+        assert (code, payload["state"]) == (3, "precondition"), (name, payload)
+        assert [e["code"] for e in payload["errors"]] == ["no_models"]
+
+
+def test_a_run_in_which_no_check_passed_or_failed_is_not_tested(tmp_path: Path) -> None:
+    """--kind other with only chat selected: health is not selected, chat is not applicable and
+    a 404 on /v1/models is only evidence. Nothing ran, so the NIM is not said to be up."""
+    routes = {"/v1/models": (404, {"detail": "Not Found"})}
+    with kit.FakeNim("acme/x", routes=routes) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--kind", "other", "--checks", "chat")
+        assert nim.posts() == []
+    assert (code, payload["state"]) == (0, "not_tested"), payload
+    assert payload["next"] == "report"
+    assert payload["facts"]["counts"]["pass"] == 0 and payload["facts"]["counts"]["fail"] == 0
+    warnings = " ".join(payload["facts"]["warnings"])
+    assert "Nothing was tested" in warnings and "not as passed" in warnings
+    assert "never that inference works" in warnings
+    assert "the run says the NIM is up" not in warnings
+    assert "Result: **not_tested**" in (tmp_path / "out" / "report.md").read_text(
+        encoding="utf-8")
+    # a passing availability check keeps its own warning and the state passed
+    with kit.FakeNim("acme/x") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "up", "--kind", "other")
+    assert (code, payload["state"]) == (0, "passed")
+    warnings = " ".join(payload["facts"]["warnings"])
+    assert "says the NIM is up, not that it works" in warnings
+    assert "Nothing was tested" not in warnings
