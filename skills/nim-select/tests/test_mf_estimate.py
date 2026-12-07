@@ -312,6 +312,52 @@ def test_f32_checkpoint_counts_half() -> None:
     assert len([n for n in result["notes"] if "float32" in n]) == 1
 
 
+def test_a_float32_checkpoint_is_not_rejected_on_raw_bytes_without_a_config() -> None:
+    """97 GiB of files on an 80 GiB card: if they are float32 the default dtype casts them to 16
+    bit, so without the stored precision (a gated repository, a folder with no config.json) the
+    raw bytes are no proof; the rejection needs even the halved weights not to fit."""
+    big = [{"rfilename": "model.safetensors", "size": 97 * 2**30}]
+    for problem in ("gated", "missing", "not_json"):
+        unread = est.estimate_model(est.ModelData(big, None, None, None, problem), 1, 80.0)
+        assert unread["verdict"] == "unknown" and unread["confidence"] == "none", problem
+    # the Hub's parameter counts establish the precision: 16-bit files are what they are
+    sixteen = est.estimate_model(est.ModelData(big, {"BF16": 48 * 10**9}, None, None, "gated"), 1, 80.0)
+    assert sixteen["verdict"] == "does_not_fit" and "counted at half" not in sixteen["reasons"][0]
+    # float32 counts say the same as the cast: half of the files
+    f32 = est.estimate_model(est.ModelData(big, {"F32": 26 * 10**9}, None, None, "gated"), 1, 80.0)
+    assert f32["verdict"] == "unknown"
+    # a defensible lower bound still rejects: even half of 200 GiB is above the card
+    huge = [{"rfilename": "model.safetensors", "size": 200 * 2**30}]
+    rejected = est.estimate_model(est.ModelData(huge, None, None, None, "gated"), 1, 80.0)
+    assert rejected["verdict"] == "does_not_fit" and "counted at half" in rejected["reasons"][0]
+
+
+def test_a_local_float32_declaration_is_no_proof_for_a_rejection() -> None:
+    """A local folder has no parameter counts: its config.json declares float32, which does not
+    establish what the files hold. The lower bound counts the cast (half), so 97 GiB on an 80 GiB
+    card is not `does_not_fit`; the estimate keeps the whole files, so it is never `fits` either."""
+    config = {**fixture_json("hf", "Qwen__Qwen3-8B.config.json"), "torch_dtype": "float32"}
+    files = [{"rfilename": "model.safetensors", "size": 97 * 2**30}]
+    result = est.estimate_model(est.ModelData(files, None, None, config, None, local=True), 1, 80.0)
+    assert result["verdict"] == "unknown" and result["facts"]["precision"] == "fp32"
+    assert any("not established" in n for n in result["notes"])
+    assert row(result, 1)["weights_gib"] > 97  # the estimate is not halved
+    # a file too big even for the cast is still rejected
+    big = [{"rfilename": "model.safetensors", "size": 200 * 2**30}]
+    assert est.estimate_model(est.ModelData(big, None, None, config, None, local=True), 1, 80.0)["verdict"] == "does_not_fit"
+    # a 16-bit declaration is read as before: 97 GiB does not fit
+    plain = est.estimate_model(est.ModelData(files, None, None, fixture_json("hf", "Qwen__Qwen3-8B.config.json"), None, local=True), 1, 80.0)
+    assert plain["verdict"] == "does_not_fit"
+
+
+def test_split_problems_reads_the_config_only() -> None:
+    config = {**fixture_json("hf", "Qwen__Qwen3-0.6B.config.json"), "num_attention_heads": 3, "num_key_value_heads": 3}
+    data = est.ModelData([{"rfilename": "model.safetensors", "size": 10**9}], None, None, config)
+    assert any("not divisible by 2" in w for w in est.split_problems(data, 2))
+    assert est.split_problems(data, 1) == []
+    assert est.split_problems(est.ModelData([], None, None, None, "gated"), 2) == []
+
+
 def test_extra_copies_of_weights_are_not_counted() -> None:
     """gpt-oss-20b holds its weights three times (root shards, original/, metal/); only the root
     shards are the weights an engine loads. A Mistral-format `consolidated.*` next to

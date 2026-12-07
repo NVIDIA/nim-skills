@@ -203,7 +203,9 @@ gated one look the same: check the id, accept the model's terms, pass the token)
 
 ## Limits
 
-No SGLang start, no Helm long start and no `NIM_MAX_MODEL_LEN` env form was run by this skill. The
+No SGLang start and no Helm long start was run by this skill. The pin together with `--max-model-len`,
+the pin together with `NIM_MAX_MODEL_LEN` and a `vllm-tp2-pp1` pin on two GPUs were started on image
+2.1.7 and reported the pinned profile (by hand with `docker run`, not through this skill). The
 estimate of nim-select is not the listing. A model-free NIM is not a tuned model-specific build:
 compare a model-free run with a model-specific one inside the same family only, naming the engine
 arguments.

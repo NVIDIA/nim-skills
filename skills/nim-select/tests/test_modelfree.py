@@ -1078,3 +1078,103 @@ def test_an_odd_gpu_memory_is_unknown_and_the_output_is_strict_json(tmp_path: Pa
     assert run.code == 0 and run.payload["state"] == "unknown" and "gpu_memory_unknown" in run.facts["estimate"]["reasons"]
     text = json.dumps(run.payload, allow_nan=False)  # raises on NaN or Infinity
     assert "NaN" not in text and "Infinity" not in text
+
+
+# --- the review fixes ---------------------------------------------------------------------------
+
+
+def image_entry(tag: str, digest: str, archs: tuple[str, ...] = ("amd64", "arm64")) -> dict[str, Any]:
+    return {
+        "architectureVariants": [{"architecture": a, "os": "linux"} for a in archs],
+        "digest": digest, "size": 12_000_000_000, "tag": tag,
+    }  # fmt: skip
+
+
+def test_the_automatic_image_is_a_plain_build_never_a_variant_behind_an_alias() -> None:
+    """`2.1` is the image of `2.1.8-model`; the newest plain build is 2.1.7. The shared resolver
+    would lift the variant over it; the model-free command keeps to plain builds, and a variant the
+    user names is still used."""
+    repo = fixture_json("ngc", "repo-vllm-model-free-nim.json")
+    repo["tags"] = ["2.1.8-model", "2.1", *repo["tags"]]
+    images = fixture_json("ngc", "images-vllm-model-free-nim.json")
+    images["images"] = [image_entry("2.1.8-model", "sha256:v8"), image_entry("2.1", "sha256:v8"), *images["images"]]
+    routes = {f"/v2/repos/{MODEL_FREE_REPO}": (200, repo), f"/v2/repos/{MODEL_FREE_REPO}/images": (200, images)}
+    run = mf(f"hf://{QWEN}", repos=(QWEN,), ngc_routes=routes)
+    assert run.code == 0 and run.facts["tag"] == "2.1.7" and run.facts["image_choice"]["kind"] == "newest"
+    latest = mf(f"hf://{QWEN}", "--tag", "latest", repos=(QWEN,), ngc_routes=routes)
+    assert latest.facts["tag"] == "2.1.7"
+    named = mf(f"hf://{QWEN}", "--tag", "2.1.8-model", repos=(QWEN,), ngc_routes=routes)
+    assert named.facts["tag"] == "2.1.8-model" and named.facts["image_choice"]["kind"] == "requested"
+
+
+def test_an_explicit_tensor_parallel_size_is_split_checked_when_gpu_memory_is_unknown(tmp_path: Path) -> None:
+    """Three attention heads cannot split two ways: refused with known memory, and the same with
+    unknown memory; a source that cannot be read keeps the explicit size."""
+    routes = config_routes(num_attention_heads=3, num_key_value_heads=3)
+    known = write_env(tmp_path, host_env(idle=2, idle_indices=[0, 1]), "known.json")
+    unknown = write_env(tmp_path, host_env(idle=2, idle_indices=[0, 1], memory_mib=None), "unknown.json")
+    for env_file in (known, unknown):
+        run = mf(f"hf://{QWEN}", "--tensor-parallel-size", "2", hub_routes=routes, env_file=env_file)
+        assert run.code == 0 and run.payload["state"] == "unknown" and run.handoff is None, env_file
+        assert run.payload["next"] == "ask_user" and "handoff" not in run.facts
+        assert "not divisible by 2" in " ".join(run.facts["estimate"]["reasons"])
+    assert "gpu_memory_unknown" in run.facts["estimate"]["reasons"]  # the memory is still said
+    # a size that splits the model, with unknown memory: handed off as before
+    four = write_env(tmp_path, host_env(idle=4, idle_indices=[0, 1, 2, 3], memory_mib=None), "four.json")
+    ok = mf(f"hf://{QWEN}", "--tensor-parallel-size", "1", hub_routes=routes, env_file=four)
+    assert ok.handoff is not None and ok.handoff["tensor_parallel_size"] == 1
+    # a source that cannot be read: nothing to check, the user's size stands
+    blind = mf("ngc://acme/team/llama-ft:v2", "--tensor-parallel-size", "2", env_file=unknown)
+    assert blind.handoff is not None and blind.handoff["tensor_parallel_size"] == 2
+
+
+def test_a_context_above_the_models_limit_is_not_handed_off() -> None:
+    routes = config_routes(max_position_embeddings=8192)
+    over = mf(f"hf://{QWEN}", "--max-model-len", "16384", hub_routes=routes)
+    assert over.code == 0 and over.payload["state"] == "unknown" and over.payload["next"] == "ask_user"
+    assert over.handoff is None and "handoff" not in over.facts
+    assert any("above the model's 8192" in w for w in over.facts["warnings"])
+    note = " ".join(over.facts["notes"])
+    assert "--max-model-len 16384 is above the 8192 tokens this model allows" in note and "ask the user" in note
+    assert "how many GPUs" not in note
+    for length in ("8192", "4096"):
+        fine = mf(f"hf://{QWEN}", "--max-model-len", length, hub_routes=routes)
+        assert fine.payload["state"] == "fits" and fine.payload["next"] == "confirm_with_user", length
+        assert fine.handoff is not None and fine.handoff["engine_args"][:2] == ["--max-model-len", length]
+    # no length asked: the model's own, handed off
+    assert mf(f"hf://{QWEN}", hub_routes=routes).handoff is not None
+
+
+def k8s_groups(*groups: tuple[str, str | None, int, float]) -> dict[str, Any]:
+    """A Kubernetes environment of mixed architecture (its own `arch` is None) with one GPU group
+    per (name, arch, count, GiB)."""
+    env = k8s_env()
+    base = env["groups"][0]
+    env["groups"] = [
+        {**base, "name": name, "arch": arch, "count": count, "memory_mib": int(gib * 1024)}
+        for name, arch, count, gib in groups
+    ]
+    return env
+
+
+def test_an_amd64_only_image_is_not_given_to_arm64_gpu_groups(tmp_path: Path) -> None:
+    """Mixed cluster: the arm64 group has more GPUs and ranks first, but the 2.1.1 image lists
+    amd64 only; the amd64 group is chosen, and the arm64 one is shown as not usable."""
+    env = k8s_groups(("GB200", "arm64", 8, 180), ("H100", "amd64", 4, 80))
+    run = mf(f"hf://{QWEN}", "--tag", "2.1.1", repos=(QWEN,), env_file=write_env(tmp_path, env))
+    assert run.code == 0 and run.payload["state"] == "fits" and run.handoff is not None
+    assert run.facts["group"]["name"] == "H100" and run.handoff["gpu_name"] == "H100"
+    rows = {g["name"]: g for g in run.facts["groups"]}
+    assert rows["GB200"]["verdict"] == "does_not_fit" and "image_arch_mismatch" in rows["GB200"]["reason"]
+    assert rows["H100"]["verdict"] == "fits" and "reason" not in rows["H100"]
+    # the multi-arch image keeps both groups eligible: the larger arm64 group ranks first
+    both = mf(f"hf://{QWEN}", repos=(QWEN,), env_file=write_env(tmp_path, env, "both.json"))
+    assert both.facts["group"]["name"] == "GB200" and all("reason" not in g for g in both.facts["groups"])
+    # a group of unknown architecture is not filtered, as an environment of unknown architecture is not
+    unknown = k8s_groups(("GB200", "arm64", 8, 180), ("H100", None, 4, 80))
+    kept = mf(f"hf://{QWEN}", "--tag", "2.1.1", repos=(QWEN,), env_file=write_env(tmp_path, unknown, "unknown.json"))
+    assert kept.facts["group"]["name"] == "H100" and kept.handoff is not None
+    # every group on the other architecture: the same error as a single-arch environment
+    arm = k8s_groups(("GB200", "arm64", 8, 180), ("GH200", "arm64", 2, 96))
+    none = mf(f"hf://{QWEN}", "--tag", "2.1.1", repos=(QWEN,), env_file=write_env(tmp_path, arm, "arm.json"))
+    assert (none.code, none.error["code"]) == (3, "image_arch_mismatch") and none.payload["next"] == "ask_user"

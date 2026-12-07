@@ -84,8 +84,12 @@ Numbers are copied from the script's output, never computed.
 - A local folder whose `model.safetensors.index.json` lists weight files that are not all in the folder is
   `unknown` ("incomplete checkpoint"): its size is not the sum of the files that are there.
 - A `--tensor-parallel-size` the model cannot be split by (the reasons name the attention or KV heads) is
-  `unknown` with no hand-off: report the reasons and ask for another size.
-- A `--max-model-len` above the model's own is never `fits`: the engine rejects it; say the warning.
+  `unknown` with no hand-off: report the reasons and ask for another size. The split is checked from
+  `config.json` also when the GPU memory is not known; only a source that cannot be read (`ngc://`, no
+  `config.json`) keeps the size the user gave.
+- A `--max-model-len` above the model's own (8192 limit, 16384 asked) is never `fits` and has no hand-off:
+  the engine rejects it. Say the warning and ask for a length at or below the limit (the note names it)
+  or none; a length at or below the limit keeps its hand-off.
 - Always: the revision note and, for a folder, that it was read on this machine and must exist at the
   same path on the GPU host. For a gated repository: the user accepts its terms on Hugging Face and
   exports `HF_TOKEN` where nim-deploy runs; ask for no value.
@@ -114,8 +118,14 @@ version tag. Never selected by this skill: the `-experimental` repositories (dem
 `model-free-nim-pb6` and `-pb7` (NVIDIA AI Enterprise production branch) and `model-free-nim` (End of
 Support, stopped at 2.0.13). `image_facts.pull` is `guest` when NGC lists the repository as guest
 pullable (an anonymous pull of the public vLLM image worked), else `needs_login`; `support_state` is
-`current`, `end_of_support` or `experimental`. `image_arch_mismatch`: the host's CPU architecture is
-not in the image's list (2.1.4 and later are multi-arch).
+`current`, `end_of_support` or `experimental`. The newest plain version tag means a build with no suffix
+(`2.1.7`): a moving alias such as `2.1` that stands for `2.1.8-model` does not lift that variant over
+it; a variant the user names with `--tag` is used as named. `image_arch_mismatch`: the host's CPU
+architecture is not in the image's list (2.1.4 and later are multi-arch). On a cluster that mixes
+amd64 and arm64 GPU nodes each GPU group is checked on its own: a group whose nodes the image does not
+list is never chosen (it shows in `groups` as `does_not_fit` with a `reason`), compatible groups stay
+eligible, a group of unknown architecture is not filtered, and the error is raised only when no group
+is compatible.
 
 `facts.model_specific_tags` lists tags with a model name (`2.1.6-qwen3.8-2.4t`): information only, the
 script never picks one. Models that need their own tag, from the support matrix of 2026-12-07
@@ -127,7 +137,11 @@ rerun with `--tag`.
 
 ## The estimate, and its limits
 Per GPU: the weights from the real file sizes (a few percent of slack; a float32 checkpoint counts half;
-copies in `original/` or `consolidated.*` are not counted), the cache of one full-length sequence from
+copies in `original/` or `consolidated.*` are not counted). The cast is applied when the Hub's parameter
+counts say float32. Where the stored precision is not established (a gated repository or a folder with no
+`config.json`, or a folder whose `config.json` declares float32 but has no counts), the raw file bytes are
+no lower bound: the optimistic figure counts half of the files, the estimate keeps the whole files (so it is
+never `fits` on that evidence), and `does_not_fit` is said only when even the halved weights do not fit, the cache of one full-length sequence from
 the layer, head and context figures of `config.json`, activations and runtime overhead as round
 constants, for tensor parallel 1, 2, 4 and 8 up to the idle GPUs. `fits` needs a margin after one full
 sequence and is never claimed at confidence `low` or `none`; `does_not_fit` uses the optimistic numbers.

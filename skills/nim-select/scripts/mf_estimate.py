@@ -444,17 +444,32 @@ def tp_ok(f: Facts, tp: int) -> list[str]:
 def weights_gpu_bytes(f: Facts, file_bytes: int, param_dtype: str | None, tp: int) -> tuple[float, float, float]:
     """(low, estimate, high) weight bytes per GPU. The files are the truth, plus a slack for
     replicated tensors and scales; a float32 checkpoint is cast to 16 bit by the default dtype,
-    so it counts as half of its files."""
+    so it counts as half of its files. The cast is applied to every figure when the Hub's
+    parameter counts say float32. When only `config.json` declares float32 (a local folder has no
+    counts), the files may or may not be float32: the low figure, which the rejection rests on,
+    counts half and the estimate and high figures keep the whole files, so the stored precision
+    is never a reason to reject nor to claim a fit."""
     total = float(file_bytes)
-    if param_dtype == "F32" and f.precision not in ("fp8", "nvfp4", "mxfp4"):
-        total *= 0.5
+    cast = 1.0
+    low_cast = 1.0
+    quantized = f.precision in ("fp8", "nvfp4", "mxfp4")
+    if param_dtype == "F32" and not quantized:
+        cast = low_cast = 0.5
         note = "float32 checkpoint: cast to 16 bit by the default dtype; weights counted at half the files"
+        if note not in f.notes:
+            f.notes.append(note)
+    elif param_dtype is None and f.precision == "fp32":
+        low_cast = 0.5
+        note = (
+            "config.json declares float32 but the stored precision of the files is not established: "
+            "a float32 checkpoint is cast to 16 bit, so the lower bound counts half of the files"
+        )
         if note not in f.notes:
             f.notes.append(note)
     slack = 0.05 if f.precision in FOUR_BIT else 0.02
     if f.vlm:
         slack += 0.03  # the vision tower is replicated, not sharded
-    return total * 0.97 / tp, total * (1 + slack) / tp, total * (1.05 + slack) / tp
+    return total * low_cast * 0.97 / tp, total * cast * (1 + slack) / tp, total * cast * (1.05 + slack) / tp
 
 
 def kv_per_token(f: Facts, tp: int, kv_bytes: float) -> tuple[float, int, int]:
@@ -598,6 +613,7 @@ def decide(
     if max_model_len and max_model_len > f.default_len > 0:
         too_long = f"--max-model-len {max_model_len} is above the model's {f.default_len}; the engine rejects it"
         f.notes.append(too_long)
+        out["max_model_len_limit"] = f.default_len
     assumed = not max_model_len and not f.default_len
     if assumed:
         f.caps.append("config.json names no context length; 4096 tokens are assumed")
@@ -658,21 +674,31 @@ def decide(
 
 
 def estimate_from_weights_only(
-    file_bytes: int, gpus: int, gpu_gib: float, reason: str = "", tps: tuple[int, ...] | None = None
+    file_bytes: int, gpus: int, gpu_gib: float, reason: str = "", tps: tuple[int, ...] | None = None,
+    param_dtype: str | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """The result when config.json cannot be read (a gated repository, no config, a config that
     is not JSON): the weights alone can still prove `does_not_fit` (the largest tp's share of the
-    optimistic weights is above 95 percent of the card); otherwise `unknown`, confidence none."""
+    optimistic weights is above 95 percent of the card); otherwise `unknown`, confidence none.
+    Without the config the stored precision is not known unless the Hub's parameter counts
+    (`param_dtype`) say it: a float32 checkpoint is cast to 16 bit, so unless the counts say a
+    narrower type the optimistic weights count half of the files, and a model is rejected only when
+    even that does not fit."""
     sizes = list(tps) if tps else [t for t in TP_CANDIDATES if t <= gpus]
     biggest = max(sizes) if sizes else 1
-    needs = file_bytes * 0.97 / biggest / GIB
+    cast = 1.0 if param_dtype is not None and param_dtype != "F32" else 0.5
+    needs = file_bytes * cast * 0.97 / biggest / GIB
     base: dict[str, Any] = {"basis": "estimate", "label": LABEL, "confirmed": False, "best_tp": None, "candidates": []}
     if needs > gpu_gib * 0.95:
         return {
             **base,
             "verdict": "does_not_fit",
             "confidence": "medium",
-            "reasons": [f"weights alone need {needs:.1f} GiB per GPU at tp={biggest}; each GPU has {gpu_gib:.1f} GiB"],
+            "reasons": [
+                f"weights alone need {needs:.1f} GiB per GPU at tp={biggest}"
+                + ("" if cast == 1.0 else " (a float32 checkpoint counted at half, as it is cast to 16 bit)")
+                + f"; each GPU has {gpu_gib:.1f} GiB"
+            ],
         }
     why = {
         "gated": "config.json is not readable without access (gated), so the cache cannot be sized",
@@ -727,6 +753,17 @@ def weight_size(data: ModelData) -> tuple[dict[str, Any], int | None, str]:
     return picked, nbytes, origin
 
 
+def split_problems(data: ModelData, tp: int) -> list[str]:
+    """Why the model's layers and heads cannot be split `tp` ways, from its config.json alone (the
+    reasons of `tp_ok`); empty when it can, and also when the config is missing or does not size
+    the model, so nothing is claimed about a source that cannot be read. For a caller that cannot
+    estimate memory (a GPU of unknown memory) and still must refuse a size that cannot work."""
+    if data.config is None:
+        return []
+    f = facts_from_config(data.config, dominant_dtype(data.parameters))
+    return [] if f.unknown else tp_ok(f, tp)
+
+
 def estimate_model(
     data: ModelData, gpus: int, gpu_gib: float, max_model_len: int | None = None,
     gmu: float = DEFAULT_GMU, kv_bytes: float = 2.0, tps: tuple[int, ...] | None = None,
@@ -765,7 +802,7 @@ def estimate_model(
                       reasons=["adapter-only repository: it holds no base model config"], candidates=[], best_tp=None)  # fmt: skip
         return result
     if data.config is None:
-        result.update(estimate_from_weights_only(nbytes, gpus, gpu_gib, data.config_problem or "", tps))
+        result.update(estimate_from_weights_only(nbytes, gpus, gpu_gib, data.config_problem or "", tps, dominant_dtype(data.parameters)))
         return result
     f = facts_from_config(data.config, dominant_dtype(data.parameters))
     result.update(decide(f, nbytes, dominant_dtype(data.parameters), origin, True, gpus, gpu_gib, max_model_len, gmu, kv_bytes, tps, extra_caps))

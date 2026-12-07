@@ -85,6 +85,11 @@ GPU_USE_NOTE = (
     "idle ones are known free), so nothing is handed off: ask the user whether those GPUs are "
     "free, or free them, then run inspect and model-free again."
 )
+LENGTH_NOTE = (
+    "--max-model-len {asked} is above the {limit} tokens this model allows, which the engine "
+    "rejects, so nothing is handed off: ask the user for a length of {limit} or less (or none), "
+    "then run model-free again."
+)
 ASK_TP_NOTE = (
     "No tensor parallel size was chosen, because the model could not be sized: ask the user "
     "how many GPUs to use (--tensor-parallel-size 1, 2, 4 or 8), then run model-free again."
@@ -298,6 +303,13 @@ def evaluate_group(
     elif gib is None:
         why = "unified_memory_not_calibrated" if group.get("unified_memory") else "gpu_memory_unknown"
         result = not_sized("unknown", why)
+        bad = est.split_problems(data, wanted) if wanted is not None else []
+        if bad:  # the memory is not known, the split still is: the same refusal as with known memory
+            result["candidates"] = [{"tp": wanted, "verdict": "invalid", "why": bad}]
+            result["reasons"] = [
+                f"tensor parallel {wanted} cannot split this model: " + "; ".join(bad),
+                *result["reasons"],
+            ]
     else:
         kv_bytes = 1.0 if opts.kv_cache_dtype == "fp8" else 2.0
         tps = (wanted,) if wanted is not None else None
@@ -337,9 +349,17 @@ def group_key(item: dict[str, Any]) -> tuple[Any, ...]:
     return (VERDICT_RANK[item["result"]["verdict"]], -item["free"], -memory, item["index"])
 
 
+def group_arch(group: dict[str, Any], env: dict[str, Any]) -> str | None:
+    """The CPU architecture of the nodes of one GPU group, normalised, when the environment
+    records it per group (Kubernetes: a cluster can mix amd64 and arm64 GPU nodes, and then the
+    environment's own `arch` is None); None when it is not recorded or not known."""
+    value = group.get("arch") if env.get("target") == "k8s" else None
+    return fit.normalise_arch(value) if isinstance(value, str) and value else None
+
+
 def evaluate(
     data: est.ModelData | None, src: src_mod.Source, env: dict[str, Any],
-    fit_options: fit.FitOptions, opts: Options,
+    fit_options: fit.FitOptions, opts: Options, image_archs: list[str] | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """Judge the model on every GPU group of the environment, alone, and pick the best group.
     Returns `verdict` (fits, unknown or does_not_fit: never `low_memory` at the top), `group`,
@@ -354,22 +374,45 @@ def evaluate(
             "Run nimselect.py inspect on a machine or cluster with NVIDIA GPUs",
             ns.EXIT_PRECONDITION,
         )
-    best = min(judged, key=group_key)
+    # A group whose nodes the image does not support is never ranked: its GPUs would be chosen
+    # for a hand-off that cannot start. A group of unknown architecture is not filtered (as an
+    # environment of unknown architecture is not).
+    supported = {fit.normalise_arch(a) for a in image_archs or [] if isinstance(a, str)}
+    mismatched = [
+        item for item in judged
+        if supported and (arch := group_arch(item["group"], env)) is not None and arch not in supported
+    ]  # fmt: skip
+    eligible = [item for item in judged if not any(item is bad for bad in mismatched)]
+    if not eligible:
+        names = ", ".join(sorted({str(group_arch(i["group"], env)) for i in mismatched}))
+        raise ns.ScriptError(
+            "image_arch_mismatch",
+            f"the image lists {', '.join(sorted(supported))}, not the {names} of every GPU group in this environment",
+            "Use a tag that lists this CPU architecture (2.1.4 or later are multi-arch), or "
+            "inspect the right cluster",
+            ns.EXIT_PRECONDITION,
+        )
+    best = min(eligible, key=group_key)
     result = best["result"]
     groups = []
     for item in judged:
         row = next((r for r in item["result"].get("candidates", []) if r.get("tp") == item["tp"]), {})
-        groups.append(
-            {
-                "name": item["group"].get("name"),
-                "pci_device_id": item["group"].get("pci_device_id"),
-                "count": item["group"].get("count"),
-                "available_gpus": item["free"],
-                "verdict": item["result"]["verdict"],
-                "best_tp": item["tp"],
-                "required_gib": row.get("required_gib"),
-            }
-        )
+        entry = {
+            "name": item["group"].get("name"),
+            "pci_device_id": item["group"].get("pci_device_id"),
+            "count": item["group"].get("count"),
+            "available_gpus": item["free"],
+            "verdict": item["result"]["verdict"],
+            "best_tp": item["tp"],
+            "required_gib": row.get("required_gib"),
+        }
+        if any(item is bad for bad in mismatched):
+            entry.update(
+                verdict="does_not_fit", best_tp=None, required_gib=None,
+                reason=f"image_arch_mismatch: the image lists {', '.join(sorted(supported))}, "
+                f"these nodes are {group_arch(item['group'], env)}",
+            )  # fmt: skip
+        groups.append(entry)
     return {
         "verdict": result["verdict"],
         "group": {**best["group"], "available_gpus": best["free"]},
