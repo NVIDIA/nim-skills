@@ -243,14 +243,18 @@ def credentials_for(src: Source) -> list[str]:
 # --- hostile JSON -----------------------------------------------------------------------------
 
 
+class NonFiniteJSON(ValueError):
+    """JSON that holds a number that is not finite (NaN, Infinity, 1e999999)."""
+
+
 def _no_constant(name: str) -> Any:
-    raise ValueError(f"{name} is not JSON")
+    raise NonFiniteJSON(f"{name} is not JSON")
 
 
 def _finite(text: str) -> float:
     value = float(text)
     if value in (float("inf"), float("-inf")):
-        raise ValueError("a number that is not finite")
+        raise NonFiniteJSON("a number that is not finite")
     return value
 
 
@@ -278,7 +282,8 @@ HF_BAD_FIX = (
 @dataclasses.dataclass
 class HubModel:
     """What the Hub says about one repository, each field checked. `config` is None with
-    `config_problem` `gated`, `missing`, `unreadable` or `not_json` (then `config_detail`)."""
+    `config_problem` `gated`, `missing`, `unreadable`, `not_json` or `non_finite` (then
+    `config_detail`)."""
 
     repo: str
     sha: str | None
@@ -512,7 +517,7 @@ class HubClient:
 
     def config(self, repo: str, revision: str | None) -> tuple[dict[str, Any] | None, str | None, str | None]:
         """(config.json, problem, detail): `gated` for a 401 or 403 (the files need an account),
-        `missing` for a 404, `not_json` when the body is no JSON object; never an error for
+        `missing` for a 404, `not_json` when the body is no JSON object, `non_finite` for a NaN or Infinity; never an error for
         these, the caller sizes the weights alone."""
         rev = revision or "main"
         status, headers, body = self._get(f"/{repo}/raw/{rev}/config.json", CONFIG_CAP, "config", rev)
@@ -524,6 +529,8 @@ class HubClient:
             self.check_status(status, headers, body, repo)
         try:
             data = load_json(body)
+        except NonFiniteJSON:
+            return None, "non_finite", "config.json has a number that is not finite"
         except ValueError:
             return None, "not_json", "config.json is not valid JSON"
         if not isinstance(data, dict):
@@ -729,6 +736,8 @@ def _json_problem(name: str, raw: bytes) -> tuple[Any, str | None]:
     line, never the content."""
     try:
         return load_json(raw), None
+    except NonFiniteJSON:
+        return None, f"{name}: has a number that is not finite"
     except json.JSONDecodeError as exc:
         return None, f"{name}:{exc.lineno}: not valid JSON"
     except ValueError:
@@ -767,7 +776,7 @@ def read_local(path: str) -> LocalModel:
     else:
         data, why = _json_problem("config.json", raw)
         if why or not isinstance(data, dict):
-            problem, detail = "not_json", why or "config.json is not a JSON object"
+            problem, detail = ("non_finite" if why and "not finite" in why else "not_json"), why or "config.json is not a JSON object"
         else:
             config = data
     total: int | None = None

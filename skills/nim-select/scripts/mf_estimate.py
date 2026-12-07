@@ -675,6 +675,7 @@ def estimate_from_weights_only(
     why = {
         "gated": "config.json is not readable without access (gated), so the cache cannot be sized",
         "not_json": "config.json is not valid JSON, so the cache cannot be sized",
+        "non_finite": "config_value_out_of_range: config.json has a number that is not finite (NaN or Infinity), so the cache cannot be sized",
     }.get(reason, "config.json is missing or unreadable, so the cache cannot be sized")
     return {**base, "verdict": "unknown", "confidence": "none", "reasons": [why]}
 
@@ -686,7 +687,7 @@ def estimate_from_weights_only(
 class ModelData:
     """What was read of one model, in the shape the estimate takes: the repository's or folder's
     files (`rfilename`, `size`), the Hub's parameter counts, a local folder's index `total_size`,
-    and `config.json` (None with `config_problem`: `gated`, `missing`, `not_json`, `unreadable`)."""
+    and `config.json` (None with `config_problem`: `gated`, `missing`, `not_json`, `non_finite`, `unreadable`)."""
 
     siblings: list[dict[str, Any]]
     parameters: dict[str, int] | None = None

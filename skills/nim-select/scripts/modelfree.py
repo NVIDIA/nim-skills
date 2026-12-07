@@ -62,8 +62,8 @@ LOCAL_NOTE = (
 )
 SGLANG_WARNING = "SGLang start not verified"
 SGLANG_NOTE = (
-    "SGLang: the verdict stops at unknown with confidence low (its memory use is not "
-    "calibrated here), and only --tensor-parallel-size is handed off."
+    "SGLang: never fits; a model that would fit is unknown with confidence low (its memory use is "
+    "not calibrated here), and only --tensor-parallel-size is handed off."
 )
 CONTEXT_NOTE = (
     "The estimate uses a context of {length} tokens, the length the user asked for. The image's "

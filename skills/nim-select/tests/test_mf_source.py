@@ -21,8 +21,97 @@ from ns_testkit import fixture_json, hf_root, hf_routes, serve
 
 QWEN = "Qwen/Qwen3-0.6B"
 
-# The source grammar of the model-free command: one table, copied into the tests of nim-select,
-# nim-deploy and nim-tune (three independent implementations; this is the nim-select copy).
+# --- the source grammar: (value, kind, reason); a copy of the shared table -----------------
+
+SOURCE_TABLE: list[tuple[str, str | None, str]] = [
+    ("hf://Qwen/Qwen3-0.6B", "hf", ""),
+    ("hf://Qwen/Qwen3-0.6B:main", "hf", ""),
+    ("hf://org/model:0123456789abcdef0123456789abcdef01234567", "hf", ""),
+    ("hf://a/b", "hf", ""),
+    ("hf://org/model.v2_x-1", "hf", ""),
+    ("modelscope://Qwen/Qwen3-0.6B", "modelscope", ""),
+    ("modelscope://Qwen/Qwen3-0.6B:v1.0", "modelscope", ""),
+    ("ngc://org/name:1.0", "ngc", ""),
+    ("ngc://org/team/name:hf-0722", "ngc", ""),
+    ("s3://bucket/models/llama-3", "s3", ""),
+    ("gs://bucket/a/b-1.2/c", "gs", ""),
+    ("/data/models/acme-7b", "local", ""),
+    ("/mnt/models/a+b.c_d", "local", ""),
+    ("", None, "empty"),
+    ("x" * 513, None, "too_long"),
+    ("hf://org", None, "grammar"),
+    ("hf://org/model/extra", None, "grammar"),
+    ("hf://org/model:", None, "grammar"),
+    ("hf://org/m..x", None, "grammar"),
+    ("hf://org/m.", None, "grammar"),
+    ("hf://-org/model", None, "grammar"),
+    ("hf://org/model:a/b", None, "grammar"),
+    ("hf://org/mo del", None, "characters"),
+    ("hf://org/model?file=x.bin", None, "characters"),
+    ("hf://org/model#frag", None, "characters"),
+    ("hf://user@org/model", None, "characters"),
+    ("hf://org/%41", None, "characters"),
+    ("hf://org/m\\x", None, "characters"),
+    ("hf://org/m\n", None, "characters"),
+    (" /data/models/x", None, "characters"),
+    ("ngc://org/name", None, "grammar"),
+    ("ngc://a/b/c/d:1", None, "grammar"),
+    ("ngc://org:1.0", None, "grammar"),
+    ("modelscope://org", None, "grammar"),
+    ("s3://bucket", None, "grammar"),
+    ("s3://bucket/../x", None, "grammar"),
+    ("gs://bucket//x", None, "grammar"),
+    ("HF://org/model", None, "scheme"),
+    ("file:///data/x", None, "scheme"),
+    ("local:///data/x", None, "scheme"),
+    ("http://host/model", None, "scheme"),
+    ("https://huggingface.co/org/model", None, "scheme"),
+    ("ssh://host/path", None, "scheme"),
+    ("Qwen/Qwen3-0.6B", None, "bare"),
+    ("org/model:main", None, "bare"),
+    ("./models/x", None, "relative"),
+    ("../x", None, "relative"),
+    ("~/models/x", None, "relative"),
+    ("models/x/y", None, "relative"),
+    ("-rf", None, "leading_dash"),
+    ("--model", None, "leading_dash"),
+    ("/", None, "grammar"),
+    ("/data/models/", None, "grammar"),
+    ("/data//models", None, "grammar"),
+    ("/data/./models", None, "grammar"),
+    ("/data/../etc", None, "grammar"),
+    ("/data/.hidden", None, "grammar"),
+    ("/data/a:b", None, "grammar"),
+    ("/data/modéls", None, "grammar"),
+    ("/data/mo del", None, "characters"),
+    ("/opt/nim/models", None, "reserved_path"),
+    ("/workspace", None, "reserved_path"),
+    ("/usr/share/models", None, "reserved_path"),
+    ("/etc", None, "reserved_path"),
+    ("/home/nim/x", None, "reserved_path"),
+    ("/proc/1", None, "reserved_path"),
+    ("/optional/models", "local", ""),  # a component test, never a string prefix
+    # the dot rule belongs to repository, bucket and team names; a revision and a local folder
+    # name have none of their own (the same rows are in the tables of nim-select and nim-deploy)
+    ("/data/a..b", "local", ""),
+    ("/data/model.", "local", ""),
+    ("hf://org/m:1.", "hf", ""),
+    ("hf://org/m:a..b", "hf", ""),
+    ("ngc://o/n:1.", "ngc", ""),
+    ("s3://b/./k", None, "grammar"),
+    ("s3://b/k/.", None, "grammar"),
+    ("gs://b/k/", None, "grammar"),
+]
+
+# The one by-design difference: select also takes a bare ORG/NAME[:REVISION] as Hugging Face
+# (the shared table refuses it with the reason `bare`); a relative path stays refused.
+BARE_ACCEPTED = [
+    ("Qwen/Qwen3-0.6B", "hf"),
+    ("org/model:main", "hf"),
+]
+
+# nim-select's own detail cases: the canonical string, the repository and the revision of each
+# accepted form, and more refused values.
 ACCEPTED = [
     ("hf://Qwen/Qwen3-0.6B", "hf", "hf://Qwen/Qwen3-0.6B", "Qwen/Qwen3-0.6B", None),
     ("hf://Qwen/Qwen3-8B:main", "hf", "hf://Qwen/Qwen3-8B:main", "Qwen/Qwen3-8B", "main"),
@@ -114,6 +203,24 @@ def test_parse_source_forms() -> None:
         got = mfs.parse_source(text)
         assert (got.kind, got.uri, got.repo, got.revision) == (kind, uri, repo, revision), text
         assert got.raw == text
+
+
+def test_source_grammar_table() -> None:
+    """Shared table (a copy of the one in nim-tune): every row is accepted with its kind or
+    refused, except the bare ORG/NAME rows, which select accepts (BARE_ACCEPTED)."""
+    bare = {text for text, _ in BARE_ACCEPTED}
+    for value, kind, reason in SOURCE_TABLE:
+        if value in bare:
+            assert reason == "bare", value
+            continue
+        if kind is None:
+            with pytest.raises(ns.ScriptError) as info:
+                mfs.parse_source(value)
+            assert info.value.code == "model_source_invalid", value[:40]
+        else:
+            assert mfs.parse_source(value).kind == kind, value[:40]
+    for value, kind in BARE_ACCEPTED:
+        assert mfs.parse_source(value).kind == kind, value
 
 
 @pytest.mark.parametrize("text", REFUSED)
@@ -272,7 +379,8 @@ def test_hub_status_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
         assert (raised.value.code, raised.value.exit_code) == (code, exit_code), (status, body)
         assert raised.value.fix
     # a model record, then a config.json that is a 401 (gated), a 404, or not JSON
-    for answer, problem in (((401, "x"), "gated"), ((404, "x"), "missing"), ((200, "<b>"), "not_json")):
+    non_finite = ((200, '{"x": NaN}'), "non_finite")
+    for answer, problem in (((401, "x"), "gated"), ((404, "x"), "missing"), ((200, "<b>"), "not_json"), non_finite):
         routes = {f"/api/models/{QWEN}": (200, info), f"/{QWEN}/raw/main/config.json": answer}
         with serve(routes) as fake:
             monkeypatch.setattr(mfs, "HF_BASE", hf_root(fake))
@@ -489,8 +597,11 @@ def test_read_local_not_json(tmp_path: Path) -> None:
     assert "SECRET" not in str(local.config_detail)
     (folder / "config.json").write_text("[1]")
     assert mfs.read_local(str(folder)).config_problem == "not_json"
-    (folder / "config.json").write_text('{"x": NaN}')
-    assert mfs.read_local(str(folder)).config is None
+    for text in ('{"x": NaN}', '{"x": -Infinity}', '{"x": 1e999999}'):
+        (folder / "config.json").write_text(text)
+        local = mfs.read_local(str(folder))
+        assert local.config is None and local.config_problem == "non_finite", text
+        assert local.config_detail == "config.json: has a number that is not finite"
 
 
 def test_read_local_without_config(tmp_path: Path) -> None:

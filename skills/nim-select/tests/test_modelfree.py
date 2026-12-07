@@ -876,6 +876,16 @@ def test_a_hostile_config_is_unknown_with_one_json_object() -> None:
     run = mf(f"hf://{QWEN}", hub_routes=nan)
     assert run.code == 0 and run.facts["estimate"]["verdict"] == "unknown"
     assert run.facts["estimate"]["reasons"]
+    # a number that is not finite is a value out of range, not "not valid JSON"
+    for text in ('{"num_hidden_layers": NaN}', '{"hidden_size": Infinity}', '{"hidden_size": 1e999999}'):
+        hostile = hf_routes(QWEN)
+        hostile[f"/{QWEN}/raw/main/config.json"] = (200, text)
+        run = mf(f"hf://{QWEN}", hub_routes=hostile)
+        estimate = run.facts["estimate"]
+        assert run.code == 0 and estimate["verdict"] == "unknown", text
+        assert len(estimate["reasons"]) == 1 and estimate["reasons"][0].startswith("config_value_out_of_range"), text
+        assert "not valid JSON" not in json.dumps(run.payload) and "1e999999" not in json.dumps(run.payload)
+        assert run.handoff is None
 
 
 def test_help_names_the_command() -> None:
