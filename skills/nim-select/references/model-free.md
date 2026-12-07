@@ -31,9 +31,9 @@ https://docs.nvidia.com/nim/large-language-models/latest/ (About Model-Free NIM,
 | `--engine sglang` | only when the user asks for SGLang (default: vLLM) |
 | `--tag TAG` | only when the user names an image tag, or after checking a variant tag on the support matrix |
 | `--tensor-parallel-size N` | the user wants that size (1, 2, 4 or 8); needed for a source that cannot be sized |
-| `--max-gpus N`, `--need-lora` | as in select |
+| `--max-gpus N`, `--need-lora` | as in select (with `--engine sglang` it is refused, see below) |
 | `--max-model-len N` | the user's context in tokens ("16k" is 16384: say the number you pass); never pick one yourself |
-| `--gpu-memory-utilization X`, `--kv-cache-dtype fp8` | only when the user asks; they are used in the estimate and handed off |
+| `--gpu-memory-utilization X`, `--kv-cache-dtype fp8` | only when the user asks; they are used in the estimate and handed off (vLLM only) |
 | `--served-model-name NAME` | only when the user wants another served name |
 
 ## Sources
@@ -76,6 +76,13 @@ Numbers are copied from the script's output, never computed.
   group is free", "tensor parallel N needs N GPUs; only M can be used"): say it as given and offer to wait
   for idle GPUs, or a smaller `--tensor-parallel-size` or a larger `--max-gpus`. A reason that says "does not
   fit at any valid tensor-parallel size" gives the least per-GPU need over the sizes that split the model.
+- GPUs of unknown use (some GPUs of the group are neither idle nor known busy) are not confirmed free:
+  sizes up to idle plus unknown-use GPUs are judged, but a size that needs more than the idle ones is
+  `unknown` with `estimate.gpu_use_unknown` true and no hand-off: ask the user whether those GPUs are free,
+  then inspect and run again. The GPU counts are enforced for every source, also one that cannot be sized
+  (`ngc://`) and a group whose memory is not known: a size above the usable GPUs is `does_not_fit`.
+- A local folder whose `model.safetensors.index.json` lists weight files that are not all in the folder is
+  `unknown` ("incomplete checkpoint"): its size is not the sum of the files that are there.
 - A `--tensor-parallel-size` the model cannot be split by (the reasons name the attention or KV heads) is
   `unknown` with no hand-off: report the reasons and ask for another size.
 - A `--max-model-len` above the model's own is never `fits`: the engine rejects it; say the warning.
@@ -84,7 +91,9 @@ Numbers are copied from the script's output, never computed.
   exports `HF_TOKEN` where nim-deploy runs; ask for no value.
 - SGLang is never `fits`: a model that would fit is `unknown` at confidence `low` (that is the cap, not
   a failure) and a model that cannot fit stays `does_not_fit`; the script prints "SGLang start not
-  verified". Only `--tensor-parallel-size` is handed off.
+  verified". Only `--tensor-parallel-size` is handed off, so `--max-model-len`, `--gpu-memory-utilization`,
+  `--kv-cache-dtype` and `--need-lora` are refused with `--engine sglang` (`bad_input`, before any request):
+  use vLLM for them.
 - Say which context the estimate used: `estimate.max_model_len` with `max_model_len_source` (`model
   default`, `user` for a length the user passed, or `assumed`: `config.json` names no length and 4096 tokens
   were used, at confidence `medium`). The image's own `list-model-profiles` takes no

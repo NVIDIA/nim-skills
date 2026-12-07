@@ -104,9 +104,9 @@ class Source:
 
 
 def invalid(raw: str, why: str) -> ns.ScriptError:
-    return ns.ScriptError(
-        "model_source_invalid", f"{clip(raw, 80)!r} is not a model source: {why}", SOURCE_FIX
-    )
+    """`model_source_invalid` (exit 2): the reason and the accepted forms (SOURCE_FIX), never the
+    source itself: a pasted URL may carry a credential, and clipping a value does not redact it."""
+    return ns.ScriptError("model_source_invalid", f"the model source is not valid: {why}", SOURCE_FIX)
 
 
 def valid_segment(text: str) -> bool:
@@ -165,7 +165,7 @@ def parse_source(text: str) -> Source:
         if os.path.exists(raw):
             raise ns.ScriptError(
                 "model_source_relative_path",
-                f"{clip(raw, 80)!r} is also a path in the current folder",
+                "the model source is also a path in the current folder",
                 "Give the absolute path of the folder, or hf://ORG/MODEL for the Hugging Face "
                 "repository",
             )
@@ -173,7 +173,7 @@ def parse_source(text: str) -> Source:
         uri = f"hf://{repo}" + (f":{revision}" if revision else "")
         return Source("hf", raw, uri, repo, revision)
     if scheme.lower() in SCHEMES or scheme not in ("hf", "modelscope", "ngc", "s3", "gs"):
-        raise invalid(raw, f"the scheme {clip(scheme, 12)}:// is not a model source")
+        raise invalid(raw, "this scheme is not a model source")
     if scheme in ("hf", "modelscope"):
         parsed = split_id(rest)
         if parsed is None:
@@ -199,7 +199,7 @@ def parse_source(text: str) -> Source:
         ):
             raise invalid(raw, f"not {scheme}://BUCKET/KEY")
         return Source(scheme, raw, raw, f"{bucket}/{key}")
-    raise invalid(raw, f"the scheme {scheme}:// is not a model source")  # not reached
+    raise invalid(raw, "this scheme is not a model source")  # not reached
 
 
 def served_name_default(src: Source) -> str | None:
@@ -243,14 +243,18 @@ def credentials_for(src: Source) -> list[str]:
 # --- hostile JSON -----------------------------------------------------------------------------
 
 
+class NonFiniteJSON(ValueError):
+    """JSON that holds a number that is not finite (NaN, Infinity, 1e999999)."""
+
+
 def _no_constant(name: str) -> Any:
-    raise ValueError(f"{name} is not JSON")
+    raise NonFiniteJSON(f"{name} is not JSON")
 
 
 def _finite(text: str) -> float:
     value = float(text)
     if value in (float("inf"), float("-inf")):
-        raise ValueError("a number that is not finite")
+        raise NonFiniteJSON("a number that is not finite")
     return value
 
 
@@ -278,7 +282,8 @@ HF_BAD_FIX = (
 @dataclasses.dataclass
 class HubModel:
     """What the Hub says about one repository, each field checked. `config` is None with
-    `config_problem` `gated`, `missing`, `unreadable` or `not_json` (then `config_detail`)."""
+    `config_problem` `gated`, `missing`, `unreadable`, `not_json` or `non_finite` (then
+    `config_detail`)."""
 
     repo: str
     sha: str | None
@@ -289,6 +294,7 @@ class HubModel:
     config_problem: str | None = None
     config_detail: str | None = None
     corrected_from: str | None = None
+    pinned: bool = True  # config.json was read at the same commit as the file sizes
 
 
 def _int_or_none(value: object) -> int | None:
@@ -297,17 +303,19 @@ def _int_or_none(value: object) -> int | None:
     return None
 
 
-def clean_info(info: object, requested: str, redirected: bool = False) -> tuple[str, str | None, bool, list[dict[str, Any]], dict[str, int] | None]:
+def clean_info(info: object, requested: str) -> tuple[str, str | None, bool, list[dict[str, Any]], dict[str, int] | None]:
     """(repo, sha, gated, siblings, parameters) of a model record, every field checked: a field of
-    the wrong type is dropped, never trusted."""
+    the wrong type is dropped, never trusted. The record must name the repository asked for: the
+    id may differ in case only (the Hub's canonical spelling, which a redirect also answers); a
+    record for another repository is `hf_bad_response`, redirected or not."""
     if not isinstance(info, dict):
         raise ns.ScriptError(
             "hf_bad_response", "the model record is not a JSON object", HF_BAD_FIX, ns.EXIT_EXTERNAL
         )
     found = info.get("id")
     repo = found if isinstance(found, str) and split_id(found) == (found, None) else requested
-    if repo != requested and repo.lower() != requested.lower() and not redirected:
-        raise ns.ScriptError(  # only a redirect (a renamed repository) may name another repository
+    if repo.lower() != requested.lower():
+        raise ns.ScriptError(  # a renamed repository is another repository: it is never sized as this one
             "hf_bad_response",
             "the model record names another repository than the one asked for",
             HF_BAD_FIX,
@@ -341,11 +349,12 @@ class HubClient:
     (`/ORG/NAME/raw/REV/config.json`; `/resolve/` answers a redirect and is not used). Every
     request goes through `ns.open_url`, with fixed headers and no `Authorization`, a 20 s limit
     and a capped body. A redirect is followed once only when it stays on the same host and names
-    one of those two routes (a differently cased id answers one), else `hf_bad_response`."""
+    one of those two routes for the same repository up to case (a differently cased id answers
+    one), else `hf_bad_response`; the record must name that repository too. config.json is read
+    at the commit the record names, so it is the same snapshot as the file sizes."""
 
     def __init__(self, opener: Any = None) -> None:
         self.opener = opener
-        self.redirected = False  # the last model_info answer came after a redirect
 
     # one request, no redirect: (status, headers, body)
     def _once(self, path: str, cap: int) -> tuple[int, Any, bytes]:
@@ -382,8 +391,10 @@ class HubClient:
             )
         return status, headers, body
 
-    def _route(self, location: str | None, shape: str, revision: str) -> str | None:
-        """The path of the one hop a redirect may take, or None. `shape` is `info` or `config`."""
+    def _route(self, location: str | None, shape: str, revision: str, repo: str) -> str | None:
+        """The path of the one hop a redirect may take, or None. `shape` is `info` or `config`;
+        the target must name `repo`, the repository asked for, up to its case (a redirect to the
+        canonical spelling): another repository is never followed."""
         if not location:
             return None
         parts = urllib.parse.urlsplit(location)
@@ -404,15 +415,17 @@ class HubClient:
                 tail = rest[3]
             else:
                 return None
-            repo = "/".join(rest[:2])
-            if split_id(repo) != (repo, None):
+            target = "/".join(rest[:2])
+            if split_id(target) != (target, None) or target.lower() != repo.lower():
                 return None
-            return f"/api/models/{repo}" + (f"/revision/{tail}" if tail else "") + "?blobs=true"
+            return f"/api/models/{target}" + (f"/revision/{tail}" if tail else "") + "?blobs=true"
         if shape == "config" and len(segments) == 5 and segments[2] == "raw":
-            repo = "/".join(segments[:2])
-            if split_id(repo) != (repo, None) or segments[3] != revision or segments[4] != "config.json":
+            target = "/".join(segments[:2])
+            if split_id(target) != (target, None) or target.lower() != repo.lower():
                 return None
-            return f"/{repo}/raw/{revision}/config.json"
+            if segments[3] != revision or segments[4] != "config.json":
+                return None
+            return f"/{target}/raw/{revision}/config.json"
         return None
 
     def _once_within(self, path: str, cap: int) -> tuple[int, Any, bytes]:
@@ -425,20 +438,18 @@ class HubClient:
 
         return ns.within(DEADLINE, lambda: self._once(path, cap), late, reraise=True)
 
-    def _get(self, path: str, cap: int, shape: str, revision: str) -> tuple[int, Any, bytes]:
-        self.redirected = False
+    def _get(self, path: str, cap: int, shape: str, revision: str, repo: str) -> tuple[int, Any, bytes]:
         status, headers, body = self._once_within(path, cap)
         if 300 <= status < 400:
-            hop = self._route(headers.get("Location") if headers else None, shape, revision)
+            hop = self._route(headers.get("Location") if headers else None, shape, revision, repo)
             if hop is None:
                 raise ns.ScriptError(
                     "hf_bad_response",
                     f"huggingface.co answered HTTP {status}, a redirect that is not the "
-                    "canonical spelling of the id",
+                    "canonical spelling of the id of this repository",
                     HF_BAD_FIX,
                     ns.EXIT_EXTERNAL,
                 )
-            self.redirected = True
             status, headers, body = self._once_within(hop, cap)
             if 300 <= status < 400:
                 raise ns.ScriptError(
@@ -457,7 +468,7 @@ class HubClient:
         `hf_http_error` (other statuses), `hf_bad_response` (not JSON, a redirect elsewhere)."""
         rev = revision or "main"
         path = f"/api/models/{repo}" + (f"/revision/{revision}" if revision else "") + "?blobs=true"
-        status, headers, body = self._get(path, INFO_CAP, "info", rev)
+        status, headers, body = self._get(path, INFO_CAP, "info", rev, repo)
         self.check_status(status, headers, body, repo)
         try:
             return load_json(body), repo
@@ -512,10 +523,10 @@ class HubClient:
 
     def config(self, repo: str, revision: str | None) -> tuple[dict[str, Any] | None, str | None, str | None]:
         """(config.json, problem, detail): `gated` for a 401 or 403 (the files need an account),
-        `missing` for a 404, `not_json` when the body is no JSON object; never an error for
+        `missing` for a 404, `not_json` when the body is no JSON object, `non_finite` for a NaN or Infinity; never an error for
         these, the caller sizes the weights alone."""
         rev = revision or "main"
-        status, headers, body = self._get(f"/{repo}/raw/{rev}/config.json", CONFIG_CAP, "config", rev)
+        status, headers, body = self._get(f"/{repo}/raw/{rev}/config.json", CONFIG_CAP, "config", rev, repo)
         if status in (401, 403):
             return None, "gated", None
         if status == 404:
@@ -524,6 +535,8 @@ class HubClient:
             self.check_status(status, headers, body, repo)
         try:
             data = load_json(body)
+        except NonFiniteJSON:
+            return None, "non_finite", "config.json has a number that is not finite"
         except ValueError:
             return None, "not_json", "config.json is not valid JSON"
         if not isinstance(data, dict):
@@ -531,14 +544,20 @@ class HubClient:
         return data, None, None
 
     def fetch(self, src: Source) -> HubModel:
-        """The model record and config.json of a Hugging Face source."""
+        """The model record and config.json of a Hugging Face source. config.json is read at the
+        commit the record names (its validated `sha`), so the file sizes and the config are one
+        snapshot even when the branch moves between the two requests. Without such a commit (the
+        record gives none, and the source names no full commit hash) the config is read at the
+        revision asked for and `pinned` is False: the two answers are not claimed to be one
+        snapshot."""
         assert src.repo is not None
         info, requested = self.model_info(src.repo, src.revision)
-        repo, sha, gated, siblings, parameters = clean_info(info, requested, self.redirected)
-        model = HubModel(repo, sha, gated, siblings, parameters)
+        repo, sha, gated, siblings, parameters = clean_info(info, requested)
+        pin = sha or (src.revision if src.revision and SHA.fullmatch(src.revision) else None)
+        model = HubModel(repo, sha, gated, siblings, parameters, pinned=pin is not None)
         if repo != src.repo:
             model.corrected_from = src.repo
-        model.config, model.config_problem, model.config_detail = self.config(repo, src.revision)
+        model.config, model.config_problem, model.config_detail = self.config(repo, pin or src.revision)
         return model
 
 
@@ -659,6 +678,7 @@ class LocalModel:
     config_problem: str | None
     config_detail: str | None
     index_total_size: int | None
+    index_shards: list[str] | None = None  # the shard names model.safetensors.index.json lists
 
 
 def _read_regular(root: str, name: str, cap: int) -> bytes | None:
@@ -729,6 +749,8 @@ def _json_problem(name: str, raw: bytes) -> tuple[Any, str | None]:
     line, never the content."""
     try:
         return load_json(raw), None
+    except NonFiniteJSON:
+        return None, f"{name}: has a number that is not finite"
     except json.JSONDecodeError as exc:
         return None, f"{name}:{exc.lineno}: not valid JSON"
     except ValueError:
@@ -737,7 +759,8 @@ def _json_problem(name: str, raw: bytes) -> tuple[Any, str | None]:
 
 def read_local(path: str) -> LocalModel:
     """The checkpoint folder `path`: its top-level file sizes, `config.json` (at most 1 MiB) and
-    the `total_size` of `model.safetensors.index.json` (at most 4 MiB). No weight file is opened.
+    the `total_size` and the shard names of `model.safetensors.index.json` (at most 4 MiB). No weight
+    file is opened.
     Errors (exit 3): `local_path_not_found`, `local_path_unreadable`, `local_path_not_regular`,
     `local_path_too_large`, `local_path_symlink_escape`. A config.json that is not JSON is not an
     error: `config_problem` says so and the weights are sized alone."""
@@ -767,16 +790,22 @@ def read_local(path: str) -> LocalModel:
     else:
         data, why = _json_problem("config.json", raw)
         if why or not isinstance(data, dict):
-            problem, detail = "not_json", why or "config.json is not a JSON object"
+            problem, detail = ("non_finite" if why and "not finite" in why else "not_json"), why or "config.json is not a JSON object"
         else:
             config = data
     total: int | None = None
+    shards: list[str] | None = None
     raw_index = _read_regular(root, "model.safetensors.index.json", INDEX_CAP)
     if raw_index is not None:
         index, _ = _json_problem("model.safetensors.index.json", raw_index)
         meta = index.get("metadata") if isinstance(index, dict) else None
         total = _int_or_none(meta.get("total_size")) if isinstance(meta, dict) else None
-    return LocalModel(root, stats, siblings, config, problem, detail, total)
+        weight_map = index.get("weight_map") if isinstance(index, dict) else None
+        if isinstance(weight_map, dict) and weight_map:
+            # a value that is no plain name is kept as "" so that it counts as a missing shard
+            names = {v if isinstance(v, str) and 0 < len(v) <= 256 else "" for v in weight_map.values()}
+            shards = sorted(names)
+    return LocalModel(root, stats, siblings, config, problem, detail, total, shards)
 
 
 def main(argv: list[str] | None = None) -> None:

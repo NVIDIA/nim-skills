@@ -1038,6 +1038,22 @@ class DockerTarget:
             return ["ssh", "-o", "BatchMode=yes", "--", self.d["ssh"], shlex.join(argv)]
         return argv
 
+    def host_test(self, flag: str, path: str) -> bool:
+        """Run `test FLAG PATH` on the host: True when it holds, False when the path is absent.
+
+        Only exit status 1 of `test` says the path is absent. Any other status (ssh returns 255
+        when the connection drops) or a timeout means the command did not run to an answer: that
+        is a host-command failure a retry can fix, never a missing model folder, and raises
+        KubeError.
+        """
+        proc = run_cmd(self.host_argv(["test", flag, path]))
+        if proc.returncode in (0, 1):
+            return proc.returncode == 0
+        raise KubeError(
+            f"could not test {flag} {ts.clip(path)} on the Docker host (exit {proc.returncode}): "
+            f"{ts.clip(proc.stderr.strip()[-100:])}"
+        )
+
     def docker(
         self, *args: str, stdin: str | None = None, timeout: float = 120
     ) -> subprocess.CompletedProcess[str]:
@@ -1236,9 +1252,17 @@ class DockerTarget:
         if clash:  # never recreate the client as a NIM: refused before any docker command
             return ("config", clash)
         folder = self.d.get("model_dir")
-        if folder and run_cmd(self.host_argv(["test", "-d", folder])).returncode != 0:
-            # docker would create a missing bind source as an empty folder owned by root
-            return ("config", f"docker.model_dir {ts.clip(folder)} is missing on the Docker host")
+        if folder:
+            try:
+                present = self.host_test("-d", folder)
+            except KubeError as exc:  # the host did not answer: a retry can fix it
+                return ("intermittent", str(exc))
+            if not present:
+                # docker would create a missing bind source as an empty folder owned by root
+                return (
+                    "config",
+                    f"docker.model_dir {ts.clip(folder)} is missing on the Docker host",
+                )
         spec = self.describe(cand)
         # a log read before this deploy binds no later spec(): it read another instance
         self._log_from.pop(spec["name"], None)
@@ -1307,7 +1331,7 @@ class DockerTarget:
         for key, test in checks:
             if self.d.get(key):
                 where = self.host_path(self.d[key])
-                if run_cmd(self.host_argv(["test", test, where])).returncode != 0:
+                if not self.host_test(test, where):
                     raise KubeError(f"docker.{key} {where} is missing on the Docker host")
         self.check_model_mounts()
 
@@ -1351,7 +1375,7 @@ class DockerTarget:
                 ("-f", "local_model_no_config", "has no config.json on the Docker host"),
             ):
                 path = folder if flag == "-d" else f"{model}/config.json"
-                if run_cmd(self.host_argv(["test", flag, path])).returncode != 0:
+                if not self.host_test(flag, path):
                     raise PreconditionError(code, f"docker.model_dir {ts.clip(path)} {what}", fix)
         else:
             problem = ts.check_model_folder(folder, model)

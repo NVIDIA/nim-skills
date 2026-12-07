@@ -178,7 +178,7 @@ def source_under(source: str, folder: str) -> bool:
 # --------------------------------------------------------------------------- the profile name
 
 
-_LAYOUT = re.compile(r"tp(\d+)-pp(\d+)")
+_LAYOUT = re.compile(r"vllm-tp(\d+)-pp(\d+)(-feat_lora)?")
 
 
 def profile_layout(name: object) -> tuple[int, int, bool] | None:
@@ -190,10 +190,10 @@ def profile_layout(name: object) -> tuple[int, int, bool] | None:
     """
     if not isinstance(name, str):
         return None
-    found = _LAYOUT.search(name)
+    found = _LAYOUT.fullmatch(name)
     if not found:
         return None
-    return int(found.group(1)), int(found.group(2)), "feat_lora" in name
+    return int(found.group(1)), int(found.group(2)), bool(found.group(3))
 
 
 # ---------------------------------------------------------------------- host folders and mounts
@@ -271,12 +271,30 @@ def mount_problem(path: object, *, local: bool = True, must_exist: bool = True) 
     return None
 
 
+def _inside_the_mount(root: str, here: str, link: str) -> bool:
+    """Whether a link inside the mounted folder points inside it as the container sees the path.
+
+    The container mounts the folder at its written path `root`, so a link is read there, not by
+    the host's real path: an absolute target must lie under `root`, and a relative one is joined
+    to the folder that holds the link. A link that only resolves on the host (an absolute target
+    on the host's real path of a mount that is itself a link) is dangling in the container.
+    """
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return False
+    if not os.path.isabs(target):
+        target = os.path.join(here, target)
+    return _inside(os.path.normpath(root), os.path.normpath(target))
+
+
 def check_model_folder(root: str, model: str | None = None) -> tuple[str, str] | None:
     """Walk a folder the container will read; return (code, message) for the first problem.
 
     Nothing is opened: every entry is read with lstat. A symbolic link is judged by its real path
-    against the real folder (never a string prefix); a link that leaves the folder fails the
-    mount, as a Hugging Face cache `snapshots/` folder does when mounted alone. Directory links
+    against the real folder (never a string prefix), and by the path the container will see
+    (`root` is the mount path): an absolute link must point inside it. A link that leaves the
+    folder fails the mount, as a Hugging Face cache `snapshots/` folder does when mounted alone. Directory links
     count and are not walked. `model` is the folder inside it that must hold a regular
     `config.json` (default: the folder itself). Codes: local_model_missing,
     local_model_no_config, local_model_symlink_escape, local_model_not_regular,
@@ -310,11 +328,18 @@ def check_model_folder(root: str, model: str | None = None) -> tuple[str, str] |
             except OSError:
                 problems.append(clip(os.path.relpath(full, root)))
                 continue
-            if stat.S_ISLNK(mode) and not _inside(real_root, os.path.realpath(full)):
-                return "local_model_symlink_escape", (
-                    f"{clip(os.path.relpath(full, root))} is a link that leaves {clip(root)}; "
-                    "the container could not follow it"
-                )
+            if stat.S_ISLNK(mode):
+                if not _inside(real_root, os.path.realpath(full)):
+                    return "local_model_symlink_escape", (
+                        f"{clip(os.path.relpath(full, root))} is a link that leaves "
+                        f"{clip(root)}; the container could not follow it"
+                    )
+                if not _inside_the_mount(root, here, full):
+                    return "local_model_symlink_escape", (
+                        f"{clip(os.path.relpath(full, root))} is a link whose target depends on "
+                        f"the host path; inside the container, where {clip(root)} is the mount "
+                        "path, it points outside the mount"
+                    )
     if problems:
         return "local_model_missing", f"{clip(problems[0])} cannot be read"
     config = os.path.join(model or root, "config.json")
@@ -455,6 +480,23 @@ def underscore_flag(token: object) -> bool:
         and token.startswith("--")
         and "_" in token.partition("=")[0]
     )
+
+
+def spelling_problem(token: object) -> str | None:
+    """`underscores` or `capital letters` for a long option the NIM's parser would reject, else None.
+
+    The rule (the same as the sibling deploy skill): a long option equals its lower-case hyphen
+    spelling exactly. argparse is case sensitive and takes hyphens only, so `--max_model_len`
+    and `--Max-Model-Len` end in `unrecognized arguments`. Short flags and values are left alone.
+    """
+    if not isinstance(token, str) or not token.startswith("--"):
+        return None
+    spelled = token.partition("=")[0]
+    if "_" in spelled:
+        return "underscores"
+    if spelled != spelled.lower():
+        return "capital letters"
+    return None
 
 
 def looks_like_source(token: str) -> bool:

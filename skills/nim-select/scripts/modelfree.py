@@ -63,8 +63,8 @@ LOCAL_NOTE = (
 )
 SGLANG_WARNING = "SGLang start not verified"
 SGLANG_NOTE = (
-    "SGLang: the verdict stops at unknown with confidence low (its memory use is not "
-    "calibrated here), and only --tensor-parallel-size is handed off."
+    "SGLang: never fits; a model that would fit is unknown with confidence low (its memory use is "
+    "not calibrated here), and only --tensor-parallel-size is handed off."
 )
 CONTEXT_NOTE = (
     "The estimate uses a context of {length} tokens, the length the user asked for. The image's "
@@ -79,6 +79,11 @@ PASS_THROUGH_NOTE = (
 PROFILE_NAME_NOTE = (
     "The generated profile names (vllm-tpN-pp1) were observed on the {verified} image only; on "
     "this tag the profile list that nim-deploy prints after the pull is the check."
+)
+GPU_USE_NOTE = (
+    "The tensor parallel size this model needs includes GPUs whose use is not known (only the "
+    "idle ones are known free), so nothing is handed off: ask the user whether those GPUs are "
+    "free, or free them, then run inspect and model-free again."
 )
 ASK_TP_NOTE = (
     "No tensor parallel size was chosen, because the model could not be sized: ask the user "
@@ -272,39 +277,35 @@ def evaluate_group(
     slot: dict[str, Any], data: est.ModelData | None, src: src_mod.Source, opts: Options
 ) -> dict[str, Any]:
     """The estimate of one GPU group (alone: a NIM uses GPUs of one type), with `group`, `free`
-    and the chosen `tp`. A source that cannot be sized, or a group whose memory is not known, is
-    `unknown` with no figures; a tensor parallel size the user asked for is the only one judged."""
+    and the chosen `tp`. The GPU counts come first, for every source: no usable GPU, or a tensor
+    parallel size above what can be used, is `does_not_fit` even when the model cannot be sized.
+    A source that cannot be sized, or a group whose memory is not known, is `unknown` with no
+    figures. Sizes are judged up to `maybe` (idle GPUs plus those of unknown use), but a size that
+    needs more GPUs than `free` (the known idle ones) is capped at `unknown` and never chosen:
+    nothing is handed off for GPUs that are not known to be idle (`gpu_use_unknown` is True)."""
     group, free, maybe = slot["group"], slot["free"], slot["maybe"]
     gib = group_gib(group)
     wanted = opts.tensor_parallel_size
     result: dict[str, Any]
-    if data is None:
-        result = not_sized("unknown", PASS_THROUGH_NOTE.format(kind=src.kind))
-    elif gib is None:
-        why = "unified_memory_not_calibrated" if group.get("unified_memory") else "gpu_memory_unknown"
-        result = not_sized("unknown", why)
-    elif free == 0 and maybe == 0:
+    if free == 0 and maybe == 0:
         result = not_sized("does_not_fit", "no idle GPU of this group is free")
     elif wanted is not None and wanted > maybe:
         result = not_sized(
             "does_not_fit", f"tensor parallel {wanted} needs {wanted} GPUs; only {maybe} can be used"
         )
-    elif wanted is not None and wanted > free:
-        result = not_sized("unknown", "gpus_use_unknown")
+    elif data is None:
+        result = not_sized("unknown", PASS_THROUGH_NOTE.format(kind=src.kind))
+    elif gib is None:
+        why = "unified_memory_not_calibrated" if group.get("unified_memory") else "gpu_memory_unknown"
+        result = not_sized("unknown", why)
     else:
         kv_bytes = 1.0 if opts.kv_cache_dtype == "fp8" else 2.0
         tps = (wanted,) if wanted is not None else None
         caps = (LORA_NOTE,) if opts.need_lora else ()
         result = est.estimate_model(
-            data,
-            max(free, 1),
-            gib,
-            opts.max_model_len,
-            opts.gpu_memory_utilization or est.DEFAULT_GMU,
-            kv_bytes,
-            tps,
-            caps,
-        )
+            data, maybe, gib, opts.max_model_len, opts.gpu_memory_utilization or est.DEFAULT_GMU,
+            kv_bytes, tps, caps,
+        )  # fmt: skip
         if opts.engine == "sglang" and result["verdict"] == "fits":
             result["verdict"], result["confidence"] = "unknown", "low"
             result["reasons"] = ["SGLang memory use is not calibrated; the estimate is not a fit"]
@@ -313,6 +314,17 @@ def evaluate_group(
     if chosen is None and wanted is not None and result["verdict"] != "does_not_fit" and not refused:
         chosen = wanted  # the user chose; nothing was sized, so nothing is guessed
     # a size the estimate itself says cannot split the model (`invalid`) is never handed off
+    if chosen is not None and chosen > free and result["verdict"] != "does_not_fit":
+        needs = chosen - free
+        result["verdict"] = "unknown"
+        result["gpu_use_unknown"] = True
+        result["best_tp"] = None
+        result["reasons"] = [
+            f"gpus_use_unknown: tensor parallel {chosen} needs {chosen} GPUs; {free} are known "
+            f"idle and the use of {needs} more is not known",
+            *[r for r in result.get("reasons", []) if not r.startswith("gpus_use_unknown")],
+        ]
+        chosen = None
     return {**slot, "result": result, "tp": chosen}
 
 

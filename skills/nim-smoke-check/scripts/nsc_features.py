@@ -175,10 +175,14 @@ OWN_IMAGE_ONLY_1X = (
 )
 
 MODEL_FREE_WARNING = (
-    "This is a model-free NIM: the record for {name} was matched by the model id and holds the "
+    "This is a model-free NIM: the record for {name} {matched} and holds the "
     "features its documentation gives for that model; the server arguments of this deployment "
     "decide the parsers."
 )
+# How the record was found (match()'s `how`), in the model-free warning.
+MATCHED_BY_ID = "was matched by the model id"
+MATCHED_BY_IMAGE = "was matched by the image"
+MATCHED_BY_FAMILY = "was selected with --family"
 MODEL_FREE_NO_RECORD_WARNING = (
     "This is a model-free NIM: the server arguments of this deployment decide which tool and "
     "reasoning parsers it has, and no capability record matches this model."
@@ -2263,6 +2267,15 @@ def select_checks(
     return tuple(name for name in order if name in wanted and name not in dropped)
 
 
+def _matched_text(how: str | None) -> str:
+    """The warning's words for how match() found the record."""
+    if how == "family":
+        return MATCHED_BY_FAMILY
+    if how in ("image", "image_pattern"):
+        return MATCHED_BY_IMAGE
+    return MATCHED_BY_ID
+
+
 def decide(
     record: Mapping[str, Any] | None,
     *,
@@ -2280,6 +2293,7 @@ def decide(
     kind: str | None = None,
     probes: Mapping[str, Any] | None = None,
     family_record: Mapping[str, Any] | None = None,
+    matched_by: str | None = None,
 ) -> dict[str, Any]:
     """The test plan for a resolved record (from match) or None (no capability record).
 
@@ -2299,6 +2313,8 @@ def decide(
     False, so passing True only adds what the caller knows beyond the image. It has no
     model-specific default, so a missing tool parser is not_applicable (not_enabled_in_deployment),
     never a fail, the reasoning parser needs evidence in the deployment, and the plan warns once.
+    matched_by: match()'s `how`, so the model-free warning says how the record was found
+    (--family, the image, or the model id; None says the model id).
     """
     selected = select_checks(checks, kind=kind)
     family_mode = kind in FAMILY_KINDS or kind == "other"
@@ -2312,7 +2328,8 @@ def decide(
         return _family_plan(ctx, selected, probes, source_table)
     if ctx.model_free and not hosted:
         ctx.warnings.append(
-            MODEL_FREE_WARNING.format(name=record.get("name") or record.get("id"))
+            MODEL_FREE_WARNING.format(name=record.get("name") or record.get("id"),
+                                      matched=_matched_text(matched_by))
             if record is not None else MODEL_FREE_NO_RECORD_WARNING
         )
     if record is None and ctx.documented:

@@ -216,9 +216,11 @@ def text_config(cfg: dict[str, Any]) -> dict[str, Any]:
 def detect_quant(cfg: dict[str, Any], weight_dtype: str | None) -> tuple[str, int, int, bool]:
     """(precision label, group size, block size, kv cache scheme is 8-bit) of a config. Labels
     follow the NIM precision names: bf16 fp16 fp32 fp8 int8 nvfp4 mxfp4 int4_awq int4_gptq int4
-    unknown_quant. A block size above 0 means block-wise quantization."""
-    nested = cfg.get("text_config")
-    q = cfg.get("quantization_config") or (nested.get("quantization_config") if isinstance(nested, dict) else None)
+    unknown_quant. A block size above 0 means block-wise quantization. The quantization config is
+    the outer config's when it has one (it describes the whole checkpoint), else the one of the
+    nested text model as `text_config` normalises it (`text_config`, `llm_config` or
+    `language_config`)."""
+    q = cfg.get("quantization_config") or text_config(cfg).get("quantization_config")
     if q and not isinstance(q, dict):
         return "unknown_quant", 0, 0, False  # a quantization config of an odd shape is not read as plain bf16
     if not isinstance(q, dict):
@@ -675,6 +677,7 @@ def estimate_from_weights_only(
     why = {
         "gated": "config.json is not readable without access (gated), so the cache cannot be sized",
         "not_json": "config.json is not valid JSON, so the cache cannot be sized",
+        "non_finite": "config_value_out_of_range: config.json has a number that is not finite (NaN or Infinity), so the cache cannot be sized",
     }.get(reason, "config.json is missing or unreadable, so the cache cannot be sized")
     return {**base, "verdict": "unknown", "confidence": "none", "reasons": [why]}
 
@@ -686,7 +689,7 @@ def estimate_from_weights_only(
 class ModelData:
     """What was read of one model, in the shape the estimate takes: the repository's or folder's
     files (`rfilename`, `size`), the Hub's parameter counts, a local folder's index `total_size`,
-    and `config.json` (None with `config_problem`: `gated`, `missing`, `not_json`, `unreadable`)."""
+    and `config.json` (None with `config_problem`: `gated`, `missing`, `not_json`, `non_finite`, `unreadable`)."""
 
     siblings: list[dict[str, Any]]
     parameters: dict[str, int] | None = None
@@ -694,6 +697,19 @@ class ModelData:
     config: dict[str, Any] | None = None
     config_problem: str | None = None
     local: bool = False
+    index_shards: list[str] | None = None  # the shard names a local index lists
+
+
+def missing_shards(data: ModelData) -> tuple[int, int] | None:
+    """(shards missing, shards the index lists) of a local checkpoint whose index names shards
+    that are not all in the folder (a name is checked at the top level, where the weights are
+    counted), else None: no index, or every listed shard is present. A partly copied checkpoint
+    cannot be loaded, so the sum of the shards that are there is not its size."""
+    if not data.local or not data.index_shards:
+        return None
+    present = {s.get("rfilename") for s in data.siblings}
+    gone = [n for n in data.index_shards if n not in present]
+    return (len(gone), len(data.index_shards)) if gone else None
 
 
 def weight_size(data: ModelData) -> tuple[dict[str, Any], int | None, str]:
@@ -721,6 +737,14 @@ def estimate_model(
     bytes, origin, notes), `confidence` capped at `low` when the weights are not from file sizes
     (and never `fits` then), and `facts` (a few checked figures of the model). An exception inside
     is the caller's `estimator_failed`."""
+    gap = missing_shards(data)
+    if gap:
+        return {
+            "weights": {"format": "safetensors", "bytes": None, "from": None, "notes": []},
+            "basis": "estimate", "label": LABEL, "confirmed": False, "verdict": "unknown",
+            "confidence": "none", "candidates": [], "best_tp": None,
+            "reasons": [f"incomplete checkpoint: {gap[0]} of the {gap[1]} weight files the index lists are not in the folder"],
+        }  # fmt: skip
     picked, nbytes, origin = weight_size(data)
     result: dict[str, Any] = {
         "weights": {"format": picked["format"], "bytes": nbytes, "from": origin if nbytes else None, "notes": list(picked["notes"])}

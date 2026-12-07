@@ -70,6 +70,12 @@ def test_refusal_table_arguments() -> None:
         assert refused([token]).code == "engine_arg_refused", token
     assert refused(["--trust-remote"]).code == "engine_arg_refused"  # the prefix row
     assert refused(["--serv", "x"]).code == "engine_arg_refused"
+    # a long option must equal its lower-case hyphen spelling (the NIM's parser is case sensitive)
+    for token in ("--Max-Model-Len", "--MAX-MODEL-LEN=8192", "--Seed", "--max_model_len", "--Dtype=auto"):
+        assert refused([token, "1"]).code == "engine_arg_refused", token
+    # an abbreviation of --trust-remote-code is refused even with the yes and a pinned source
+    for token in ("--trust-remote", "--trust-remote-co", "--tru", "--TRUST-REMOTE", "--Trust-Remote-Code"):
+        assert refused([token], confirm=True, source=PINNED).code == "engine_arg_refused", token
     assert refused(["--hf-token=hf_" + "x" * 20]).code == "engine_arg_refused"  # the credential row
     for accepted in (["--no-trust-remote-code"], ["--hf", "x"], ["--seed", "3"]):
         ea.check_engine_args(accepted, "vllm", False, FREE)

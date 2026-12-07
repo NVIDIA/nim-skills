@@ -102,10 +102,10 @@ Each error has a code, a message and a fix; the exit code is 2 unless noted.
 | `model_source_positional` | a candidate's `args`, or the base manifest's `spec.args`, starts with the model, has a model after `--`, or holds a `scheme://` value anywhere. Put it in `NIM_MODEL_PATH`: a positional model silently beats the variable, and the launch line shows only a temporary folder, so no setting can be proved |
 | `served_name_mismatch` | `NIM_SERVED_MODEL_NAME` differs from `workload.model` (the smoke test and AIPerf send `workload.model`). Warning `served_name_unset`: set it, so the name does not depend on the NIM version |
 | `parallel_size_mismatch` | the profile NAME parses (`vllm-tp<N>-pp<M>[-feat_lora]`) and N x M differs from a candidate's `gpus`; otherwise the run fails after the pull |
-| `profile_selection_in_candidate` | a candidate sets `--tensor-parallel-size`, `-tp`, `--pipeline-parallel-size`, `-pp`, `--enable-lora`, `NIM_TENSOR_PARALLEL_SIZE`, `NIM_PIPELINE_PARALLEL_SIZE`, or a `NIM_MODEL_PROFILE` that differs from the shared one. A candidate may not set a `NIM_MODEL_PATH` that differs from the shared one either (`model_source_invalid`: the model is the constant of the study). A pin that only one candidate carries, when the shared env has none, stays valid measured evidence |
+| `profile_selection_in_candidate` | a candidate sets `--tensor-parallel-size`, `-tp`, `--pipeline-parallel-size`, `-pp`, `--enable-lora`, `NIM_TENSOR_PARALLEL_SIZE`, `NIM_PIPELINE_PARALLEL_SIZE`, or a `NIM_MODEL_PROFILE` that differs from the shared one. A candidate may not set a `NIM_MODEL_PATH` that differs from the shared one either (`model_source_invalid`: the model is the constant of the study). A pin that only one candidate carries, when the shared env has none, stays valid measured evidence, but two candidates pinned to different profiles are refused with this code (a pin must equal the baseline's), and each pin is checked against that candidate's GPUs (`parallel_size_mismatch`) |
 | `model_cache_missing` | a remote source and no `docker.cache_dir`: every candidate would download again. Set `cache_dir` (a host folder mounted at `/opt/nim/.cache`) or `allow_cold_start`. This also stops an older model-free campaign that ran without a cache folder: it now needs `allow_cold_start` |
 | `local_model_not_mounted`, `model_dir_invalid`, `model_dir_extra_mount` (all exit 2, also when the real path of `model_dir` is the cause) | a folder source outside `docker.model_dir`, or no `model_dir`; an unsafe or malformed `model_dir`; a `-v`, `--volume`, `--mount`, `--volumes-from` or `--tmpfs` in `extra_run_args` (the model folder has `model_dir`, the cache has `cache_dir`) |
-| `local_model_missing`, `local_model_no_config`, `local_model_symlink_escape`, `local_model_not_regular`, `local_model_too_large` (dry run, exit 3) | the folder is missing or unreadable; has no `config.json`; holds a link that resolves outside it (a Hugging Face cache `snapshots/` folder mounted alone fails this way: copy the files, `cp -L` or `--local-dir`); `config.json` is not a regular file; more than 20,000 entries or deeper than 12 levels |
+| `local_model_missing`, `local_model_no_config`, `local_model_symlink_escape`, `local_model_not_regular`, `local_model_too_large` (dry run, exit 3) | the folder is missing or unreadable; has no `config.json`; holds a link that resolves outside it (a Hugging Face cache `snapshots/` folder mounted alone fails this way; an absolute link that only resolves on the host path is refused too, because the container sees the folder at `docker.model_dir`; tell the user which links to replace with real files, for example with `cp -L` or `huggingface-cli download --local-dir`, let the user do it and repeat the dry run; never change host files yourself); `config.json` is not a regular file; more than 20,000 entries or deeper than 12 levels |
 | `backend_unsupported`, `model_free_end_of_support` | the images above |
 | `engine_arg_refused`, `env_refused` | see Refused. An unsafe `docker.cache_dir` (a system folder, a credential folder, or a link into one) is refused with exit 2 as `dry_run_failed` |
 
@@ -118,9 +118,9 @@ layout, the cache, the served name, the unreviewed arguments and variables, and 
 
 ## Refused engine arguments and variables
 
-A flag is read by its name: lower case, `_` as `-`, the text after `=` ignored (an option written with underscores is refused on its own, see below). It is refused when
+A flag is read by its name: lower case, `_` as `-`, the text after `=` ignored (an option written with underscores or capital letters is refused on its own, see below). It is refused when
 it equals a refused name or abbreviates one with at least 3 letters (`--trust-remote` counts), so
-write the full flag. The same table applies to every candidate's `args` and to the base manifest.
+write the full flag. An abbreviation of `--trust-remote-code` is refused even with the confirmation. The same table applies to every candidate's `args` and to the base manifest.
 
 - Arguments: `--model`, `--host`, `--port`, `--served-model-name`, `--api-key`, `--hf-token`,
   `--ssl-*`, `--middleware`, any name that holds `plugin`, `--logits-processors`, `--worker-cls`,
@@ -129,7 +129,7 @@ write the full flag. The same table applies to every candidate's `args` and to t
   `--tokenizer`, `--tokenizer-mode`, `--lora-modules`, `--speculative-config`,
   `--otlp-traces-endpoint`, `--kv-transfer-config`, `--kv-events-config`,
   `--data-parallel-address`, `--master-addr`, `--headless`, `--distributed-executor-backend`,
-  `--root-path`. A first argument that is not an option is refused too, and so is any option written with underscores (`--max_model_len`: the NIM rejects it; write `--max-model-len`).
+  `--root-path`. A first argument that is not an option is refused too, and so is any long option that is not in lower case with hyphens (`--max_model_len`, `--Max-Model-Len`: the NIM rejects them; write `--max-model-len`).
 - Variables (any case): `NIM_PASSTHROUGH_ARGS`, `HF_ENDPOINT`, `HF_HUB_ENDPOINT`,
   `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3`, `MODELSCOPE_ENDPOINT`, `REQUESTS_CA_BUNDLE`,
   `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`,
@@ -161,8 +161,9 @@ write the full flag. The same table applies to every candidate's `args` and to t
   the NIM's documentation describes (an argument overrides what the profile sets), but it has not
   been measured on a started NIM yet. If the baseline start rejects the pair, report the error and
   ask the user; never drop the pin to make it start.
-- Write every engine flag with hyphens (`--max-model-len`). The NIM's own argument parser rejects
-  the underscore spelling (`--max_model_len`: unrecognized arguments, exit 2), so the runner
+- Write every engine flag in lower case with hyphens (`--max-model-len`). The NIM's own argument
+  parser is case sensitive and rejects the underscore spelling (`--max_model_len`: unrecognized
+  arguments, exit 2), so the runner
   refuses it (`engine_arg_refused`) before anything starts.
 - The engine takes a share of each GPU's memory (`--gpu-memory-utilization`, 0.9 by default, 0.92
   seen on one GPU) whatever the model size, and a start fails when less than that is free
@@ -186,8 +187,9 @@ write the full flag. The same table applies to every candidate's `args` and to t
   covers it). With a shared `cache_dir` only the baseline pays. To warm the cache alone, run the
   baseline with `--max-candidates 1`.
 - A local folder: mounted read-only at its own path. The NIM image's default user may not read a
-  folder that only your account can read: set `docker.user` (for example `"1000:0"`), or make the
-  files readable. The container can read everything under `model_dir`, so name the model's own
+  folder that only your account can read: set `docker.user` (for example `"1000:0"`), or ask the
+  user to make the files readable (tell the user which files; never change permissions or copy
+  files yourself, and repeat the dry run after the user has). The container can read everything under `model_dir`, so name the model's own
   folder or its parent, never a folder that holds more. On a remote host (`docker.ssh`) the dry run
   tests only that the folder and `config.json` exist; the link and size checks need the folder on
   this machine.

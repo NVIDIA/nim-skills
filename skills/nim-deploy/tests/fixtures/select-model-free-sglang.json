@@ -298,7 +298,7 @@
   "Not selected by this skill: vllm-model-free-nim-experimental and sglang-model-free-nim-experimental (demonstration images), model-free-nim-pb6 and -pb7 (NVIDIA AI Enterprise production branch), and model-free-nim (End of Support, stopped at 2.0.13; the old path does not redirect).",
   "The NIM downloads the `main` branch of a Hugging Face repository at its first start, and `main` can move after this check; name a revision (hf://ORG/NAME:REVISION) or give a local folder to pin the files.",
   "The memory figures are an ESTIMATE from the model's own files, not confirmed by the NIM: nim-deploy runs the image's own list-model-profiles after the pull, which is the real answer.",
-  "SGLang: the verdict stops at unknown with confidence low (its memory use is not calibrated here), and only --tensor-parallel-size is handed off."
+  "SGLang: never fits; a model that would fit is unknown with confidence low (its memory use is not calibrated here), and only --tensor-parallel-size is handed off."
  ],
  "resource_id": "nim/nvidia/sglang-model-free-nim",
  "risks": [],

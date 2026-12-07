@@ -376,22 +376,8 @@ def finish_fit(state: dict[str, Any], record: dict[str, Any], listing: dict[str,
         "matched_line": matched,
         "next_command": nextstep.next_step(state)[1],
     }
-    blocked = {
-        "incompatible": (
-            "model_does_not_fit",
-            "The NIM's own listing says this profile is incompatible on the GPUs it saw. Ask the "
-            "user: more or larger GPUs, a larger tensor parallel size, a shorter --max-model-len "
-            "(see fit.detail) or another model",
-        ),
-        "not_listed": (
-            "profile_not_listed",
-            "The listing printed profiles but not the pinned name. Pin a name the listing prints "
-            "(set model_profile=NAME), or check that the image tag is the one the name was "
-            "derived for",
-        ),
-    }
-    if record["status"] in blocked:
-        code, fix = blocked[record["status"]]
+    if record["status"] in nd_contract.FIT_REFUSALS:
+        code, fix = nd_contract.FIT_REFUSALS[record["status"]]
         if state["state"] == "approve":
             try:
                 nd.transition(state, "render")

@@ -139,9 +139,11 @@ Three things differ.
 - **What the report cannot see.** The report knows the endpoint and the served name. It does
   not know the engine arguments (tensor parallel size, context length, memory share) or the
   profile that the NIM started with. A comparison between a model-free NIM and a model-specific
-  NIM of the same model is allowed (`--baseline-model` names the other served name), but it is not
-  like-for-like: the engine arguments, the profile and the default context differ. Say so next
-  to the numbers, and ask the user for the arguments if they matter.
+  NIM of the same model is allowed (`--baseline-model` names the other served name), but the
+  report cannot show that it is like-for-like: the engine arguments, the profile and the default
+  context may differ, and their equivalence is unverified. Say so next to the numbers. Ask the
+  user for the settings of both NIMs before you state a specific difference, and name only the
+  differences the user gave you.
 
 This skill never restarts a NIM or changes its arguments. To measure another setting, the user
 changes it with `nim-deploy`, and the benchmark runs again.

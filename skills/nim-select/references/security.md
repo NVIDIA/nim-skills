@@ -26,9 +26,13 @@ host a redirect names gets no request.
 Hugging Face answers a differently cased id (`qwen/qwen3-0.6b`) with a 307 to the canonical spelling, so
 that one answer is followed, once: its `Location` must be a relative path or the same host, it must
 name exactly one of the two routes above (after the id and revision grammar check, for the same
-revision), and it is requested with the same fixed headers. Any other redirect, a redirect to
+revision), and it is requested with the same fixed headers. It must name the same repository up to
+case: a redirect to another repository (a renamed one too) is `hf_bad_response` and gets no request,
+and the model record must name that repository as well. Any other redirect, a redirect to
 another host, or a second hop is `hf_bad_response`, and the host it names gets no request. The
-canonical id replaces the typed one and a warning says so. `/resolve/` is not used, because it
+canonical id replaces the typed one and a warning says so. `config.json` is requested at the commit
+the model record names, so the file sizes and the config are one snapshot; without such a commit
+a warning says they may differ. `/resolve/` is not used, because it
 answers a redirect. The answers are untrusted: a body is capped (8 MiB for the model record, 1 MiB
 for `config.json`), parsed with no `NaN` or `Infinity`, checked field by field, and no string from
 a repository is repeated in a result except a plain name.

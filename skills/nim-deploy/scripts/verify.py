@@ -422,7 +422,9 @@ def container_problem(state: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     status, exit_code, restarts = parts[0], int(parts[1]), int(parts[2])
     gone = status in ("exited", "dead") or (status == "restarting" and exit_code != 0)
-    if gone or restarts >= 2:
+    # RestartCount only counts past restarts: a container that is running now has recovered
+    # (readiness decides on its health), so only a container that is not running can be a crash loop
+    if gone or (restarts >= 2 and status != "running"):
         return {"status": nd.clip(status, 20), "exit_code": exit_code, "restarts": restarts}
     return None
 
@@ -486,6 +488,9 @@ def cmd_ready(args: argparse.Namespace) -> None:
     family, family_source, inputs = run_family(args, state)
     row = families.spec(family, inputs)
     advance(state, "wait_ready")
+    dead = container_problem(state)  # before the port: an exited container has no port mapping
+    if dead:
+        container_exited(state, args.url, dead, 0)
     mismatch = port_problem(state)
     if mismatch:
         remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]})

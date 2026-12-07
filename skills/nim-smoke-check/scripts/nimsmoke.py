@@ -983,6 +983,7 @@ class Run:
             switches=self.inputs["switches"], generation=nim_version, backend=backend,
             profile=profile, signals=signals, table=table, image=image, kind=kind,
             probes=probes if kind_how == "probe" else None, family_record=frecord,
+            matched_by=how,
         )
         note = nf.FAMILY_KIND_WARNING.get(kind_how) if family else None
         plan["warnings"] = list(dict.fromkeys([*image_notes, *([note] if note else []),
@@ -1374,7 +1375,7 @@ def cmd_features(args: argparse.Namespace) -> None:
         version = args.version or nf.image_tag(args.image)
         plan = nf.decide(record, checks=nf.plan_checks(kind), generation=version,
                          backend=args.backend, table=table, image=args.image, kind=kind,
-                         family_record=frecord)
+                         family_record=frecord, matched_by=how)
     except nsc.ScriptError as exc:
         fail(exc)
     warnings = list(plan["warnings"])

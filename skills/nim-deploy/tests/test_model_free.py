@@ -231,6 +231,47 @@ def test_a_blocking_listing_result_stops_validate(
     assert (exit_code, payload["errors"][0]["code"]) == (3, code)
 
 
+def record_fit_check(status: str, run: str = "run1") -> None:
+    state = nd.load_state(run)
+    state["fit_check"] = {"status": status, "source": "list-model-profiles", "detail": "from the NIM",
+                          "basis_sha256": nd_contract.fit_basis(nd.run_inputs(state))}  # fmt: skip
+    nd.save_state(state)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"), [("incompatible", "model_does_not_fit"), ("not_listed", "profile_not_listed")]
+)
+def test_approve_refuses_a_blocking_fit_even_when_the_run_stayed_in_approve(
+    capsys: pytest.CaptureFixture[str], status: str, code: str
+) -> None:
+    import nimdeploy
+
+    docker_run(capsys, {})
+    record_fit_check("compatible")
+    exit_code, payload = check(capsys)
+    assert exit_code == 0 and nd.load_state("run1")["state"] == "approve", payload
+    token = payload["facts"]["token"]
+    # the state a failed recovery transition leaves behind: still approve, fit now blocking
+    record_fit_check(status)
+    code_, refused = call(capsys, nimdeploy, "approve", "run1", "--token", token)
+    assert (code_, refused["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, code), refused
+    assert nd.load_state("run1")["state"] == "approve"
+    record_fit_check("compatible")  # a compatible fit stays approvable
+    code_, ok = call(capsys, nimdeploy, "approve", "run1", "--token", token)
+    assert (code_, ok["state"]) == (0, "apply"), ok
+
+
+def test_an_env_change_after_the_fit_check_makes_the_check_stale(capsys: pytest.CaptureFixture[str]) -> None:
+    docker_run(capsys, {"env": {"NIM_MAX_MODEL_LEN": "2048"}})
+    record_fit_check("compatible")
+    state = nd.load_state("run1")
+    assert nd_contract.fit_view(state)["status"] == "compatible"
+    state["inputs"]["env"]["value"] = {"NIM_MAX_MODEL_LEN": "8192"}
+    assert nd_contract.fit_view(state)["status"] == "not_checked"
+    state["inputs"]["env"]["value"] = {"NIM_MAX_MODEL_LEN": "2048"}
+    assert nd_contract.fit_view(state)["status"] == "compatible"  # unchanged inputs keep the check
+
+
 @pytest.mark.parametrize("status", ["compatible", "low_memory", "unparsed"])
 def test_a_compatible_or_warning_listing_result_lets_validate_pass(
     capsys: pytest.CaptureFixture[str], status: str
@@ -679,8 +720,9 @@ def fake_inspect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, c
         ("dead 137 0", True),
         ("restarting 1 1", True),
         ("restarting 0 0", False),
-        ("running 0 2", True),
-        ("running 0 3", True),
+        ("restarting 0 2", True),
+        ("running 0 2", False),  # restarted twice and running now: not a failure, health decides
+        ("running 0 3", False),
         ("running 0 1", False),
         ("running 0 0", False),
         ("created 0 0", False),

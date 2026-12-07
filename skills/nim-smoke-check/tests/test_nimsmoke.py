@@ -1788,6 +1788,21 @@ def test_features_marks_a_model_free_image() -> None:
     assert "enable-auto-tool-choice" not in plan["tools"]["hint"]
 
 
+def test_features_model_free_warning_follows_how_the_record_was_found() -> None:
+    """A confirmed --family is not reported as a match by the model id; a served-id match is."""
+    def how_and_warning(*extra: str) -> tuple[str, str]:
+        _, payload, _ = kit.run_cli("nimsmoke.py", "features", "--image", MODEL_FREE,
+                                    "--backend", "vllm", *extra)
+        facts = payload["facts"]
+        text = next(t for t in facts["warnings"] if t.startswith("This is a model-free NIM:"))
+        return facts["how"], text
+
+    how, text = how_and_warning("--model", GLM)
+    assert how == "served_id" and "was matched by the model id" in text
+    how, text = how_and_warning("--model", UNKNOWN, "--family", "glm-5.2")
+    assert how == "family" and "was selected with --family" in text and "model id" not in text
+
+
 @pytest.mark.parametrize("command", ["", "run", "features", "report"])
 def test_help_of_every_subcommand_has_an_example(command: str) -> None:
     argv = [command, "--help"] if command else ["--help"]

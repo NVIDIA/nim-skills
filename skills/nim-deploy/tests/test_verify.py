@@ -211,6 +211,25 @@ def test_smoke_uses_the_single_served_id_when_the_name_is_not_served(
     assert (code, payload["facts"]["model"]) == (0, "meta/llama-3.1-8b-instruct")
 
 
+def test_smoke_warns_when_it_switches_to_the_one_served_id(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The model the run asks for is not the one served: the test runs on the served id, and the
+    result names both ids so the report cannot pass it off as the requested model."""
+    routes = {"/v1/models": [(200, MODELS)], "/v1/chat/completions": [(200, CHAT)]}
+    with endpoint(routes) as url:
+        code, payload = run(capsys, "smoke", "--url", url, "--model", "Other/Name")
+    assert code == 0
+    warning = " ".join(payload["facts"]["warnings"])
+    assert "Other/Name" in warning and "meta/llama-3.1-8b-instruct" in warning
+    assert "SWITCHED" in warning
+    for model in ("meta/llama-3.1-8b-instruct", None):  # the asked id served, or none asked
+        extra = ("--model", model) if model else ()
+        with endpoint(routes) as url:
+            _, payload = run(capsys, "smoke", "--url", url, *extra)
+        assert "warnings" not in payload["facts"], model
+
+
 def test_smoke_with_several_served_ids_asks_the_user(capsys: pytest.CaptureFixture[str]) -> None:
     models = {"data": [{"id": "a"}, {"id": "b"}]}
     with endpoint({"/v1/models": [(200, models)]}) as url:
