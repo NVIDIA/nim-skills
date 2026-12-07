@@ -21,6 +21,7 @@ import pytest
 import verify
 from _testkit import (
     DOCKER_VALUES,
+    FAKE_HF,
     K8S_VALUES,
     assert_contract,
     fake_tool,
@@ -31,6 +32,7 @@ from _testkit import runs_home as runs_home
 
 pytestmark = pytest.mark.usefixtures("runs_home")
 
+MAIL = "admin" + "@" + "example.org"  # built at run time: no address in the repository
 MODELS = {"data": [{"id": "meta/llama-3.1-8b-instruct"}]}
 CHAT = {"choices": [{"finish_reason": "length", "message": {"content": "OK"}}]}
 
@@ -119,6 +121,26 @@ def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture
     assert payload["facts"]["polls"] == 3
     assert payload["facts"]["models"] == ["meta/llama-3.1-8b-instruct"]
     assert payload["facts"]["health_path"] == "/v1/health/ready"
+
+
+def test_ready_prints_served_ids_and_error_bodies_clipped_and_scrubbed(capsys: pytest.CaptureFixture[str]) -> None:
+    secret = "hf_" + "a" * 30  # a credential shape, built at run time
+    hostile = "org/m\x1b[31m" + "x" * 300
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, {"data": [{"id": hostile}, {"id": secret}]})],
+    }
+    with endpoint(routes) as url:
+        code, payload = run(capsys, "ready", "--url", url, "--interval", "0.01", "--timeout", "5")
+        _, smoke = run(capsys, "smoke", "--url", url)
+    shown = payload["facts"]["models"]
+    assert code == 0 and all(len(item) <= 128 and "\x1b" not in item for item in shown)
+    assert secret not in json.dumps(payload) and secret not in json.dumps(smoke)
+    assert smoke["errors"][0]["code"] == "model_ambiguous"
+    assert all(len(item) <= 128 for item in smoke["facts"]["served_models"])
+    with endpoint({"/v1/health/ready": [(500, {"detail": secret})]}) as url:
+        _, failed = run(capsys, "ready", "--url", url, "--interval", "0.01", "--timeout", "0.05")
+    assert secret not in json.dumps(failed) and len(failed["facts"]["last"]) <= 300
 
 
 def test_ready_falls_back_to_health_on_404(capsys: pytest.CaptureFixture[str]) -> None:
@@ -221,6 +243,38 @@ SAMPLES = {
     "image-pull-backoff": "Back-off pulling image: ImagePullBackOff",
     "insufficient-gpu": "0/3 nodes are available: 3 Insufficient nvidia.com/gpu.",
     "shm-too-small": "RuntimeError: unable to allocate shared memory (shm)  Bus error",
+    # model-free rules: hand-cut single lines, never a recorded traceback
+    "hf-model-access": "Error generating profile from repo_ids: ['hf://org/model:main'] error: "
+    "Authentication error: The requested operation requires authentication",
+    "unsupported-architecture": "ValueError: Model architectures ['FooForCausalLM'] are not supported",
+    "kv-cache-too-small": "ValueError: The model's max seq len (40960) is larger than the maximum "
+    "number of tokens that can be stored in KV cache (9216)",
+    "cache-permission": "PermissionError: [Errno 13] Permission denied: '/opt/nim/.cache/x'",
+    "disk-full": "OSError: [Errno 28] No space left on device",
+    "tp-gpu-mismatch": "Value error, World size (4) is larger than the number of available GPUs "
+    "(1) in this node",
+    "model-path-missing": "Error downloading manifest: No such file or directory (os error 2)",
+    "model-source-creds": "botocore.exceptions.NoCredentialsError: Unable to locate credentials",
+    "gpu-memory-busy": "ValueError: Free memory on device cuda:0 (9.39/93.09 GiB) on startup is "
+    "less than desired GPU memory utilization (0.92, 85.64 GiB)",
+    "engine-arg-unrecognized": "error: unrecognized arguments: --max_model_len",
+    "stale-cache-manifest": "Not falling back to the cached manifest: its key shows it was generated "
+    "for another model or backend",
+}
+# Lines that look close to a model-free rule and must not match it.
+NEGATIVE_SAMPLES = {
+    "hf-model-access": "INFO Authentication succeeded for the registry",
+    "unsupported-architecture": "INFO Model architecture Qwen3ForCausalLM is supported",
+    "kv-cache-too-small": "INFO KV cache size: 120,000 tokens",
+    "cache-permission": "INFO cache folder /opt/nim/.cache is writable",
+    "disk-full": "INFO 120 GB free on the cache volume",
+    "tp-gpu-mismatch": "INFO tensor parallel size 1 on 1 GPU",
+    "model-path-missing": "INFO read config.json from /models/m",
+    "model-source-creds": "INFO source is a local folder, no credentials needed",
+    "gpu-memory-busy": "INFO Free memory on device cuda:0 (80.1/93.09 GiB) is enough",
+    "shm-too-small": "INFO /dev/shm is 16g",
+    "engine-arg-unrecognized": "INFO all arguments recognized",
+    "stale-cache-manifest": "INFO reusing the cached manifest for this model",
 }
 
 
@@ -237,6 +291,30 @@ def test_every_triage_rule_has_a_sample_that_matches_it(
         assert rule_id in [m["id"] for m in payload["facts"]["matches"]], rule_id
         match = next(m for m in payload["facts"]["matches"] if m["id"] == rule_id)
         assert match["fix"] and match["meaning"]
+
+
+def test_a_triage_rule_does_not_match_its_negative_sample(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for rule_id, line in NEGATIVE_SAMPLES.items():
+        log = tmp_path / f"neg-{rule_id}.log"
+        log.write_text(f"{line}\n")
+        _, payload = run(capsys, "triage", "--log", str(log))
+        assert rule_id not in [m["id"] for m in payload["facts"]["matches"]], rule_id
+
+
+def test_no_triage_fix_asks_for_a_pasted_secret() -> None:
+    for rule in json.loads(verify.TRIAGE_RULES.read_text()):
+        assert "paste" not in rule["fix"].lower(), rule["id"]
+        assert rule["meaning"] and rule["pattern"]
+
+
+def test_triage_lines_are_scrubbed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    log = tmp_path / "x.log"
+    log.write_text(f"OSError: [Errno 28] No space left on device {FAKE_HF} {MAIL}\n")
+    _, payload = run(capsys, "triage", "--log", str(log))
+    line = payload["facts"]["matches"][0]["line"]
+    assert FAKE_HF not in line and MAIL not in line
 
 
 def test_triage_without_a_match_shows_the_log_tail(

@@ -27,7 +27,7 @@ Repository `https://helm.ngc.nvidia.com/nim`, chart `nim/nim-llm`. The renderer 
 | `nodeSelector` | `node_selector`: node labels that select the GPU's nodes (nim-select's inspection of the cluster, or labels the user verified) |
 | `affinity` | `node_hostnames`: actual `kubernetes.io/hostname` label values, which can differ from node names; fallback when no placement key qualifies |
 | `persistence` (`enabled`, `size`, `storageClass`) | `cache_size`, `storage_class` |
-| `model.name` | `served_model_name`, else `model` |
+| `model.name`, env `NIM_SERVED_MODEL_NAME` | `served_model_name`, else `model` (`model.name` only feeds `helm test`: the NIM reads the env) |
 | `model.modelPath`, `model.hfTokenSecret` | `model_path`, `hf_token_secret` (model-free) |
 | `env` | `env`, and `NIM_MODEL_PROFILE` from `model_profile` |
 | `customArgs` | `extra_args`: backend flags, one list item per option and value |
@@ -54,6 +54,15 @@ Two objects in `nimservice.yaml`:
   from it. The service is named after the NIMService, port 8000.
 - Without a NIMCache (`use_nimcache=false`, used for model-free images) the NIMService gets its own
   PVC.
+- A model-free run (`references/model-free.md`): `NIM_MODEL_PATH`, `NIM_SERVED_MODEL_NAME` and
+  `NIM_MODEL_PROFILE` (the generated profile name) are env; `NIM_MAX_MODEL_LEN` is env too when it comes from a select file (so a tune
+  candidate that replaces `spec.args` does not drop it); a `--max-model-len` you set in `extra_args` stays an argument. In mode `args` (SGLang) the pin is env
+  `NIM_TENSOR_PARALLEL_SIZE` and `NIM_PIPELINE_PARALLEL_SIZE`. The startup probe
+  `failureThreshold` is `startup_timeout_min` (default 60) x 6 unless `startup_failure_threshold`
+  is set. The spec carries `userID: 1000` and `groupID: 0` for the cache the NIM writes (the server
+  dry run in `validate.py` checks the fields on your cluster). A local folder is refused; there is
+  no listing step on Kubernetes (`fit: not_applicable`); `ngc_secret` stays required. The Helm
+  chart's own probes are not changed, so a long first start is claimed for the Operator only.
 
 ## Reaching the endpoint
 `nimdeploy.py status RUN` prints `facts.port_forward` in `wait_ready` and `verify`. Run it in the

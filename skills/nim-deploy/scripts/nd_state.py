@@ -51,7 +51,7 @@ EDGES: dict[str, tuple[str, ...]] = {
     "apply": ("wait_ready", "diagnose"),
     "wait_ready": ("verify", "diagnose"),
     "verify": ("record", "diagnose"),
-    "diagnose": ("rollback", "render", "record"),
+    "diagnose": ("rollback", "render", "record", "wait_ready"),  # wait_ready: a slow start goes on
     "rollback": ("record",),
     "record": ("done",),
     "done": ("diagnose",),  # a finished deployment can still be stopped: diagnose > rollback
@@ -98,7 +98,7 @@ HANDOFF_CONFIRM = "confirm_handoff"  # the user's yes to result files that need 
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 BARE_SCRIPT = re.compile(
-    r"(?<![\w/.\-])(nimdeploy|verify|validate|render_docker|render_k8s|approvals|guard)\.py\b"
+    r"(?<![\w/.\-])(nimdeploy|verify|validate|render_docker|render_k8s|approvals|guard|profiles)\.py\b"
 )
 
 
@@ -292,6 +292,11 @@ def missing_inputs(state: dict[str, Any]) -> list[str]:
         extra = further(run_inputs(state)) if further else []
     else:
         required = REQUIRED.get(state["target"], ())
+        import modelsource  # at use time: modelsource imports nd_state
+
+        inputs = run_inputs(state)
+        if modelsource.is_model_free(inputs.get("image"), inputs) and not inputs.get("model_path"):
+            extra = ["model_path"]  # a model-free image has no model inside, on every target
     missing = [key for key in required if input_value(state, key) in (None, "")]
     missing += [key for key in extra if key not in missing]
     return missing + [i["key"] for i in handoff_pending(state) if i["key"] not in missing]
@@ -377,7 +382,18 @@ def overridden_pending(state: dict[str, Any]) -> list[dict[str, str]]:
             )
     image = (given.get("image") or {}).get("value")
     profile_by_user = (inputs.get("model_profile") or {}).get("source") == "user"
-    if image and input_value(state, "image") != image and not profile_by_user:
+    import modelsource  # at use time: modelsource imports nd_state
+
+    flat = run_inputs(state)
+    profile_record = record.get("profile") or {}
+    # A model-free profile NAME is generated per start and stays valid on another tag (the fit
+    # check goes stale through basis_sha256); only a catalog profile id belongs to one image.
+    tag_bound = not (
+        modelsource.is_model_free(flat.get("image"), flat)
+        or profile_record.get("mode", "pinned") != "pinned"
+        or profile_record.get("id") is None
+    )
+    if image and input_value(state, "image") != image and not profile_by_user and tag_bound:
         found.append(
             {
                 "key": "model_profile",
@@ -406,7 +422,12 @@ def overridden_pending(state: dict[str, Any]) -> list[dict[str, str]]:
 
 def approval_bindings(state: dict[str, Any]) -> dict[str, Any]:
     """The inputs an approval record carries; the guard reads only these, never live inputs."""
-    keys = ("name", "image", "model", "port", "container_port", "gpus", "model_profile")
+    # model_path, extra_args and confirm_remote_code are informational: the hash of the rendered
+    # artifacts (the approval token) already covers env, arguments, mounts and key names.
+    keys = (
+        "name", "image", "model", "port", "container_port", "gpus", "model_profile",
+        "model_path", "extra_args", "confirm_remote_code",
+    )
     bound = {key: input_value(state, key) for key in keys}
     local = state["target"] == "docker"  # frozen now, so a later env change cannot swap the runner
     return {
@@ -436,13 +457,23 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
     return None
 
 
+def visit_cap(state: dict[str, Any], to: str) -> int:
+    """How often a state may be entered: 3, except `wait_ready` and `diagnose` of a run with a
+    startup budget (a model-free run): max(30, chunks + 5), because every chunk of a long first
+    start ends in diagnose and goes back to wait_ready. A clock, not a counter, ends such a run."""
+    import nd_contract  # at use time: nd_contract imports modules that import this one
+
+    return nd_contract.visit_cap_for(run_inputs(state), to, MAX_VISITS)
+
+
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
-    """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
+    """Move along a legal edge, hash artifacts, count visits (3 per state; see visit_cap), then
+    save."""
     current = state["state"]
     if to not in EDGES.get(current, ()):
         raise ValueError(f"illegal transition {current} -> {to}")
     visits = state.setdefault("attempts", {}).get(to, 0)
-    if visits >= MAX_VISITS:
+    if visits >= visit_cap(state, to):
         raise ValueError(
             f"state {to!r} already had {visits} visit(s); ask the user before retrying"
         )

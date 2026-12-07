@@ -37,13 +37,31 @@ CASES = {
         "shm_size": "32g",
     },
     "model-free": {
-        "image": "nvcr.io/nim/nvidia/llm-nim:2.0.0",
+        "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
         "gpus": 1,
         "pass_hf_token": True,
         "model_path": "hf://Qwen/Qwen3-0.6B",
         "served_model_name": "qwen3",
         "run_as_host_user": False,
         "restart": "no",
+    },
+    # a pinned run: the generated profile name is the pin, one argument, no key, the default restart
+    "model-free-pinned": {
+        "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+        "gpus": "0,1",
+        "model_path": "hf://Qwen/Qwen3-8B",
+        "model_profile": "vllm-tp2-pp1",
+        "extra_args": "--max-model-len 16384",
+        "name": "vllm-qwen-qwen3-8b",
+    },
+    # a local folder: mounted read-only at the same path, with the guard against a vanished folder
+    "model-free-local": {
+        "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+        "gpus": 1,
+        "model_path": "/data/models/acme-7b",
+        "model_profile": "vllm-tp1-pp1",
+        "served_model_name": "acme-7b",
+        "name": "vllm-acme-7b",
     },
 }
 

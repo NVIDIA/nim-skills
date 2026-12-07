@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass, field
@@ -26,7 +27,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engineargs
+import modelsource
 import nd_common as nd
+import nd_contract
 
 TUNE_API, TUNE_KIND = "nim-tune/v1", "RecommendedConfig"
 ENV_SCHEMA = "nim-select/environment/v1"
@@ -42,6 +46,11 @@ SCHEMA_FIX = (
 SELECT_FIX = (
     "Pass the file written by nimselect.py select ... --out ~/.cache/nim-select/select.json, unchanged"
 )
+MODEL_FREE_PROFILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# A tuned argument that repeats one of these with another value disagrees with the select file.
+MERGE_FLAGS = ("--max-model-len", "--gpu-memory-utilization", "--kv-cache-dtype")
+ARGS_MODE_FLAGS = (*engineargs.PIN_FLAGS, "--enable-lora")
+SGLANG_WARNING = "SGLang start not verified: the model-free SGLang image was not started by this skill"
 # Environment the run sets through its own inputs (so it is never rendered twice).
 ENV_INPUTS = {"NIM_MODEL_PATH": "model_path", "NIM_SERVED_MODEL_NAME": "served_model_name"}
 SECRET_ENV = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
@@ -222,20 +231,60 @@ def check_select(path: str, data: dict[str, Any]) -> None:
     if not isinstance(environment, dict) or environment.get("target") not in ("host", "k8s"):
         problems.append("environment_summary.target must be host or k8s")
     require(path, problems, SELECT_FIX)
-    if not isinstance(handoff, dict) or not handoff.get("model_profile"):
+    mode = (
+        nd_contract.normalize_mode(handoff.get("profile_mode")) if isinstance(handoff, dict) else None
+    )
+    if not isinstance(handoff, dict) or not (
+        handoff.get("model_profile") or mode in ("args", "automatic")
+    ):
         raise HandoffError(
             "select_no_profile",
             f"{path} has no recommended profile (no handoff.model_profile)",
             "Stop and ask the user: finish nim-select (the user confirms a profile) first",
             nd.EXIT_PRECONDITION,
         )
-    for key, kinds in (("image", str), ("model_profile", str), ("gpu_count", int)):
+    keys = [("image", str), ("gpu_count", int)]
+    if handoff.get("model_profile") or mode == "pinned":
+        keys.append(("model_profile", str))
+    for key, kinds in keys:
         if not isinstance(handoff.get(key), kinds) or handoff.get(key) in ("", None):
             problems.append(f"handoff.{key} is missing or not a {kinds.__name__}")
     ids = handoff.get("gpu_ids")
     if ids is not None and not (isinstance(ids, list) and all(isinstance(i, int) for i in ids)):
         problems.append("handoff.gpu_ids must be a list of GPU indices or null")
+    if handoff.get("model_free") is True:
+        problems += model_free_problems(handoff)
     require(path, problems, SELECT_FIX)
+
+
+def model_free_problems(handoff: dict[str, Any]) -> list[str]:
+    """The extra checks of a model-free hand-off (the file is hostile input): a profile NAME or
+    id, the anchored image, a source that passes the grammar, GPUs equal to TP x PP, a list of
+    argument strings. Unknown keys are ignored."""
+    problems: list[str] = []
+    profile = handoff.get("model_profile")
+    if profile is not None and not (
+        isinstance(profile, str) and MODEL_FREE_PROFILE.fullmatch(profile)
+    ):
+        problems.append("handoff.model_profile must be a profile name or id (letters, digits, . _ -)")
+    image = handoff.get("image")
+    if isinstance(image, str) and not modelsource.SELECT_IMAGE.fullmatch(image):
+        problems.append("handoff.image must be nvcr.io/nim/nvidia/(vllm|sglang)-model-free-nim:X.Y.Z")
+    try:
+        modelsource.check_source(handoff.get("model_source"), "docker")
+    except nd.RenderError as exc:
+        problems.append(f"handoff.model_source: {exc}")
+    tp, pp = handoff.get("tensor_parallel_size"), handoff.get("pipeline_parallel_size")
+    count = handoff.get("gpu_count")
+    if not (isinstance(tp, int) and isinstance(pp, int) and tp * pp == count):
+        problems.append("handoff.gpu_count must equal tensor_parallel_size x pipeline_parallel_size")
+    args = handoff.get("engine_args", [])
+    if not (isinstance(args, list) and all(isinstance(arg, str) for arg in args)):
+        problems.append("handoff.engine_args must be a list of strings")
+    creds = handoff.get("credentials", [])
+    if not (isinstance(creds, list) and all(isinstance(name, str) for name in creds)):
+        problems.append("handoff.credentials must be a list of names")
+    return problems
 
 
 def check_tune(path: str, data: dict[str, Any]) -> None:
@@ -298,10 +347,13 @@ def same_model(left: str, right: str) -> bool:
     return norm(left) == norm(right)
 
 
-def profile_name(select: dict[str, Any] | None, profile: str) -> str | None:
-    """backend-precision-tpN-ppN of the profile in select's records (the metadata has no name)."""
-    if not select:
+def profile_name(select: dict[str, Any] | None, profile: str | None) -> str | None:
+    """backend-precision-tpN-ppN of the profile in select's records (the metadata has no name);
+    for a model-free select the profile IS the generated name."""
+    if not select or not profile:
         return None
+    if (select.get("handoff") or {}).get("model_free") is True:
+        return profile
     for key in ("recommended", "best_unconfirmed"):
         record = select.get(key)
         if isinstance(record, dict) and record.get("profile_id") == profile:
@@ -312,9 +364,15 @@ def profile_name(select: dict[str, Any] | None, profile: str) -> str | None:
     return None
 
 
-def pinned_as(target: str, runner: str) -> str:
-    if target == "helm":
-        return "env NIM_MODEL_PROFILE"
+def pinned_as(target: str, runner: str, model_free: bool = False, mode: str = "pinned") -> str:
+    if mode == "args":
+        if target in K8S_TARGETS:
+            return "env NIM_TENSOR_PARALLEL_SIZE and NIM_PIPELINE_PARALLEL_SIZE"
+        return "engine_args"
+    if mode == "automatic":
+        return "none"
+    if target == "helm" or (target == "nim-operator" and model_free):
+        return "env NIM_MODEL_PROFILE"  # the Operator without a NIMCache has no profile field
     if target == "nim-operator":
         return "NIMCache spec.source.ngc.model.profiles and NIMService storage.nimCache.profile"
     return "--profile" if runner == "nimcli" else "-e NIM_MODEL_PROFILE"
@@ -380,10 +438,14 @@ def disagreements(select: HandoffFile, tune: HandoffFile) -> list[str]:
     tune_digest = data.get("image_digest")
     if select_digest and tune_digest and select_digest != tune_digest:
         found.append(f"image digest: select {select_digest!r}, tune {tune_digest!r}")
-    if handoff["model_profile"] != data["model_profile"]:
+    if handoff.get("model_profile") != data["model_profile"]:
         found.append(
-            f"model_profile: select {handoff['model_profile']!r}, tune {data['model_profile']!r}"
+            f"model_profile: select {handoff.get('model_profile')!r}, "
+            f"tune {data['model_profile']!r}"
         )
+    path = (data.get("env") or {}).get("NIM_MODEL_PATH")
+    if handoff.get("model_free") is True and path and path != handoff.get("model_source"):
+        found.append(f"model source: select {handoff.get('model_source')!r}, tune env {path!r}")
     select_gpu, tune_gpu = handoff.get("gpu_name"), data["gpu_name"]
     if select_gpu and tune_gpu and gpu_key(str(select_gpu)) != gpu_key(str(tune_gpu)):
         found.append(f"gpu_name: select {select_gpu!r}, tune {tune_gpu!r}")
@@ -455,7 +517,8 @@ def map_placement(
 def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any]) -> None:
     handoff, environment = select.data["handoff"], select.data["environment_summary"]
     plan.put("image", str(handoff["image"]), "select")
-    plan.put("model_profile", str(handoff["model_profile"]), "select")
+    if handoff.get("model_profile"):  # a mode `args` or `automatic` hand-off names none
+        plan.put("model_profile", str(handoff["model_profile"]), "select")
     ids = handoff.get("gpu_ids")
     if plan.target in K8S_TARGETS:
         plan.put("gpus", str(handoff["gpu_count"]), "select")
@@ -485,6 +548,8 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
         )
     if runner == "nimcli":
         plan.put("model", str(handoff["image"]), "select")
+    if handoff.get("model_free") is True:
+        map_model_free(plan, handoff)
     deploy_k8s = plan.target in K8S_TARGETS
     if (environment.get("target") == "k8s") != deploy_k8s:
         where = "Kubernetes" if environment.get("target") == "k8s" else "this GPU host"
@@ -501,11 +566,82 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
             plan.record["confirm"].append(f"select checked {key} {checked!r}, not {given!r}")
 
 
+def map_model_free(plan: Plan, handoff: dict[str, Any]) -> None:
+    """The run inputs of a model-free hand-off: source, served name, engine arguments, family,
+    HF token, cache size (Kubernetes) and the notes the user must see."""
+    k8s = plan.target in K8S_TARGETS
+    source = modelsource.parse_source(handoff["model_source"])
+    if k8s and source.kind == "local":
+        raise HandoffError(
+            "local_model_unsupported_on_kubernetes",
+            "this select file serves a local model folder, which is mounted on Docker only",
+            "A local folder is mounted on Docker only. On Kubernetes use hf:// or ngc://, or ask "
+            "the platform team for a volume that holds the model",
+        )
+    plan.put("model_free", "true", "select")
+    plan.put("model_path", source.canonical, "select")
+    if handoff.get("served_model_name"):
+        plan.put("served_model_name", str(handoff["served_model_name"]), "select")
+    if handoff.get("family") in nd_contract.FAMILIES:
+        plan.put("family", handoff["family"], "select")  # never stored as a default
+        if isinstance(handoff.get("family_source"), str):
+            plan.record["family_source"] = handoff["family_source"][:20]
+    args = list(handoff.get("engine_args") or [])
+    mode = nd_contract.normalize_mode(handoff.get("profile_mode"))
+    if k8s:
+        # the pin and the context length are env on Kubernetes: a tune candidate replaces
+        # spec.args and would drop an argument
+        env: dict[str, str] = {}
+        args, length = engineargs.strip_flag(args, "--max-model-len")
+        if length:
+            env["NIM_MAX_MODEL_LEN"] = length
+        if mode == "args":
+            args = engineargs.strip_pin_args(args)
+            env["NIM_TENSOR_PARALLEL_SIZE"] = str(handoff["tensor_parallel_size"])
+            env["NIM_PIPELINE_PARALLEL_SIZE"] = str(handoff["pipeline_parallel_size"])
+        if env:
+            plan.put("env", env, "select")
+    if args:
+        plan.put("extra_args", args, "select")
+    credentials = handoff.get("credentials") or []
+    if "HF_TOKEN" in credentials:
+        if k8s:
+            plan.record["pending"].append(
+                {
+                    "key": "hf_token_secret",
+                    "question": "The model needs HF_TOKEN: which Kubernetes Secret holds it "
+                    "(key HF_TOKEN)?",
+                }
+            )
+        else:
+            plan.put("pass_hf_token", "true", "select")
+    weights = (handoff.get("estimate") or {}).get("weights_gib")
+    if k8s and isinstance(weights, (int, float)) and not isinstance(weights, bool):
+        size = math.ceil(weights * 1.5 + 10)
+        if size > 50:  # the renderer default of 50 Gi would fail mid-download
+            plan.put("cache_size", f"{size}Gi", "select")
+    if handoff.get("backend") == "sglang" or modelsource.engine_of(handoff.get("image")) == "sglang":
+        plan.record["warnings"].append(SGLANG_WARNING)
+    if handoff.get("support_state") == "end_of_support":
+        plan.record["warnings"].append("the model-free repository is listed as End of Support")
+    if handoff.get("pull") == "needs_login":
+        plan.record["warnings"].append(
+            "the image is not listed as guest-pullable: docker login to nvcr.io may be needed"
+        )
+
+
 def map_tune(
-    plan: Plan, tune: HandoffFile, runner: str, has_select: bool, select_digest: str | None = None
+    plan: Plan,
+    tune: HandoffFile,
+    runner: str,
+    has_select: bool,
+    select_digest: str | None = None,
+    user: dict[str, Any] | None = None,
 ) -> None:
     data = tune.data
     image = str(data["image"])
+    if not has_select and modelsource.model_free_image(image):
+        plan.put("model_free", "true", "tune")
     digest = data.get("image_digest")
     if digest and plan.target == "docker" and runner == "docker":
         plan.put("image", f"{image}@{digest}", "tune")
@@ -557,12 +693,85 @@ def map_tune(
             f"measured on {data['target']}: the tuned settings are mapped to {plan.target}; "
             "the measured numbers may differ there"
         )
-    map_tuned_settings(plan, tune, runner)
+    map_tuned_settings(plan, tune, runner, user)
 
 
-def map_tuned_settings(plan: Plan, tune: HandoffFile, runner: str) -> None:
+def arg_groups(args: list[str]) -> list[tuple[str | None, str | None, list[str]]]:
+    """(normalised flag, value, tokens) per option: `--x v`, `--x=v` and a bare `--x`."""
+    groups: list[tuple[str | None, str | None, list[str]]] = []
+    index = 0
+    while index < len(args):
+        token = args[index]
+        name = engineargs.normalise_flag(token)
+        if name is None:
+            groups.append((None, None, [token]))
+        elif "=" in token:
+            groups.append((name, token.split("=", 1)[1], [token]))
+        elif index + 1 < len(args) and engineargs.normalise_flag(args[index + 1]) is None:
+            groups.append((name, args[index + 1], [token, args[index + 1]]))
+            index += 1
+        else:
+            groups.append((name, None, [token]))
+        index += 1
+    return groups
+
+
+def merge_args(selected: list[str], tuned: list[str], mode: str, where: str) -> list[str]:
+    """A model-free run's `extra_args`: select's `engine_args` first, then the tuned `args`. A tuned
+    argument that repeats a guarded flag with another value disagrees with the select file (the
+    pin flags and `--enable-lora` are guarded in mode `args`). NEW code: a catalog run keeps the
+    replace of the tune result."""
+    guarded = set(MERGE_FLAGS)
+    if mode == "args":
+        guarded |= {*ARGS_MODE_FLAGS}
+    canon = {name: engineargs.PIN_FLAGS.get(name, name) for name in guarded}
+    chosen = {
+        canon.get(str(name), str(name)): value
+        for name, value, _ in arg_groups(selected)
+        if name in guarded
+    }
+    merged = list(selected)
+    for name, value, tokens in arg_groups(tuned):
+        key = canon.get(str(name))
+        if key is not None and key in chosen:
+            if chosen[key] == value:
+                continue  # the same setting twice: one is enough
+            raise HandoffError(
+                "handoff_disagree",
+                f"{where}: the tuned argument {' '.join(tokens)} repeats the select file's "
+                f"{key} {chosen[key] or ''} with another value",
+                "Stop and ask the user which value was measured; never merge two values",
+                nd.EXIT_PRECONDITION,
+            )
+        merged += tokens
+    return merged
+
+
+def refuse_model_input(exc: nd.RenderError) -> HandoffError:
+    code = getattr(exc, "code", "handoff_invalid")
+    return HandoffError(code, str(exc), getattr(exc, "fix", SCHEMA_FIX))
+
+
+def map_tuned_settings(
+    plan: Plan, tune: HandoffFile, runner: str, user: dict[str, Any] | None = None
+) -> None:
     data = tune.data
     args = list(data["args"])
+    model_free = (plan.values.get("model_free") or {}).get("value") == "true"
+    source = None
+    if model_free:
+        confirm = str((user or {}).get("confirm_remote_code", "")).lower() in nd.TRUE_TEXT
+        try:
+            source = modelsource.parse_source(
+                (plan.values.get("model_path") or {}).get("value")
+                or data["env"].get("NIM_MODEL_PATH")
+            )
+        except nd.RenderError:
+            source = None
+        try:
+            engineargs.check_engine_args(args, modelsource.engine_of(data["image"]), confirm, source)
+        except nd.RenderError as exc:
+            raise refuse_model_input(exc) from None
     if args and runner == "nimcli":
         raise HandoffError(
             "runner_cannot_pass_args",
@@ -572,7 +781,11 @@ def map_tuned_settings(plan: Plan, tune: HandoffFile, runner: str) -> None:
             "passes the arguments after the image",
             nd.EXIT_PRECONDITION,
         )
-    if args:
+    if args and model_free:
+        prior = (plan.values.get("extra_args") or {}).get("value") or []
+        mode = str(plan.record.get("profile_mode") or "pinned")
+        plan.put("extra_args", merge_args(list(prior), args, mode, tune.path), "tune")
+    elif args:
         plan.put("extra_args", args, "tune")
     env: dict[str, str] = {}
     for name, value in sorted(data["env"].items()):
@@ -604,6 +817,14 @@ def map_tuned_settings(plan: Plan, tune: HandoffFile, runner: str) -> None:
             plan.put(ENV_INPUTS[name], value, "tune")
             continue
         env[name] = value
+    if model_free:
+        try:
+            engineargs.check_env(
+                env, modelsource.engine_of(data["image"]),
+                str((user or {}).get("confirm_remote_code", "")).lower() in nd.TRUE_TEXT, source,
+            )
+        except nd.RenderError as exc:
+            raise refuse_model_input(exc) from None
     if env:
         plan.put("env", env, "tune")
     for name in data["env_from_host"]:
@@ -627,6 +848,17 @@ def map_tuned_settings(plan: Plan, tune: HandoffFile, runner: str) -> None:
             f"Ask the user how the NIM gets {name}; nim-deploy passes only NGC_API_KEY and "
             "HF_TOKEN by name. Never put the value in a file or command",
         )
+
+
+def check_model_free_plan(plan: Plan, user: dict[str, Any]) -> None:
+    """The renderer's own checks on the inputs the files gave (and the user's `--set` values over
+    them), so a refused argument or a duplicated setting stops `new` and not the render."""
+    inputs = {key: entry["value"] for key, entry in plan.values.items()}
+    inputs.update({key: value for key, value in user.items() if not key.startswith("env.")})
+    try:
+        nd_contract.check_inputs(inputs, plan.target)
+    except nd.RenderError as exc:
+        raise refuse_model_input(exc) from None
 
 
 def tuning_text(tune: HandoffFile | None) -> str:
@@ -687,18 +919,27 @@ def build(
         if earlier:
             plan.record["warnings"].append(f"{file.kind} file already used by run {earlier}")
             plan.record["confirm"].append(f"the {file.kind} file was used by run {earlier}")
+    mode = "pinned"
     if select:
+        mode = nd_contract.normalize_mode(select.data["handoff"].get("profile_mode"))
+        plan.record["profile_mode"] = mode
         map_select(plan, select, runner, user)
     if tune:
         select_digest = split_digest(str(select.data["handoff"]["image"]))[1] if select else None
-        map_tune(plan, tune, runner, select is not None, select_digest)
+        map_tune(plan, tune, runner, select is not None, select_digest, user)
         gpu_notes(plan, select, tune)
-    profile = str(plan.values["model_profile"]["value"])
+    plan.record.pop("profile_mode", None)
+    model_free = (plan.values.get("model_free") or {}).get("value") == "true"
+    if model_free:
+        check_model_free_plan(plan, user)
+    profile = (plan.values.get("model_profile") or {}).get("value")
     plan.record["profile"] = {
-        "id": profile,
-        "name": profile_name(select.data if select else None, profile),
+        "id": str(profile) if profile else None,
+        "name": profile_name(select.data if select else None, str(profile) if profile else None)
+        or (str(profile) if profile and model_free else None),
+        "mode": mode,
         "chosen_in": "nim-select" if select else "nim-tune (not screened by nim-select)",
-        "pinned_as": pinned_as(plan.target, runner),
+        "pinned_as": pinned_as(plan.target, runner, model_free, mode),
         "gpus_needed": int(select.data["handoff"]["gpu_count"])
         if select
         else int(tune.data["gpus"])
@@ -760,10 +1001,16 @@ def summary(state: dict[str, Any]) -> dict[str, Any] | None:
     image = nd.input_value(state, "image")
     given_image = (record.get("values", {}).get("image") or {}).get("value")
     if given_image and image != given_image:
-        warnings.append(
-            f"image changed to {image}: the profile was chosen for {given_image}; profile ids "
-            "belong to one image version"
-        )
+        if profile.get("id") is None or modelsource.model_free_image(image):
+            warnings.append(
+                f"the image changed to {image}: the estimate and the listing were made for "
+                f"{given_image}; run profiles.py again"
+            )
+        else:
+            warnings.append(
+                f"image changed to {image}: the profile was chosen for {given_image}; profile ids "
+                "belong to one image version"
+            )
     return {
         "files": record["files"],
         "profile": profile,

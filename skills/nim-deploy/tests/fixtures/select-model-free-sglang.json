@@ -1,0 +1,311 @@
+{
+ "credentials": [],
+ "engine": "sglang",
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 8,
+    "idle_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "estimate": {
+  "basis": "estimate",
+  "best_tp": 1,
+  "candidates": [
+   {
+    "activations_gib": 1.16,
+    "budget_gib": 84.23,
+    "headroom_gib": 75.76,
+    "kv_gib": 4.38,
+    "kv_upper_gib": 4.38,
+    "length": 40960,
+    "overhead_gib": 1.5,
+    "pp": 1,
+    "required_gib": 8.46,
+    "tp": 1,
+    "unreserved_gib": 9.36,
+    "verdict": "fits",
+    "weights_gib": 1.43,
+    "why": [
+     "75.8 GiB of headroom after one full-length sequence (margin required 8.4)"
+    ]
+   },
+   {
+    "activations_gib": 1.16,
+    "budget_gib": 84.23,
+    "headroom_gib": 77.16,
+    "kv_gib": 2.19,
+    "kv_upper_gib": 2.19,
+    "length": 40960,
+    "overhead_gib": 3.0,
+    "pp": 1,
+    "required_gib": 7.06,
+    "tp": 2,
+    "unreserved_gib": 9.36,
+    "verdict": "fits",
+    "weights_gib": 0.71,
+    "why": [
+     "77.2 GiB of headroom after one full-length sequence (margin required 8.4)"
+    ]
+   },
+   {
+    "activations_gib": 1.16,
+    "budget_gib": 84.23,
+    "headroom_gib": 78.62,
+    "kv_gib": 1.09,
+    "kv_upper_gib": 1.09,
+    "length": 40960,
+    "overhead_gib": 3.0,
+    "pp": 1,
+    "required_gib": 5.61,
+    "tp": 4,
+    "unreserved_gib": 9.36,
+    "verdict": "fits",
+    "weights_gib": 0.36,
+    "why": [
+     "78.6 GiB of headroom after one full-length sequence (margin required 8.4)"
+    ]
+   },
+   {
+    "activations_gib": 1.16,
+    "budget_gib": 84.23,
+    "headroom_gib": 79.34,
+    "kv_gib": 0.55,
+    "kv_upper_gib": 0.55,
+    "length": 40960,
+    "overhead_gib": 3.0,
+    "pp": 1,
+    "required_gib": 4.88,
+    "tp": 8,
+    "unreserved_gib": 9.36,
+    "verdict": "fits",
+    "weights_gib": 0.18,
+    "why": [
+     "79.3 GiB of headroom after one full-length sequence (margin required 8.4)"
+    ]
+   }
+  ],
+  "caps": [],
+  "confidence": "low",
+  "confirmed": false,
+  "facts": {
+   "attention": "gqa",
+   "default_context": 40960,
+   "head_dim": 128,
+   "heads": 16,
+   "hidden": 1024,
+   "kv_heads": 8,
+   "layers": 28,
+   "max_position_embeddings": 40960,
+   "model_type": "qwen3",
+   "moe": false,
+   "precision": "bf16",
+   "vlm": false,
+   "window": 0
+  },
+  "gpu_memory_utilization": 0.9,
+  "label": "ESTIMATE from the model's published files; not confirmed by the NIM",
+  "max_model_len": 40960,
+  "max_model_len_source": "model default",
+  "notes": [],
+  "reasons": [
+   "SGLang memory use is not calibrated; the estimate is not a fit"
+  ],
+  "verdict": "unknown",
+  "weights": {
+   "bytes": 1503300328,
+   "format": "safetensors",
+   "from": "files",
+   "notes": []
+  }
+ },
+ "family": "llm",
+ "family_source": "checkpoint",
+ "group": {
+  "available_gpus": 8,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 8,
+  "idle_indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 8,
+   "best_tp": 1,
+   "count": 8,
+   "name": "NVIDIA H100 NVL",
+   "pci_device_id": "2321:10de",
+   "required_gib": 8.46,
+   "verdict": "unknown"
+  }
+ ],
+ "handoff": {
+  "backend": "sglang",
+  "confirm_with": "list-model-profiles",
+  "credentials": [],
+  "enable_lora": false,
+  "engine_args": [
+   "--tensor-parallel-size",
+   "1"
+  ],
+  "estimate": {
+   "basis": "estimate",
+   "caps": [],
+   "confidence": "low",
+   "confirmed": false,
+   "gpu_memory_gib": 93.58,
+   "gpu_memory_utilization": 0.9,
+   "max_model_len": 40960,
+   "max_model_len_source": "model default",
+   "required_gib": 8.46,
+   "suggested_max_model_len": null,
+   "weights_gib": 1.43
+  },
+  "family": "llm",
+  "family_source": "checkpoint",
+  "gpu_count": 1,
+  "gpu_ids": [
+   0
+  ],
+  "gpu_memory_utilization": null,
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=0",
+  "image": "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7",
+  "kv_cache_dtype": null,
+  "max_model_len": null,
+  "model": "hf://Qwen/Qwen3-0.6B",
+  "model_free": true,
+  "model_profile": null,
+  "model_sha": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "model_source": "hf://Qwen/Qwen3-0.6B",
+  "model_source_kind": "hf",
+  "pipeline_parallel_size": 1,
+  "profile_mode": "args",
+  "profile_name": null,
+  "pull": "guest",
+  "risks": [],
+  "served_model_name": "Qwen/Qwen3-0.6B",
+  "support_state": "current",
+  "tensor_parallel_size": 1,
+  "tokenizer_hint": "Qwen/Qwen3-0.6B",
+  "tunable": false,
+  "unconfirmed": true,
+  "verdict": "unknown"
+ },
+ "image": "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7",
+ "image_choice": {
+  "image": "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7",
+  "kind": "newest",
+  "reason": "the newest plain version tag of the sglang model-free repository; no hardware or model variant is chosen by this skill"
+ },
+ "image_facts": {
+  "architectures": [
+   "amd64",
+   "arm64"
+  ],
+  "can_guest_pull": true,
+  "display_name": "SGLang Model-Free NIM",
+  "nvaie_supported": true,
+  "pull": "guest",
+  "size_gb": 15.5,
+  "support_state": "current"
+ },
+ "images_considered": [
+  {
+   "image": "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7",
+   "kind": "newest",
+   "metadata": "not_applicable",
+   "resource_id": "nim/nvidia/sglang-model-free-nim"
+  }
+ ],
+ "metadata": "not_applicable",
+ "mode": "model_free",
+ "model": "hf://Qwen/Qwen3-0.6B",
+ "model_input": {
+  "gated": false,
+  "kind": "hf",
+  "path": null,
+  "raw": "hf://Qwen/Qwen3-0.6B",
+  "repo": "Qwen/Qwen3-0.6B",
+  "revision": null,
+  "sha": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "uri": "hf://Qwen/Qwen3-0.6B"
+ },
+ "model_specific_tags": [
+  "2.1.6-muse-spark-open",
+  "2.1.4-variant-glm-5.3-flash"
+ ],
+ "notes": [
+  "Not selected by this skill: vllm-model-free-nim-experimental and sglang-model-free-nim-experimental (demonstration images), model-free-nim-pb6 and -pb7 (NVIDIA AI Enterprise production branch), and model-free-nim (End of Support, stopped at 2.0.13; the old path does not redirect).",
+  "The NIM downloads the `main` branch of a Hugging Face repository at its first start, and `main` can move after this check; name a revision (hf://ORG/NAME:REVISION) or give a local folder to pin the files.",
+  "The memory figures are an ESTIMATE from the model's own files, not confirmed by the NIM: nim-deploy runs the image's own list-model-profiles after the pull, which is the real answer.",
+  "SGLang: the verdict stops at unknown with confidence low (its memory use is not calibrated here), and only --tensor-parallel-size is handed off."
+ ],
+ "resource_id": "nim/nvidia/sglang-model-free-nim",
+ "risks": [],
+ "source": "ngc",
+ "tag": "2.1.7",
+ "verdict": "unknown",
+ "warnings": [
+  "SGLang start not verified"
+ ]
+}

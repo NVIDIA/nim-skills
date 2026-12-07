@@ -24,6 +24,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff as ho
 import nd_common as nd
+import nd_contract
 import nextstep as ne
 import placement
 import runners
@@ -89,6 +90,22 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
             "(nim-select lists the ids); ask the user if unsure"
         )
         refuse(state["state"], "profile_not_pinned", message, fix)
+    for key in ("model_free", "skip_fit_listing", "confirm_remote_code", "pass_hf_token"):
+        if key in values and source != "select":
+            try:
+                nd.flag(values[key])
+            except ValueError:
+                refuse(state["state"], "bad_input", f"{key} must be yes or no, got {values[key]!r}",
+                       f"Pass {key}=yes or {key}=no")  # fmt: skip
+    if "startup_timeout_min" in values:
+        text = str(values["startup_timeout_min"]).strip()
+        if not (text.isdigit() and 1 <= int(text) <= 240):
+            refuse(state["state"], "bad_input",
+                   f"startup_timeout_min must be a whole number of minutes from 1 to 240, got {text[:20]!r}",
+                   "Pass startup_timeout_min=N with N between 1 and 240")  # fmt: skip
+    if "family" in values and values["family"] not in nd_contract.FAMILIES:
+        refuse(state["state"], "bad_input", f"family must be one of {', '.join(nd_contract.FAMILIES)}",
+               "Pass family=llm (or vlm); a model-free NIM is one of these two")  # fmt: skip
     if values.get("runner") and values["runner"] not in runners.registry():
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
@@ -133,6 +150,13 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
         # `nim run <model>` starts what model names: a model that followed the image follows it
         state["inputs"]["model"] = {"value": values["image"], "source": source}
     state["backend"] = nd.input_value(state, "backend")
+    checked = ("image", "model_free", "model_path", "extra_args", "env", "served_model_name",
+               "model_profile", "confirm_remote_code")  # fmt: skip
+    if any(key in checked or key.startswith("env.") for key in values):
+        try:  # a model-free run: the source grammar, the engine argument and env tables, duplicates
+            nd_contract.check_inputs(nd.run_inputs(state), state["target"])
+        except nd.ModelInputError as exc:
+            refuse(state["state"], exc.code, str(exc), exc.fix)
     if state["target"] == "docker" and ("runner" in values or not state.get("runner")):
         # saved once, so a later NIM_DEPLOY_RUNNER cannot swap the runner of an existing run
         state["runner"] = runners.name_of({"inputs": state.get("inputs", {})})
@@ -354,7 +378,7 @@ def cmd_advance(args: argparse.Namespace) -> None:
             current, "illegal_transition", message, f"Legal next states from {current}: {allowed}"
         )
     visits = state.get("attempts", {}).get(to, 0)
-    if visits >= nd.MAX_VISITS:
+    if visits >= nd.visit_cap(state, to):
         fix = "Stop retrying. Show the user the errors so far and ask how to proceed."
         message = f"state {to!r} already visited {visits} times"
         facts = {"attempts": state["attempts"]}
@@ -520,7 +544,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="a nim-select select.json or env.json, or a nim-tune recommended_config.json "
         "(repeatable); --set values win over the files",
     )
-    new.add_argument("--model", help="needed for model-free images and the nim CLI runner")
+    new.add_argument(
+        "--model",
+        help="needed for the nim CLI runner (a model-free image takes its source as "
+        "--set model_path=hf://org/model)",
+    )
     new.add_argument(
         "--set", action="append", metavar="KEY=VALUE", help="user-given input (repeatable)"
     )
