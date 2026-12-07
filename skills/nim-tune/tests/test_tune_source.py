@@ -179,9 +179,14 @@ def test_profile_name_table() -> None:
     """Shared table (a copy): a name parses to its tensor and pipeline parallel size and LoRA."""
     for _, tp, pp, lora, name in PROFILE_TABLE:
         assert ts.profile_layout(name) == (tp, pp, lora), name
-    # a hash-suffixed public shape and a model-specific name parse too; an id or null does not
-    assert ts.profile_layout("vllm-bf16-tp2-pp1") == (2, 1, False)
-    assert ts.profile_layout("vllm-tp2-pp1-0123abcd") == (2, 1, False)
+    # only the full generated vLLM name parses (with the optional -feat_lora suffix): another
+    # shape is opaque, so no layout is enforced for a name the helper does not understand
+    for name in (
+        "custom-tp8-pp1", "vllm-bf16-tp2-pp1", "vllm-tp2-pp1-0123abcd", "sglang-tp2-pp1",
+        "xvllm-tp2-pp1", "vllm-tp2-pp1-feat_lora-x", "vllm-tp2-pp1-lora", "VLLM-TP2-PP1",
+        "vllm-tp-pp1", "vllm-tp2-pp", " vllm-tp2-pp1", "vllm-tp2-pp1\n",
+    ):
+        assert ts.profile_layout(name) is None, name
     assert ts.profile_layout("d655bc3a" + "0" * 56) is None
     assert ts.profile_layout("default") is None
     assert ts.profile_layout(None) is None
@@ -472,6 +477,39 @@ def test_check_model_folder_table(tmp_path: Path) -> None:
     (folder / "x").symlink_to(tmp_path / "prefix-extra")
     (tmp_path / "prefix-extra").mkdir()
     assert ts.check_model_folder(str(folder))[0] == "local_model_symlink_escape"  # type: ignore[index]
+
+
+def test_a_link_is_judged_by_the_path_the_container_sees(tmp_path: Path) -> None:
+    """The mount path is the written one: an absolute link on the host's real path dangles there."""
+    real = make_model(tmp_path / "srv" / "checkpoints" / "m")
+    (tmp_path / "data").mkdir()
+    mount = tmp_path / "data" / "models"
+    mount.symlink_to(real)  # the written path is a link to the real folder
+    assert ts.check_model_folder(str(mount)) is None
+    # config.json links to the real path: inside on the host, dangling in the container
+    (real / "config.json").unlink()
+    (real / "config.json").symlink_to(real / "model.safetensors")
+    code, message = ts.check_model_folder(str(mount))  # type: ignore[misc]
+    assert code == "local_model_symlink_escape" and "config.json" in message
+    assert "host path" in message
+    # an absolute link under the mount path, and relative links that stay inside, are fine
+    (real / "config.json").unlink()
+    (real / "config.json").symlink_to(mount / "model.safetensors")
+    assert ts.check_model_folder(str(mount)) is None
+    (real / "config.json").unlink()
+    (real / "config.json").symlink_to("model.safetensors")
+    (real / "sub").mkdir()
+    (real / "sub" / "up").symlink_to("../model.safetensors")
+    assert ts.check_model_folder(str(mount)) is None
+    # a relative link that climbs out of the mount and back in resolves on the host only
+    (real / "sub" / "up").unlink()
+    (real / "sub" / "up").symlink_to("../../m/model.safetensors")
+    assert ts.check_model_folder(str(mount))[0] == "local_model_symlink_escape"  # type: ignore[index]
+    # the same absolute link into the real path is fine when the folder is mounted by its real path
+    (real / "sub" / "up").unlink()
+    (real / "sub" / "up").symlink_to(real / "model.safetensors")
+    assert ts.check_model_folder(str(real)) is None
+    assert ts.check_model_folder(str(mount))[0] == "local_model_symlink_escape"  # type: ignore[index]
 
 
 def test_a_model_folder_without_a_regular_config_is_refused_and_never_opened(tmp_path: Path) -> None:

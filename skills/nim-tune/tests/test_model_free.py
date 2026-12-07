@@ -239,6 +239,52 @@ def test_a_candidate_env_pin_counts_as_measured_evidence_in_a_model_free_campaig
     assert code == 0 and codes(out) == []
 
 
+def test_without_a_shared_pin_two_candidate_pins_must_be_the_same(tmp_path: Path) -> None:
+    """A baseline on vllm-tp2-pp1 (2 GPUs) and a candidate on vllm-tp1-pp1 (1 GPU) is no tuning."""
+    block = with_env(tmp_path, NIM_MODEL_PROFILE=None)
+    two, one = {"NIM_MODEL_PROFILE": "vllm-tp2-pp1"}, {"NIM_MODEL_PROFILE": "vllm-tp1-pp1"}
+    cand = [{"id": "before", "gpus": 2, "env": two}, {"id": "x", "gpus": 1, "env": one}]
+    code, out = dry(tmp_path, block, candidates=cand)
+    assert code == 2 and codes(out) == ["profile_selection_in_candidate"], out["errors"]
+    message = out["errors"][0]["message"]
+    assert "candidate x" in message and "vllm-tp1-pp1" in message and "vllm-tp2-pp1" in message
+    # the same layout in GPUs is no excuse: the profile itself differs
+    cand = [{"id": "before", "gpus": 2, "env": two}, {"id": "x", "gpus": 2, "env": one}]
+    code, out = dry(tmp_path, block, candidates=cand)
+    assert code == 2 and "profile_selection_in_candidate" in codes(out)
+    # a pin on one side only stays measured evidence (the NIM chooses the other side's profile)
+    for cand in (
+        [{"id": "before", "gpus": 2, "env": two}, {"id": "x", "gpus": 2}],
+        [{"id": "before", "gpus": 2}, {"id": "x", "gpus": 2, "env": two}],
+    ):
+        assert dry(tmp_path, block, candidates=cand)[0] == 0
+    # the same pin in both is accepted, and so are two unpinned candidates (warned, never refused)
+    cand = [{"id": "before", "gpus": 2, "env": two}, {"id": "x", "gpus": 2, "env": dict(two)}]
+    assert dry(tmp_path, block, candidates=cand)[0] == 0
+    cand = [{"id": "before", "gpus": 2}, {"id": "x", "gpus": 2}]
+    code, out = dry(tmp_path, block, candidates=cand)
+    assert code == 0 and out["facts"]["warnings"][0]["code"] == "model_free_unpinned"
+
+
+def test_without_a_shared_pin_each_candidate_pin_is_checked_against_its_gpus(tmp_path: Path) -> None:
+    block = with_env(tmp_path, NIM_MODEL_PROFILE=None)
+    one = {"NIM_MODEL_PROFILE": "vllm-tp1-pp1"}
+    # the baseline's own pin against its GPUs, and a candidate's, as the shared pin is
+    code, out = dry(tmp_path, block, candidates=[{"id": "before", "gpus": 2, "env": one}])
+    assert code == 2 and codes(out) == ["parallel_size_mismatch"]
+    assert "candidate before" in out["errors"][0]["message"] and "vllm-tp1-pp1" in out["errors"][0]["message"]
+    cand = [{"id": "before", "gpus": 1, "env": one}, {"id": "x", "gpus": 2, "env": dict(one)}]
+    code, out = dry(tmp_path, block, candidates=cand)
+    assert code == 2 and codes(out) == ["parallel_size_mismatch"]
+    assert "candidate x" in out["errors"][0]["message"]
+    cand = [{"id": "before", "gpus": 1, "env": one}, {"id": "x", "gpus": 1, "env": dict(one)}]
+    assert dry(tmp_path, block, candidates=cand)[0] == 0
+    # an id that does not parse skips the layout check, as the shared pin does
+    opaque = {"NIM_MODEL_PROFILE": "ab" * 32}
+    cand = [{"id": "before", "gpus": 2, "env": opaque}, {"id": "x", "gpus": 1, "env": dict(opaque)}]
+    assert dry(tmp_path, block, candidates=cand)[0] == 0
+
+
 # --- the shared cache -----------------------------------------------------------------------
 
 
@@ -534,10 +580,80 @@ def test_a_huge_model_folder_is_refused(tmp_path: Path, monkeypatch: pytest.Monk
 def test_a_model_folder_that_vanished_is_never_created_by_docker(tmp_path: Path) -> None:
     block, model = local_block(tmp_path)
     t = targets.DockerTarget({"name": "d1", "name_prefix": "p", "docker": block}, tmp_path, lambda m: None)
+
+    def no_docker(*args: str, **kwargs: Any) -> Any:
+        pytest.fail(f"docker was called with a missing model folder: {args}")
+
+    t.docker = no_docker  # type: ignore[method-assign]
     os.rename(model, tmp_path / "moved")
     os.rename(model.parent, tmp_path / "moved-parent")
     got = t.deploy({"id": "x", "gpus": 1, "env": {}, "args": []})
     assert got is not None and got[0] == "config" and "missing" in got[1]
+
+
+def remote_target(tmp: Path, **over: Any) -> Any:
+    """A DockerTarget for a remote host (`ssh`) whose model folder is /srv/models."""
+    docker = {"image": IMAGE, "gpus": "0,1", "ssh": "alice@gpu-host", "model_dir": "/srv/models"}
+    c = {"name": "d1", "name_prefix": "p", "docker": {**docker, "env": {}, **over}}
+    return targets.DockerTarget(c, tmp, lambda m: None)
+
+
+def fake_host(monkeypatch: pytest.MonkeyPatch, status: int, calls: list[list[str]] | None = None) -> None:
+    """Every host command answers STATUS (124 is what a timeout gives), nothing runs."""
+
+    def run(argv: list[str], *rest: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if calls is not None:
+            calls.append(argv)
+        return subprocess.CompletedProcess(argv, status, "", "ssh: connection reset" if status else "")
+
+    monkeypatch.setattr(targets, "run_cmd", run)
+
+
+def test_only_exit_status_1_of_the_host_probe_means_the_folder_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cand = {"id": "x", "gpus": 1, "env": {}, "args": []}
+    t = remote_target(tmp_path)
+    # status 1: the folder is absent, a config error (a retry cannot fix it)
+    fake_host(monkeypatch, 1)
+    got = t.deploy(cand)
+    assert got is not None and got[0] == "config" and "missing" in got[1]
+    with pytest.raises(targets.PreconditionError) as caught:
+        t.check_model_mounts()
+    assert caught.value.code == "local_model_missing"
+    # a dropped ssh connection (255), a timeout (124), any other status: a host-command failure
+    for status in (255, 124, 2, 126, 127):
+        fake_host(monkeypatch, status)
+        got = t.deploy(cand)
+        assert got is not None and got[0] == "intermittent", status
+        assert "missing" not in got[1] and str(status) in got[1], status
+        t = remote_target(tmp_path)  # a fresh target: the mounts are checked once per plan
+        with pytest.raises(targets.KubeError) as err:
+            t.check_model_mounts()
+        assert not isinstance(err.value, targets.PreconditionError), status
+        assert "could not test" in str(err.value) and str(status) in str(err.value)
+    # the probe is ssh's own: nothing else asked the host
+    calls: list[list[str]] = []
+    fake_host(monkeypatch, 255, calls)
+    remote_target(tmp_path).deploy(cand)
+    assert len(calls) == 1 and calls[0][-1] == "test -d /srv/models"
+
+
+def test_a_failed_config_probe_and_a_failed_cache_probe_are_not_a_missing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t = remote_target(tmp_path, cache_dir="/srv/cache")
+    t.aiperf_package = lambda: None  # type: ignore[method-assign]
+    t.docker = lambda *a, **k: subprocess.CompletedProcess(a, 0, "27.0\n", "")  # type: ignore[method-assign]
+    cand = {"id": "x", "gpus": 1, "env": {}, "args": []}
+    fake_host(monkeypatch, 255)
+    with pytest.raises(targets.KubeError) as err:
+        t.dry_run(cand)
+    assert "could not test" in str(err.value) and "missing" not in str(err.value)
+    fake_host(monkeypatch, 1)  # status 1: the cache folder is absent
+    with pytest.raises(targets.KubeError) as err:
+        t.dry_run(cand)
+    assert "docker.cache_dir /srv/cache is missing" in str(err.value)
 
 
 def test_local_model_campaign_runs_and_mounts_the_folder(tmp_path: Path) -> None:
@@ -629,8 +745,6 @@ def test_operator_manifest_rendered_by_nim_deploy_keeps_the_pin_env(tmp_path: Pa
         [sys.executable, "-I", "-c", RENDER_OPERATOR, str(scripts), json.dumps(inputs)],
         capture_output=True, text=True, timeout=60,
     )  # fmt: skip
-    if "ModuleNotFoundError" in done.stderr or "ImportError" in done.stderr:
-        pytest.skip("nim-deploy's renderer is not importable here")
     assert done.returncode == 0, done.stderr[-400:]
     base = next(d for d in json.loads(done.stdout) if d["kind"] == "NIMService")
     cand = {"id": "seqs", "gpus": 1, "replicas": 1, "args": ["--max-num-seqs", "64"], "env": {}}

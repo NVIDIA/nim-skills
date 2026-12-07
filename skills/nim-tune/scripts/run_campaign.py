@@ -783,9 +783,19 @@ def model_free_review(
     # -- the profile: pinned by NAME in the shared env, and not changed by a candidate
     pin = env.get("NIM_MODEL_PROFILE") if env is not None else None
     layout = ts.profile_layout(pin)
+    base_cand = next((x for x in cands if x.get("id") == c.get("baseline")), None)
+
+    def own_pin(x: dict[str, Any]) -> str | None:
+        """The pin a candidate carries in its own env (None when it has none)."""
+        cenv = x.get("env") if isinstance(x.get("env"), dict) else {}
+        return str(cenv["NIM_MODEL_PROFILE"]) if cenv.get("NIM_MODEL_PROFILE") else None
+
     for x in cands:
         who = f"candidate {x.get('id')}"
         cenv = x.get("env") if isinstance(x.get("env"), dict) else {}
+        # the profile this candidate runs on: the shared pin, else the one in its own env
+        effective = pin or own_pin(x)
+        cand_layout = layout if pin else ts.profile_layout(effective)
         moved = [t for t in (x.get("args") or []) if isinstance(t, str) and ts.pins_profile(t)]
         moved += [n for n in cenv if str(n).upper() in PIN_ENV]
         # a pin in only one candidate is measured evidence; a second pin that differs is not
@@ -800,11 +810,34 @@ def model_free_review(
                 "Changing TP, PP, LoRA or the profile is profile selection, a separate study; "
                 "keep the pin in the shared environment (docker.env or the base spec.env).",
             )
-        if layout and isinstance(x.get("gpus"), int) and x["gpus"] != layout[0] * layout[1]:
+        if (
+            not pin
+            and env is not None
+            and base_cand is not None
+            and x is not base_cand
+            and effective
+            and own_pin(base_cand)
+            and effective != own_pin(base_cand)
+        ):
+            # no shared pin: two pins that differ are two layouts, not one tuned NIM; a pin on
+            # one side only stays measured evidence (the unpinned side is the NIM's choice)
+            bad(
+                "profile_selection_in_candidate",
+                f"{who} is pinned to profile {effective} but the baseline's is "
+                f"{own_pin(base_cand)}",
+                "Pin the same NIM_MODEL_PROFILE for the baseline and every candidate, in the "
+                "shared environment (docker.env or the base spec.env); another profile is a "
+                "separate study.",
+            )
+        if (
+            cand_layout
+            and isinstance(x.get("gpus"), int)
+            and x["gpus"] != cand_layout[0] * cand_layout[1]
+        ):
             bad(
                 "parallel_size_mismatch",
-                f"{who} uses {x['gpus']} GPUs per replica but the profile {pin} needs "
-                f"{layout[0] * layout[1]} (tp {layout[0]} x pp {layout[1]})",
+                f"{who} uses {x['gpus']} GPUs per replica but the profile {effective} needs "
+                f"{cand_layout[0] * cand_layout[1]} (tp {cand_layout[0]} x pp {cand_layout[1]})",
                 "Set the candidate's gpus to TP x PP of the pinned profile, or pin another "
                 "profile and measure it as a separate study.",
             )
