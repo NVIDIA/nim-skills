@@ -2293,7 +2293,10 @@ def test_reranking_and_bionemo_plans():
     by = {e["check"]: e for e in kind_plan("bionemo", family_record=record)["checks"]}
     assert by["bio_predict"]["decision"] == "test"
     assert by["bio_predict"]["request"]["path"].endswith("predict-structure-from-msa-and-template")
-    assert by["bio_predict"]["warnings"] and "public page" in by["bio_predict"]["warnings"][0]
+    assert by["bio_predict"]["warnings"] == []  # this record was run on a real NIM
+    genmol, _ = nf.match_family(FAMILY_TABLE, image="nvcr.io/nim/nvidia/genmol:1.0.0")
+    docs = {e["check"]: e for e in kind_plan("bionemo", family_record=genmol)["checks"]}
+    assert docs["bio_predict"]["warnings"] and "public page" in docs["bio_predict"]["warnings"][0]
     assert (by["concurrency"]["decision"], by["concurrency"]["reason"]) == (
         "not_applicable", "bio_long_running")
     none = {e["check"]: e for e in kind_plan("bionemo", family_record=None)["checks"]}
@@ -2373,7 +2376,8 @@ def test_family_table_validates():
         assert record["kind"] in nf.FAMILY_KINDS and record["verified"] in ("run", "docs")
     summary = nf.family_summary(FAMILY_TABLE)
     assert summary["records"] == 9 and set(summary["kinds"]) == set(nf.FAMILY_KINDS)
-    assert "openfold2" in summary["docs_only"] and "nemotron-embed" not in summary["docs_only"]
+    assert {"boltz2", "genmol"} <= set(summary["docs_only"])
+    assert not {"openfold2", "nemotron-embed"} & set(summary["docs_only"])
 
 
 @pytest.mark.parametrize(("change", "word"), [

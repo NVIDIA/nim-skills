@@ -106,7 +106,7 @@ answers 404 is a warning, as OpenFold2's pages list the ready route only.
 
 | NIM (image) | route | request | answer must hold | timeout | records say |
 |---|---|---|---|---|---|
-| OpenFold2 (`nim/openfold/openfold2`) | `/biology/openfold/openfold2/predict-structure-from-msa-and-template` | one sequence, `selected_models` 1, no alignments | `of2_nim_handled_error_message` is `no-handled-error`; `structures_in_ranked_order` has a first item with a structure text | 300 s | from the NIM's page; one live run is below |
+| OpenFold2 (`nim/openfold/openfold2`) | `/biology/openfold/openfold2/predict-structure-from-msa-and-template` | one sequence, `selected_models` 1, no alignments | `of2_nim_handled_error_message` is `no-handled-error`; `structures_in_ranked_order` has a first item with a structure text | 300 s | from the NIM's page; run on image 2.5.0 (HTTP 200 with a structure) |
 | Boltz-2 (`nim/mit/boltz2`) | `/biology/mit/boltz2/predict` | one protein polymer, short run | `structures` has a structure text; `confidence_scores` has a finite number | 420 s | from the NIM's page; not run |
 | GenMol (`nim/nvidia/genmol`) | `/generate` | a template with a mask, 10 molecules | `status` is `success`; `molecules` has a `smiles` text | 120 s | from the NIM's page; not run |
 

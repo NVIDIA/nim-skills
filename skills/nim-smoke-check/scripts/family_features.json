@@ -199,7 +199,7 @@
       "id": "openfold2",
       "kind": "bionemo",
       "name": "OpenFold2",
-      "verified": "docs",
+      "verified": "run",
       "match": {
         "repos": [
           "nim/openfold/openfold2"
@@ -245,7 +245,7 @@
           "quote": "of2_nim_handled_error_message: \"no-handled-error\" on success."
         }
       ],
-      "notes": "One sequence, no alignments, selected_models [1] to keep it short: the page says a request without alignments can give inaccurate structures, so the check proves the route and the answer, not the fold. The page's own example has alignments; whether the sequence-only request answers 200 on a real NIM is not verified."
+      "notes": "One sequence, no alignments, selected_models [1] to keep it short: the page says a request without alignments can give inaccurate structures, so the check proves the route and the answer, not the fold. The page's own example has alignments; the sequence-only request was sent to a real openfold2:2.5.0 NIM and answered HTTP 200 with a structure in 0.9 to 1.6 s. Image 2.7.0 did not finish its start on a host driver below the documented minimum, so its answer was not seen."
     },
     {
       "id": "boltz2",

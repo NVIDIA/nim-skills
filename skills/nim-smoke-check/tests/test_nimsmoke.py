@@ -1883,7 +1883,8 @@ def test_run_a_bionemo_nim_never_posts_to_chat_and_needs_no_served_id(tmp_path: 
     assert (target["kind"], target["kind_how"]) == ("bionemo", "record")
     models = by_id(payload)["models"]
     assert models["evidence"] and models["sources"]
-    assert any("public page" in w for w in payload["facts"]["warnings"])
+    # the OpenFold2 record was sent to a real NIM: no "taken from a public page" warning
+    assert not any("public page" in w for w in payload["facts"]["warnings"])
 
 
 def test_bionemo_run_needs_no_served_id(tmp_path: Path) -> None:
@@ -2185,6 +2186,11 @@ def test_features_kind_prints_the_plan() -> None:
     code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--kind", "bionemo", "--model",
                                    "openfold2")
     assert payload["facts"]["record"] == "openfold2" and payload["facts"]["family_record"][
+        "verified"] == "run"
+    assert not any("public page" in w for e in payload["facts"]["plan"] for w in e["warnings"])
+    code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--kind", "bionemo", "--model",
+                                   "genmol")
+    assert payload["facts"]["record"] == "genmol" and payload["facts"]["family_record"][
         "verified"] == "docs"
     assert any("public page" in w for e in payload["facts"]["plan"] for w in e["warnings"])
     code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--model",

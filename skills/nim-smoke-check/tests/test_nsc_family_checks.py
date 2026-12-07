@@ -417,7 +417,10 @@ def test_bio_predict_passes_for_each_record(nim_name, ev) -> None:
         result = expect(nc.run_check("bio_predict", endpoint(nim), ev, "bio", entry), "pass", "ok")
         assert posts(nim) == [record["request"]]
         assert [s.path for s in nim.posts()] == [record["path"]]
-        assert result.warnings and "public page" in result.warnings[0]
+        if record["verified"] == "docs":
+            assert result.warnings and "public page" in result.warnings[0]
+        else:  # a record that was sent to a real NIM carries no not-run warning
+            assert result.warnings == []
         assert "model" not in nim.posts()[0].body
 
 
@@ -441,7 +444,9 @@ def test_bio_predict_keeps_only_a_hash_of_the_request(ev) -> None:
 def test_bio_predict_fails_on_a_200_with_a_failure_or_nothing(flaw, nim_name, reason, ev) -> None:
     with kit.FakeNim("bio", kind="bionemo", bio_nim=nim_name, bio=flaw) as nim:
         result = expect(run("bio_predict", nim, ev, served=nim_name), "fail", reason)
-        assert "the request itself may be wrong" in result.message
+        record = next(r for r in FTABLE["records"] if r["id"] == nim_name)
+        # only a request taken from a public page may itself be wrong; a run record's is not doubted
+        assert ("the request itself may be wrong" in result.message) == (record["verified"] == "docs")
         assert len(nim.posts()) == 1
 
 
@@ -477,9 +482,12 @@ def test_bio_predict_status_reasons(ev) -> None:
     with kit.FakeNim("bio", kind="bionemo", routes={
             kit.BIO_ROUTES["openfold2"]: (404, {"detail": "Not Found"})}) as nim:
         expect(run("bio_predict", nim, ev, served="openfold2"), "fail", "wrong_route")
+    with kit.FakeNim("bio", kind="bionemo", bio_nim="genmol", infer_status=422) as nim:
+        result = expect(run("bio_predict", nim, ev, served="genmol"), "fail", "http_error")
+        assert "request itself may be wrong" in result.message  # a request from a public page
     with kit.FakeNim("bio", kind="bionemo", infer_status=422) as nim:
         result = expect(run("bio_predict", nim, ev, served="openfold2"), "fail", "http_error")
-        assert "request itself may be wrong" in result.message
+        assert "request itself" not in result.message  # a record that was run is not doubted
     with kit.FakeNim("bio", kind="bionemo", routes={
             kit.BIO_ROUTES["openfold2"]: (200, "not json", "text/plain")}) as nim:
         expect(run("bio_predict", nim, ev, served="openfold2"), "fail", "not_json")
