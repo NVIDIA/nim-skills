@@ -551,6 +551,7 @@ def report_markdown(doc: Mapping[str, Any]) -> str:
             f"backend {md_text(target.get('backend') or 'unknown')}",
             f"access {md_text(access.get('place'))} ({md_text(access.get('how'))})",
             f"record {md_text(target.get('record') or 'none')} ({md_text(target.get('how'))})",
+            *(["model-free NIM"] if target.get("model_free") is True else []),
             f"table reviewed {md_text(target.get('reviewed'))}",
         ]),
         "",
@@ -651,6 +652,25 @@ def plan_view(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 # --- run ----------------------------------------------------------------------------------------
+
+
+def pick_image(flag: str | None, found: str | None) -> tuple[str | None, list[str]]:
+    """The image a run goes by, and the warnings about it. `--image` names the image of a
+    target that does not show it, so it wins, but it must not hide the image the script found:
+    when the two name different repositories the plan says so. A found model-free image is not
+    replaced (a missing tool parser would turn into a false fail); a model-free `--image` over
+    another found image is kept (a retagged copy of a model-free image shows no such name) and
+    the warning says the run now treats a missing tool parser as a setting."""
+    if flag is None or not nf.image_conflict(flag, found):
+        return (flag or found), []
+    if nf.model_free_image(found):
+        return found, [f"--image {flag} is ignored: the target runs {found}, a model-free NIM; "
+                       "rerun with the image the target really runs if this is wrong."]
+    note = f"--image {flag} differs from the image the script found on the target ({found})."
+    if nf.model_free_image(flag):
+        note += (" The run treats the target as a model-free NIM, so a missing tool parser is "
+                 "reported as a setting, not a failure; drop --image if the target is not one.")
+    return flag, [note]
 
 
 class Run:
@@ -816,7 +836,7 @@ class Run:
         if not ep.hosted:
             version = probe_get(ep, self.ev, "/v1/version", "version")
             metadata = probe_get(ep, self.ev, "/v1/metadata", "metadata")
-        image = args.image or access.image
+        image, image_notes = pick_image(args.image, access.image)
         profile = profile_of(metadata)
         backend = backend_of(card, profile)
         ep.backend = backend
@@ -838,11 +858,13 @@ class Run:
             switches=self.inputs["switches"], generation=nim_version, backend=backend,
             profile=profile, signals=signals, table=table, image=image,
         )
+        plan["warnings"] = list(dict.fromkeys([*image_notes, *plan["warnings"]]))
         self.plan = plan
         self.warnings += plan["warnings"]
         self.target = {
             "image": image,
             "resource_id": nf.resource_id(image),
+            "model_free": plan["model_free"],
             "version": nim_version,
             "generation": plan["generation"],
             "backend": plan["backend"] or backend,
@@ -1169,7 +1191,8 @@ def cmd_features(args: argparse.Namespace) -> None:
         "kind": plan["kind"],
         "how": how,
         "input": {"model": args.model, "image": args.image, "family": args.family,
-                  "resource_id": nf.resource_id(args.image), "version": version},
+                  "resource_id": nf.resource_id(args.image),
+                  "model_free": plan["model_free"], "version": version},
         "generation": plan["generation"],
         "reviewed": plan["reviewed"],
         "docs": table.get("docs", {}),

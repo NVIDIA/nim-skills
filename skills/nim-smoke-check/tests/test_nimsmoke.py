@@ -869,6 +869,159 @@ def test_run_on_kubernetes_reads_a_local_image_default_only_by_the_pods_digest(
         assert tier_b["image_default_known"] is False and payload["facts"]["handoff"] is None
 
 
+MODEL_FREE = "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"
+GLM = "zai-org/GLM-5.2"
+
+
+def _model_free_run(tmp_path: Path, command: list[str], *, tools: str, image: str = MODEL_FREE,
+                    extra: tuple[str, ...] = (), checks: str = "health,models,tools",
+                    **knobs: Any) -> tuple[int, dict]:
+    """Run --docker nim-mf against a fake vLLM that serves GLM-5.2 on a container of `image`
+    (a model-free one unless a test says otherwise) started with `command` (the arguments after
+    the image). The image has no default NIM_PASSTHROUGH_ARGS, as the real one."""
+    with kit.FakeNim(GLM, tools=tools, **knobs) as nim:
+        record = kit.docker_container("nim-mf", image, host_port=nim.port)
+        record[0]["Config"]["Cmd"] = command
+        fake = kit.make_fake_tools(tmp_path, docker_fixtures={
+            "container inspect nim-mf": record,
+            "context inspect": kit.docker_context(),
+            "image inspect": kit.docker_image(image),
+        })
+        code, payload, _ = kit.run_cli(
+            "nimsmoke.py", "run", "--docker", "nim-mf", "--checks", checks,
+            "--out", str(tmp_path / "out"), *extra, env=fake.env({"DOCKER_HOST": ""}),
+        )
+    fake.assert_read_only()
+    return code, payload
+
+
+def test_run_on_a_model_free_container_without_parser_flags(tmp_path: Path) -> None:
+    """The reproduced false fail: GLM-5.2 on a model-free container started with only the
+    tensor parallel size. vLLM answers that no tool parser is set; the result is not_applicable
+    (a server argument the user chooses), not a fail, and nothing is handed to nim-deploy as a
+    failure. The run says it is a model-free NIM."""
+    command = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"]
+    code, payload = _model_free_run(tmp_path, command, tools="no_parser")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    tool = by_id(payload)["tools"]
+    assert (tool["status"], tool["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+    assert "model-free NIM" in tool["message"] and "server argument" in tool["message"]
+    assert "--enable-auto-tool-choice --tool-call-parser glm47" in tool["hint"]
+    facts = payload["facts"]
+    assert facts["target"]["model_free"] is True
+    assert facts["target"]["how"] == "served_id" and facts["target"]["record"] == "glm-5.2"
+    assert facts["target"]["resource_id"] == "nim/nvidia/vllm-model-free-nim"
+    assert any(text.startswith("This is a model-free NIM:") for text in facts["warnings"])
+    assert facts["handoff"] is None  # no failed check, so no hand-off
+    assert "parser_not_enabled" not in json.dumps(facts)
+    assert "model-free NIM" in (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
+
+
+def test_run_on_a_model_free_container_reasoning_hint_and_message(tmp_path: Path) -> None:
+    """reasoning_on on a model-free container with no --reasoning-parser: not applicable, and
+    the message and hint are the model-free ones (the parser is a server argument), with the
+    engine the NIM reports (vLLM); the hint is not the SGLang switch of GLM-5.2's own NIM and
+    not empty."""
+    command = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"]
+    code, payload = _model_free_run(tmp_path, command, tools="ok", reasoning="kwargs",
+                                    checks="health,models,reasoning_on")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    result = by_id(payload)["reasoning_on"]
+    assert (result["status"], result["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+    assert "model-free NIM" in result["message"] and "opt-in" not in result["message"]
+    assert "--reasoning-parser glm45" in result["hint"] and "SGLang" not in result["hint"]
+    assert payload["facts"]["target"]["backend"] == "vllm"
+
+
+def test_run_on_a_model_free_sglang_container(tmp_path: Path) -> None:
+    """The SGLang repository: the engine the NIM reports (owned_by) is SGLang, the run is
+    model-free, and the reasoning hint is the model's parser as a server argument."""
+    image = "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7"
+    command = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"]
+    code, payload = _model_free_run(tmp_path, command, tools="ok", image=image,
+                                    backend="sglang", reasoning="kwargs",
+                                    checks="health,models,reasoning_on")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    result = by_id(payload)["reasoning_on"]
+    assert (result["status"], result["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+    assert "--reasoning-parser glm45" in result["hint"] and "model-free NIM" in result["message"]
+    target = payload["facts"]["target"]
+    assert target["model_free"] is True and target["backend"] == "sglang"
+
+
+def test_run_with_an_image_flag_naming_another_repository_says_so(tmp_path: Path) -> None:
+    """--image overrides what the script found, and now it can turn a fail into a setting: the
+    plan warns when the two name different repositories, and says the run treats the target as
+    model-free (a retagged model-free image shows no such name, so the flag is kept)."""
+    own = "nvcr.io/nim/zai-org/glm-5.2:2.1.5"
+    command = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"]
+    code, payload = _model_free_run(tmp_path / "a", command, tools="no_parser", image=own)
+    assert payload["facts"]["target"]["model_free"] is False
+    assert (by_id(payload)["tools"]["status"], by_id(payload)["tools"]["reason"]) == (
+        "fail", "parser_not_enabled")  # on the model's own image, the same run fails
+    code, payload = _model_free_run(tmp_path / "b", command, tools="no_parser", image=own,
+                                    extra=("--image", MODEL_FREE))
+    facts = payload["facts"]
+    note = next(text for text in facts["warnings"] if text.startswith("--image "))
+    assert MODEL_FREE in note and own in note and "model-free NIM" in note
+    assert facts["target"]["image"] == MODEL_FREE and facts["target"]["model_free"] is True
+    assert (by_id(payload)["tools"]["status"], by_id(payload)["tools"]["reason"]) == (
+        "not_applicable", "not_enabled_in_deployment")  # the flag changed the verdict: said so
+    # the same repository with another tag is no conflict
+    code, payload = _model_free_run(tmp_path / "c", command, tools="no_parser",
+                                    extra=("--image",
+                                           "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.6"))
+    assert not any(text.startswith("--image ") for text in payload["facts"]["warnings"])
+
+
+def test_run_does_not_let_an_image_flag_hide_a_found_model_free_image(tmp_path: Path) -> None:
+    """The other direction: the target runs a model-free image and --image names a model-specific
+    one. The found image decides (a missing parser must not become a false fail), and the plan
+    says the flag is ignored."""
+    own = "nvcr.io/nim/zai-org/glm-5.2:2.1.5"
+    command = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"]
+    code, payload = _model_free_run(tmp_path, command, tools="no_parser", extra=("--image", own))
+    assert (code, payload["state"]) == (0, "passed"), payload
+    facts = payload["facts"]
+    note = next(text for text in facts["warnings"] if text.startswith("--image "))
+    assert "ignored" in note and MODEL_FREE in note
+    assert facts["target"]["image"] == MODEL_FREE and facts["target"]["model_free"] is True
+    tool = by_id(payload)["tools"]
+    assert (tool["status"], tool["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+
+
+def test_run_on_a_model_free_container_with_parser_flags(tmp_path: Path) -> None:
+    """The same container started with the documented flags: the tools check runs and passes,
+    the container's flags are the evidence (tier B), and the run is marked model-free."""
+    command = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8",
+               "--enable-auto-tool-choice", "--tool-call-parser", "glm47"]
+    code, payload = _model_free_run(tmp_path, command, tools="ok")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    tool = by_id(payload)["tools"]
+    assert (tool["status"], tool["reason"]) == ("pass", "ok")
+    target = payload["facts"]["target"]
+    assert target["model_free"] is True and target["tier_b"]["tools_in_deployment"] is True
+
+
+def test_run_on_a_model_specific_container_is_not_marked_model_free(tmp_path: Path) -> None:
+    with kit.FakeNim(LLAMA) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--checks", "health,models")
+    assert code == 0 and payload["facts"]["target"]["model_free"] is False
+    assert "model-free" not in (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
+
+
+def test_run_with_a_model_free_image_flag_on_a_url_target(tmp_path: Path) -> None:
+    """A URL target does not show its image: --image names it. The run is model-free, and a
+    missing parser stays a setting."""
+    with kit.FakeNim(GLM, tools="no_parser") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--image", MODEL_FREE, "--checks",
+                                 "health,models,tools")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    assert payload["facts"]["target"]["model_free"] is True
+    tool = by_id(payload)["tools"]
+    assert (tool["status"], tool["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+
+
 def test_run_on_docker_keeps_the_containers_parser_flags_when_the_image_cannot_be_read(
     tmp_path: Path,
 ) -> None:
@@ -982,6 +1135,35 @@ def test_run_on_kubernetes_owns_and_stops_its_port_forward(tmp_path: Path) -> No
         if call["verb"] == "port-forward":
             with pytest.raises(ProcessLookupError):
                 os.kill(call["pid"], 0)
+
+
+@pytest.mark.parametrize("tag_or_digest", [":2.1.7", "@sha256:" + "d" * 64])
+def test_run_on_kubernetes_recognises_a_model_free_image(tmp_path: Path,
+                                                         tag_or_digest: str) -> None:
+    """A NIMService of the model-free repository (by tag, and a pod image given by digest): the
+    run is model-free and a missing tool parser is a setting."""
+    repository = "nvcr.io/nim/nvidia/vllm-model-free-nim"
+    pod = kit.k8s_pod("mf-0", "nim", labels={"app": "mf"}, image=repository + tag_or_digest,
+                      args=["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"])
+    with kit.FakeNim(GLM, tools="no_parser") as nim:
+        tools = kit.make_fake_tools(tmp_path, kubectl_fixtures={
+            "auth can-i create pods": kit.can_i(True),
+            "get nimservice mf": kit.k8s_nimservice("mf", "nim", repository, "2.1.7"),
+            "get service mf": kit.k8s_service("mf", "nim", selector={"app": "mf"}),
+            "get pods -l app=mf": kit.k8s_list(pod),
+            "port-forward pod/mf-0": kit.port_forward_to(nim),
+        })
+        code, payload, _ = kit.run_cli(
+            "nimsmoke.py", "run", "--k8s", "nimservice/mf", "--context", "lab",
+            "--namespace", "nim", "--checks", "health,models,tools",
+            "--out", str(tmp_path / "out"), env=tools.env({"DOCKER_HOST": ""}),
+        )
+    assert (code, payload["state"]) == (0, "passed"), payload
+    tools.assert_read_only()
+    target = payload["facts"]["target"]
+    assert target["model_free"] is True and target["record"] == "glm-5.2"
+    tool = by_id(payload)["tools"]
+    assert (tool["status"], tool["reason"]) == ("not_applicable", "not_enabled_in_deployment")
 
 
 K8S_CHECKS = "health,models,chat,stream,json_schema,concurrency"
@@ -1582,6 +1764,27 @@ def test_features_prints_the_record_how_it_matched_and_the_plan() -> None:
     assert payload["facts"]["how"] == "none"
     code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--family", "warp")
     assert (code, payload["errors"][0]["code"]) == (2, "unknown_family")
+
+
+def test_features_marks_a_model_free_image() -> None:
+    """The offline preview takes the same decision as a run: a model-free image, no parser
+    failure in the plan, and the model-free warning."""
+    code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--model", GLM, "--image",
+                                   MODEL_FREE, "--backend", "vllm")
+    assert (code, payload["state"]) == (0, "matched")
+    facts = payload["facts"]
+    assert facts["input"]["model_free"] is True and facts["record"] == "glm-5.2"
+    assert any(text.startswith("This is a model-free NIM:") for text in facts["warnings"])
+    tools = {entry["check"]: entry for entry in facts["plan"]}["tools"]
+    assert "--tool-call-parser glm47" in tools["hint"]
+    code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--model", GLM)
+    assert payload["facts"]["input"]["model_free"] is False
+    # no --backend: the repository names the engine, so the reasoning hint is the engine's too
+    code, payload, _ = kit.run_cli("nimsmoke.py", "features", "--model", GLM, "--image",
+                                   "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7")
+    plan = {entry["check"]: entry for entry in payload["facts"]["plan"]}
+    assert "--reasoning-parser glm45" in plan["reasoning_on"]["hint"]
+    assert "enable-auto-tool-choice" not in plan["tools"]["hint"]
 
 
 @pytest.mark.parametrize("command", ["", "run", "features", "report"])

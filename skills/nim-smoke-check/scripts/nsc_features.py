@@ -16,11 +16,12 @@ module:
   - decides, per check, "test" or "not_applicable" with a reason code and the sources (decide).
 
 A plan (decide) is {"record", "name", "status", "kind", "override", "generation", "backend",
-"reviewed", "checks": [entry, ...] in CHECKS order, "warnings"}. An entry is {"check",
-"decision", "reason", "sources": [url], "conflicts": [url], "request", "known_issues": [url],
-"hint", "warnings"}; a tools entry also has "if_parser_missing": {"status", "reason",
-"warning"}, what the check reports when vLLM answers 400 "auto" tool choice requires ...
-(no tool parser in this deployment); the image entry of a model with text-only profiles has
+"model_free", "reviewed", "checks": [entry, ...] in CHECKS order, "warnings"}. An entry is
+{"check", "decision", "reason", "sources": [url], "conflicts": [url], "request",
+"known_issues": [url], "hint", "warnings"}; a tools entry also has "if_parser_missing":
+{"status", "reason", "warning"} (and "model_free": true on a model-free NIM), what the check
+reports when vLLM answers 400 "auto" tool choice requires ... (no tool parser in this
+deployment); the image entry of a model with text-only profiles has
 "if_text_only_reply": {"status", "reason", "reply"}, the documented 400 of those profiles.
 request keys: max_tokens, sampling (temperature, top_p, top_k), switch (one reasoning switch),
 mode (a list of switches for tool calls), stream, retry, named_diagnostic, expect_where.
@@ -148,6 +149,16 @@ OWN_IMAGE_ONLY_1X = (
     "unknown, and it is off in this deployment."
 )
 
+MODEL_FREE_WARNING = (
+    "This is a model-free NIM: the record for {name} was matched by the model id and holds the "
+    "features its documentation gives for that model; the server arguments of this deployment "
+    "decide the parsers."
+)
+MODEL_FREE_NO_RECORD_WARNING = (
+    "This is a model-free NIM: the server arguments of this deployment decide which tool and "
+    "reasoning parsers it has, and no capability record matches this model."
+)
+
 TABLE_FIX = (
     "Restore scripts/model_features.json from the skill release, or fix the entry the message "
     "names (references/model-features.md)"
@@ -199,6 +210,46 @@ def image_tag(image: str | None) -> str | None:
         return None
     last = image.strip().split("@", 1)[0].rsplit("/", 1)[-1]
     return last.rsplit(":", 1)[1] if ":" in last else None
+
+
+# The repository name of a model-free NIM: the generic LLM container that serves a checkpoint
+# chosen at start. Its leaf is vllm-model-free-nim, sglang-model-free-nim, model-free-nim-pb6,
+# model-free-nim (End of Support) or a -experimental variant; the image labels cannot tell it
+# (its name label is empty), so the repository name decides.
+MODEL_FREE_REPO = re.compile(r"(?:vllm-|sglang-)?model-free-nim(?:-pb[0-9]+|-experimental)?")
+
+
+def _repo_leaf(image: object) -> str:
+    """The repository name of an image reference: no registry or path, no digest, no tag."""
+    if not isinstance(image, str):
+        return ""
+    return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+def model_free_image(image: str | None) -> bool:
+    """Whether `image` is a model-free NIM: the last path segment of the reference, without
+    its digest and tag, is a model-free repository (MODEL_FREE_REPO). The path before it does
+    not matter, so a mirror with no nim/TEAM prefix counts, and the multi-LLM NIM (llm-nim)
+    does not. This is the one rule of the shared contract, the same in every skill that has a
+    copy of it (the text is compared as it is: no case folding, no stripping); check it before
+    any other classification of an image. None and anything that is not a string are False."""
+    return MODEL_FREE_REPO.fullmatch(_repo_leaf(image)) is not None
+
+
+def model_free_engine(image: str | None) -> str | None:
+    """The engine a model-free image runs, from its repository name: sglang for the SGLang
+    repository, vllm for the others (the plain repository is vLLM); None for any other image."""
+    if not model_free_image(image):
+        return None
+    return "sglang" if _repo_leaf(image).startswith("sglang-") else "vllm"
+
+
+def image_conflict(flag: str | None, found: str | None) -> bool:
+    """Whether two image references name different repositories (the leaf, tag and digest
+    ignored); False when either is missing."""
+    if not isinstance(flag, str) or not isinstance(found, str):
+        return False
+    return _repo_leaf(flag) != _repo_leaf(found)
 
 
 def generation_of(version: str | None) -> str | None:
@@ -1139,8 +1190,10 @@ class _Context:
         signals: Mapping[str, Any] | None,
         hosted: bool,
         image: str | None = None,
+        model_free: bool = False,
     ) -> None:
         self.record = record
+        self.model_free = bool(model_free)
         self.target_image = image if isinstance(image, str) and image.strip() else None
         self.own_image = own_image(record, self.target_image)
         self.engine = table.get("engine") or {}
@@ -1151,7 +1204,12 @@ class _Context:
         # for LLM NIMs only: a VLM NIM numbers its own releases (VLM NIM 1.7.0), so a 1.x tag
         # on a vlm record is not NIM LLM 1.x.
         self.llm_1x = self.generation == "1.x" and (record or {}).get("kind") != "vlm"
-        record_backend = (record or {}).get("backend")
+        # The record's backend is the model-specific NIM's: a model-free image runs the engine
+        # /v1/models says, else the one its repository names, never the record's.
+        record_backend = (
+            model_free_engine(self.target_image) if self.model_free
+            else (record or {}).get("backend")
+        )
         self.backend = backend if backend in ("vllm", "sglang") else (
             record_backend if record_backend in ("vllm", "sglang") else None
         )
@@ -1264,7 +1322,9 @@ def _parser_missing(ctx: _Context) -> dict[str, Any]:
     when it is opt-in or unknown (with a warning when unknown, which also names a deployment
     NIM_PASSTHROUGH_ARGS as the likely cause when the image default cannot be read). The
     record's NIM 1.x default_on true counts only for the model's own image (own_image): with
-    the image unknown or another one (the multi-LLM NIM), the default is unknown."""
+    the image unknown or another one (the multi-LLM NIM), the default is unknown. On a
+    model-free image the record's default_on is not used (the image has no model-specific
+    default), so only a default or a drop that tier B read from the deployment fails."""
     if ctx.hosted:
         return {"status": "fail", "reason": "parser_not_enabled", "warning": None}
     default_on = _for_generation(ctx.tools.get("default_on"), ctx.generation)
@@ -1272,6 +1332,12 @@ def _parser_missing(ctx: _Context) -> dict[str, Any]:
         return {"status": "fail", "reason": "parser_dropped_by_override", "warning": None}
     if ctx.signals.get("tools_on_by_default") is True:
         return {"status": "fail", "reason": "parser_not_enabled", "warning": None}
+    if ctx.model_free:
+        # A model-free NIM has no model-specific default: the tool parser is a server argument
+        # of this deployment, so a missing one is a setting, never a fail. The record's
+        # default_on is the model-specific NIM's.
+        return {"status": "not_applicable", "reason": "not_enabled_in_deployment",
+                "warning": None, "model_free": True}
     warning = None
     if default_on is True and not ctx.own_image and _needs_own_image(ctx):
         default_on = None
@@ -1300,6 +1366,46 @@ def _parser_missing(ctx: _Context) -> dict[str, Any]:
             "image default could not be read here)."
         )
     return {"status": "not_applicable", "reason": "not_enabled_in_deployment", "warning": warning}
+
+
+def _model_free_tools_hint(ctx: _Context) -> str | None:
+    """The hint of a tools check on a model-free NIM: the tool parser the record documents for
+    the model, as the server argument of the engine the NIM runs (both forms when the engine is
+    not known). The record's own switch text is for the model-specific NIM, so it is not used;
+    None when the record names no parser (the caller then keeps the generic hint)."""
+    parser = ctx.tools.get("parser")
+    if not isinstance(parser, str) or not parser:
+        return None
+    forms = {
+        "vllm": f"--enable-auto-tool-choice --tool-call-parser {parser}",
+        "sglang": f"--tool-call-parser {parser}",
+    }
+    if ctx.backend in forms:
+        text = f"on {ctx.backend}: {forms[ctx.backend]}"
+    else:
+        text = "; ".join(f"on {name}: {flags}" for name, flags in forms.items())
+    return (f"The docs for this model name the tool-call parser {parser}. On a model-free NIM "
+            f"it is a server argument you choose ({text}); parser names can differ between "
+            f"engines, so use one the engine in your image supports.{DEPLOY_NOTE}")
+
+
+def _model_free_reasoning_hint(ctx: _Context) -> str:
+    """The hint of a reasoning check on a model-free NIM: the reasoning parser the record
+    documents for the model, as a server argument (the flag is the same on vLLM and SGLang), or
+    the plain flag when the record names none. The record's own switch text is for the
+    model-specific NIM (its generation, its engine), so it is not used."""
+    switches = ((ctx.record or {}).get("server_switches") or {}).get("reasoning") or {}
+    parser = None
+    for key in ("2.x-vllm", "2.x-sglang"):
+        found = re.search(r"--reasoning-parser\s+([A-Za-z0-9_.-]+)", str(switches.get(key) or ""))
+        if found:
+            parser = found.group(1)
+            break
+    named = (f"The docs for this model name the reasoning parser {parser}. " if parser else "")
+    flag = f"--reasoning-parser {parser}" if parser else "--reasoning-parser PARSER"
+    return (f"{named}On a model-free NIM the reasoning parser is a server argument you choose "
+            f"({flag}); parser names can differ between engines, so use one the engine in your "
+            f"image supports.{DEPLOY_NOTE}")
 
 
 def _tools_request(ctx: _Context) -> dict[str, Any]:
@@ -1345,9 +1451,12 @@ def _decide_tools(ctx: _Context, check: str) -> dict[str, Any]:
                       sources=ctx.engine_sources("pipeline_parallel_1x"))
     reason = {"yes": "documented", "conflict": "documented_conflict"}.get(value,
                                                                            "documented_by_agent")
-    hint = None if ctx.hosted else _switch_hint(
-        ctx.record, "tools", ctx.generation, ctx.backend, ctx.signals, ctx.engine
-    )
+    if ctx.hosted:
+        hint = None
+    else:
+        hint = (_model_free_tools_hint(ctx) if ctx.model_free else None) or _switch_hint(
+            ctx.record, "tools", ctx.generation, ctx.backend, ctx.signals, ctx.engine
+        )
     request = _tools_request(ctx)
     warnings: list[str] = []
     if conflicts and value == "conflict":
@@ -1438,25 +1547,31 @@ def _decide_reasoning(ctx: _Context, check: str, setup: _Setup) -> dict[str, Any
         return _entry(check, "not_applicable", "out_of_scope", known_issues=issues)
     if na_reason:
         return _entry(check, "not_applicable", na_reason, sources=sources, known_issues=issues)
-    hint = None if ctx.hosted else _switch_hint(
-        ctx.record, "reasoning", ctx.generation, ctx.backend, ctx.signals, ctx.engine
-    )
+    if ctx.hosted:
+        hint = None
+    else:
+        hint = _model_free_reasoning_hint(ctx) if ctx.model_free else _switch_hint(
+            ctx.record, "reasoning", ctx.generation, ctx.backend, ctx.signals, ctx.engine
+        )
     reason = "documented" if ctx.record is not None else "documented_by_agent"
     max_tokens = int(ctx.reasoning.get("max_tokens") or DEFAULT_REASONING_TOKENS)
     if check == "reasoning_on":
         if on is None:
             return _entry(check, "not_applicable", "no_documented_switch", sources=sources,
                           known_issues=issues, hint="Pass --reasoning-on SWITCH from the docs.")
-        if ctx.reasoning.get("parser_default_on") is False and not ctx.signals.get(
-            "reasoning_parser_in_deployment"
+        # A model-free NIM has no model-specific default either: its reasoning parser is a
+        # server argument, so the check needs evidence of one.
+        if (ctx.reasoning.get("parser_default_on") is False or ctx.model_free) and not (
+            ctx.signals.get("reasoning_parser_in_deployment")
         ):
             seen = ctx.signals.get("set_in_deployment") or ctx.signals.get("args_known")
             warnings = [] if seen else [
                 "The deployment's arguments are not visible here, so the reasoning parser "
                 "cannot be confirmed."
             ]
+            extra = {"model_free": True} if ctx.model_free else {}
             return _entry(check, "not_applicable", "not_enabled_in_deployment", sources=sources,
-                          known_issues=issues, hint=hint, warnings=warnings)
+                          known_issues=issues, hint=hint, warnings=warnings, **extra)
         request = {
             "switch": on,
             "sampling": dict(ctx.reasoning.get("sampling_on") or {}),
@@ -1634,6 +1749,7 @@ def decide(
     signals: Mapping[str, Any] | None = None,
     table: Mapping[str, Any] | None = None,
     image: str | None = None,
+    model_free: bool = False,
 ) -> dict[str, Any]:
     """The test plan for a resolved record (from match) or None (no capability record).
 
@@ -1648,11 +1764,23 @@ def decide(
     table: the table the record came from (default: the shipped table), for its engine sources.
     image: the image the NIM runs, when known. A NIM 1.x default_on true holds only for the
     record's own images (own_image); with the image unknown on 1.x, the plan warns.
+    model_free: the NIM runs a model-free image; derived from `image` (model_free_image) when
+    False, so passing True only adds what the caller knows beyond the image. It has no
+    model-specific default, so a missing tool parser is not_applicable (not_enabled_in_deployment),
+    never a fail, the reasoning parser needs evidence in the deployment, and the plan warns once.
     """
     selected = select_checks(checks)
     source_table = table if table is not None else default_table()
+    # The repository name of the image decides (the one rule of model_free_image), so a caller
+    # that passes the image needs no second flag; model_free=True is for a caller that knows.
+    model_free = bool(model_free) or model_free_image(image)
     ctx = _Context(record, source_table, documented, switches, generation, backend, profile,
-                   signals, hosted, image)
+                   signals, hosted, image, model_free)
+    if ctx.model_free and not hosted:
+        ctx.warnings.append(
+            MODEL_FREE_WARNING.format(name=record.get("name") or record.get("id"))
+            if record is not None else MODEL_FREE_NO_RECORD_WARNING
+        )
     if record is None and ctx.documented:
         ctx.warnings.append(
             "No capability record matches this model: only the features passed with "
@@ -1694,6 +1822,7 @@ def decide(
         "override": (record or {}).get("override"),
         "generation": ctx.generation,
         "backend": ctx.backend,
+        "model_free": ctx.model_free,
         "reviewed": source_table.get("reviewed"),
         "checks": entries,
         "warnings": list(dict.fromkeys(ctx.warnings)),

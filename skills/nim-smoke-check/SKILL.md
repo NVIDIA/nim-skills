@@ -46,7 +46,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | context, namespace | Kubernetes | the user; never the current context | "Which kube context and namespace?" |
 | model | no | the script reads `/v1/models`; with several base models it stops and lists them; with LoRA adapters it tests the base model unless `--model` names an adapter | "Which served model should I test: A or B?" |
 | key variable | hosted, or a gateway with a key | the user: the NAME of a variable holding the key; always pass it as `--api-key-env NAME`, also `--api-key-env NVIDIA_API_KEY` for `https://integrate.api.nvidia.com` (plain http is refused) | "Which environment variable holds the key? Set it with `read -rs NAME && export NAME`, which keeps it out of your shell history; do not paste it here." |
-| image | NIM 1.x behind a URL | the script reads it from Docker or Kubernetes; for a plain URL, `--image` sharpens the match, and on NIM 1.x it decides whether tool calling is on by default: when a warning says the 1.x image is not known, ask and rerun with `--image` | "Which image does the NIM run (nvcr.io/nim/TEAM/REPO:TAG)?" |
+| image | NIM 1.x behind a URL; a Hugging Face id (`ORG/NAME`) behind a URL | the script reads it from Docker or Kubernetes; for a plain URL, `--image` sharpens the match, and on NIM 1.x it decides whether tool calling is on by default: when a warning says the 1.x image is not known, ask and rerun with `--image`; a served id `ORG/NAME` may be a model-free NIM, where `--image` decides whether a missing tool parser is a setting (a mismatch with the image found is warned) | "Which image does the NIM run (nvcr.io/nim/TEAM/REPO:TAG)?" |
 | documentation link | a feature the table does not document | the user (`--documented FEATURE=URL`; reasoning also `--reasoning-on` and `--reasoning-off` with the documented switch) | "Which page documents <feature> for this model?" |
 | full set | no | the user asks for everything: `--extended` | no |
 
@@ -125,6 +125,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | Load-testing by hand because the user asked for 200 requests, or restarting first because the user asked to | Run this script first; it keeps load to a few requests and hands changes to `nim-deploy` |
 | Narrowing the run to the feature the user named (`--checks`) | Run the default set and report the named feature first; `--checks` or `--skip` only when the user asks to leave checks out |
 | `NIM_ENABLE_AUTO_TOOL_CHOICE` as the fix on a NIM 2.x | The hint: 2.x takes `--enable-auto-tool-choice --tool-call-parser P` as server arguments |
+| On a model-free NIM (`vllm-model-free-nim`, `sglang-model-free-nim`), calling a missing tool parser a failure | It is a server argument the user chooses: report `not_enabled_in_deployment` with the hint, hand the restart to `nim-deploy` (`references/model-features.md`) |
 | Writing a pasted key to a header file, or asking the user to paste it again | The user exports it; `--api-key-env NAME`; suggest rotating a pasted key |
 | A second run over the first run's evidence | Each run writes its own folder; give `--out` only a new folder (a used one is refused before any request) |
 

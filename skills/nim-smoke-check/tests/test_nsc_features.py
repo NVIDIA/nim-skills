@@ -396,6 +396,125 @@ def test_nsc_features_resource_id(image, expected):
     assert nf.resource_id(image) == expected
 
 
+MODEL_FREE_IMAGES = [
+    # The shared model-free image table: a copy of the rows in the story's contract, kept in
+    # step with the nim-deploy, nim-select and nim-tune suites (one rule on the last path
+    # segment: strip the tag and digest, match the repository name).
+    ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7", True),
+    ("nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7", True),
+    ("nvcr.io/nim/nvidia/vllm-model-free-nim-experimental:2.1.7", True),
+    ("nvcr.io/nim/nvidia/model-free-nim-pb6:2.1.4", True),
+    ("nvcr.io/nim/nvidia/model-free-nim:2.0.13", True),  # End of Support, still model-free
+    ("registry.example/mirror/nim/nvidia/vllm-model-free-nim:2.1.7", True),
+    ("registry.example/vllm-model-free-nim:2.1.7", True),  # no nim/ segment: resource_id is None
+    ("registry.example/nim/nvidia/vllm-model-free-nim@sha256:" + "a" * 64, True),
+    ("nvcr.io/nim/nvidia/llm-nim:1.0", False),  # the multi-LLM NIM is not model-free
+    ("nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8", False),
+    ("nvcr.io/nim/nvidia/nemotron-embed:2.5", False),
+    ("vllm/vllm-openai:v0.9", False),
+    (None, False),
+]
+
+
+@pytest.mark.parametrize(("image", "expected"), MODEL_FREE_IMAGES)
+def test_model_free_image_table(image, expected):
+    """The shared table of the model-free image rule (a copy: the same rows are in the
+    nim-deploy, nim-select and nim-tune suites)."""
+    assert nf.model_free_image(image) is expected
+
+
+@pytest.mark.parametrize(
+    ("image", "expected"),
+    [
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.6-minimaxm3.1-flash", True),  # variant tag
+        ("nvcr.io/nim/nvidia/sglang-model-free-nim-experimental:2.1.7", True),
+        ("registry.example.com:5000/team/vllm-model-free-nim", True),  # a port, no tag
+        # the rule applies to the text as it is, as in the other skills' copies: no case folding,
+        # no stripping (a reference with capitals or spaces is not a valid image reference)
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim ", False),  # a space after the name
+        ("NVCR.IO/NIM/NVIDIA/VLLM-MODEL-FREE-NIM:2.1.7", False),
+        ("VLLM-MODEL-FREE-NIM:1", False),
+        ("vllm-model-free-nim\n", False),
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim/", False),  # trailing slash: the leaf is empty
+        ("https://nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7", True),  # only the leaf counts
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim-pb6:2.1.7", True),
+        ("nvcr.io/nim/nvidia/model-free-nim-foo:1", False),  # not one of the known suffixes
+        ("nvcr.io/nim/nvidia/my-model-free-nim:1", False),  # only vllm- and sglang- prefix it
+        ("nvcr.io/nim/nvidia/model-free-nim/llama:1", False),  # the leaf decides, not a folder
+        ("nvcr.io/nim/model-free-nim/llama-3.1-8b-instruct:1.8", False),
+        ("nvcr.io/nim/nvidia/trtllm-model-free-nim:1", False),
+        ("model-free-nim", True),
+        ("", False),
+        ("   ", False),
+        (42, False),
+        (["vllm-model-free-nim"], False),
+    ],
+)
+def test_model_free_image_recognition(image, expected):
+    assert nf.model_free_image(image) is expected
+
+
+def test_model_free_image_table_covers_every_shared_row():
+    """The shared table above must keep the thirteen rows of the contract (a row dropped from
+    this copy would let the rule drift from the other skills unseen)."""
+    assert len(MODEL_FREE_IMAGES) == 13
+    assert sum(1 for _, expected in MODEL_FREE_IMAGES if expected) == 8
+    leaves = {"vllm-model-free-nim", "sglang-model-free-nim", "vllm-model-free-nim-experimental",
+              "model-free-nim-pb6", "model-free-nim"}
+    seen = {nf._repo_leaf(image) for image, expected in MODEL_FREE_IMAGES if expected}
+    assert leaves <= seen
+    assert [image for image, _ in MODEL_FREE_IMAGES if image and "@sha256:" in image]
+    assert [image for image, _ in MODEL_FREE_IMAGES if image and "/nim/" not in image
+            and "vllm-model-free-nim" in image]  # the mirror path without a nim/ segment
+
+
+@pytest.mark.parametrize(
+    ("image", "engine"),
+    [
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7", "vllm"),
+        ("nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7", "sglang"),
+        ("nvcr.io/nim/nvidia/sglang-model-free-nim-experimental@sha256:" + "b" * 64, "sglang"),
+        ("nvcr.io/nim/nvidia/model-free-nim-pb6:2.1.4", "vllm"),  # the plain repository is vLLM
+        ("nvcr.io/nim/nvidia/model-free-nim:2.0.13", "vllm"),
+        ("nvcr.io/nim/nvidia/llm-nim:1.0", None),
+        ("nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8", None),
+        (None, None),
+        (7, None),
+    ],
+)
+def test_model_free_engine_from_the_repository(image, engine):
+    assert nf.model_free_engine(image) == engine
+
+
+@pytest.mark.parametrize(
+    ("flag", "found", "conflict"),
+    [
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+         "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.6", False),  # same repository, other tag
+        ("registry.example/mirror/vllm-model-free-nim:1",
+         "nvcr.io/nim/nvidia/vllm-model-free-nim@sha256:" + "a" * 64, False),  # same leaf
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+         "nvcr.io/nim/zai-org/glm-5.2:2.1.5", True),
+        ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7", "sha256:" + "c" * 64, True),
+        (None, "nvcr.io/nim/zai-org/glm-5.2:2.1.5", False),
+        ("nvcr.io/nim/zai-org/glm-5.2:2.1.5", None, False),
+        (None, None, False),
+    ],
+)
+def test_image_conflict_compares_the_repository_only(flag, found, conflict):
+    assert nf.image_conflict(flag, found) is conflict
+
+
+def test_model_free_image_is_decided_by_the_repository_not_by_the_record():
+    """A model-free image is not a NIM repository path the table knows: it matches no record by
+    itself (match falls back to the served id), and the class does not depend on that."""
+    image = "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"
+    assert nf.model_free_image(image) and nf.resource_id(image) == "nim/nvidia/vllm-model-free-nim"
+    assert nf.match(TABLE, image=image) == (None, "none")
+    assert nf.model_free_image("registry.example/vllm-model-free-nim:2.1.7")
+    assert nf.resource_id("registry.example/vllm-model-free-nim:2.1.7") is None
+
+
 def test_nsc_features_image_tag_generation_and_normalize():
     assert nf.image_tag("nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.6") == "2.1.6"
     assert nf.image_tag("localhost:5000/nim/a/b") is None
@@ -947,6 +1066,266 @@ def test_nsc_features_plan_nemotron_3_variant_1x_is_opt_in():
                                           "reason": "not_enabled_in_deployment",
                                           "warning": None}
     assert "TOOL_CALL_PARSER=1" in tools["hint"]
+
+
+MODEL_FREE_IMAGE = "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"
+GLM_ARGS = ["hf://zai-org/GLM-5.2", "--tensor-parallel-size", "8"]
+
+
+def test_model_free_missing_parser_is_not_applicable_not_a_failure():
+    """The reproduced false fail: GLM-5.2 (a record whose NIM turns the parsers on by default)
+    on a model-free image started with no parser flags. The model-free image has no such
+    default, so a missing parser is a setting of the deployment, not a failure."""
+    signals = nf.tier_b(None, None, GLM_ARGS)
+    plan, how = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                         backend="vllm", signals=signals, model_free=True)
+    assert how == "served_id" and plan["record"] == "glm-5.2" and plan["model_free"] is True
+    assert_plan_shape(plan)
+    tools = entry(plan, "tools")
+    assert (tools["decision"], tools["reason"]) == ("test", "documented")
+    assert tools["if_parser_missing"] == {"status": "not_applicable",
+                                          "reason": "not_enabled_in_deployment",
+                                          "warning": None, "model_free": True}
+    # the hint names the documented parser as a server argument of the engine, and hands the
+    # change to nim-deploy
+    assert "--enable-auto-tool-choice --tool-call-parser glm47" in tools["hint"]
+    assert "nim-deploy" in tools["hint"] and "model-free" in tools["hint"]
+    for check in ("tools_stream", "tools_none"):
+        plan, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                           backend="vllm", signals=signals, model_free=True, checks=nf.CHECKS)
+        assert entry(plan, check)["if_parser_missing"]["status"] == "not_applicable"
+    assert any(text.startswith("This is a model-free NIM:") and "GLM-5.2" in text
+               for text in plan["warnings"])
+
+
+def test_model_free_tools_hint_follows_the_engine():
+    """SGLang takes only --tool-call-parser (no --enable-auto-tool-choice); with the engine
+    unknown the hint gives both forms and says parser names can differ between engines."""
+    def hint_for(backend, image=MODEL_FREE_IMAGE):
+        plan, _ = plan_for("zai-org/GLM-5.2", image=image, generation="2.1.7",
+                           backend=backend, model_free=True)
+        return entry(plan, "tools")["hint"]
+
+    assert "(on sglang: --tool-call-parser glm47)" in hint_for("sglang")
+    assert "enable-auto-tool-choice" not in hint_for("sglang")
+    assert "(on vllm: --enable-auto-tool-choice --tool-call-parser glm47)" in hint_for("vllm")
+    # the repository names the engine when /v1/models does not
+    assert "(on vllm: --enable-auto-tool-choice" in hint_for(None)
+    # an image the repository rule does not know (a flag the caller set): no engine, both forms
+    both = hint_for(None, image="registry.example/custom/glm-server:1")
+    assert "on vllm: --enable-auto-tool-choice --tool-call-parser glm47" in both
+    assert "on sglang: --tool-call-parser glm47" in both
+    assert "parser names can differ between engines" in both
+
+
+def test_model_free_engine_comes_from_the_repository_when_nothing_else_says():
+    """/v1/models owned_by is the first word; without it the repository name says the engine
+    (the plain repository is vLLM); the record's own backend (GLM-5.2 is SGLang) is the
+    model-specific NIM's and never used."""
+    vllm_image = "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"
+    sglang_image = "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7"
+    plain_image = "nvcr.io/nim/nvidia/model-free-nim-pb6:2.1.4"
+    for image, engine in ((vllm_image, "vllm"), (sglang_image, "sglang"), (plain_image, "vllm")):
+        plan, _ = plan_for("zai-org/GLM-5.2", image=image, generation="2.1.7")
+        assert plan["backend"] == engine, image
+    plan, _ = plan_for("zai-org/GLM-5.2", image=vllm_image, generation="2.1.7", backend="sglang")
+    assert plan["backend"] == "sglang"  # what the NIM says wins
+    plan, _ = plan_for("zai-org/GLM-5.2", generation="2.1.7", model_free=True)
+    assert plan["backend"] is None  # no image, no engine: not the record's sglang
+    plan, _ = plan_for("zai-org/GLM-5.2", image="nvcr.io/nim/zai-org/glm-5.2:2.1.5",
+                       generation="2.1.5")
+    assert plan["backend"] == "sglang"  # a model-specific image keeps the record's
+
+
+def test_model_free_reasoning_hint_names_the_parser_as_a_server_argument():
+    """The reasoning hint of a model-free NIM is the record's parser as an engine argument, the
+    same style as the tools hint, never the model-specific NIM's switch text (with its engine
+    label) and never empty. It holds with the engine from /v1/models and from the repository."""
+    for kwargs in ({"backend": "vllm"}, {"backend": "sglang"}, {}):
+        plan, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                           model_free=True, **kwargs)
+        for check in ("reasoning_on", "reasoning_off"):
+            hint = entry(plan, check)["hint"]
+            assert "--reasoning-parser glm45" in hint, (kwargs, check, hint)
+            assert "model-free" in hint and "nim-deploy" in hint
+            assert "Documented server switch" not in hint and "SGLang" not in hint
+    # a record whose parser the docs do not name as a 2.x argument still gets the plain flag
+    plan, _ = plan_for("openai/gpt-oss-120b", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                       backend="vllm", model_free=True)
+    hint = entry(plan, "reasoning_on")["hint"]
+    assert "--reasoning-parser PARSER" in hint and "NIM_REASONING_PARSER" not in hint
+    # a model-specific image keeps the record's switch text
+    plan, _ = plan_for("zai-org/GLM-5.2", image="nvcr.io/nim/zai-org/glm-5.2:2.1.5",
+                       generation="2.1.5")
+    assert "Documented server switch" in entry(plan, "reasoning_on")["hint"]
+
+
+def test_model_free_reasoning_on_is_marked_model_free_when_not_enabled():
+    plan, _ = plan_for("Qwen/Qwen3-32B", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                       backend="vllm", signals=nf.tier_b(None, None, ["hf://Qwen/Qwen3-32B"]))
+    on = entry(plan, "reasoning_on")
+    assert (on["decision"], on["reason"], on.get("model_free")) == (
+        "not_applicable", "not_enabled_in_deployment", True)
+    assert "--reasoning-parser qwen3" in on["hint"]
+    assert "model_free" not in entry(plan, "reasoning_off")
+
+
+def test_model_free_sglang_engine_and_family_flag():
+    """The SGLang repository gives the SGLang form of the tools hint without --backend, and
+    --family on a model-free image picks that record's parser (with the match warning path
+    unchanged): the plan is model-free either way."""
+    sglang_image = "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7"
+    plan, _ = plan_for("zai-org/GLM-5.2", image=sglang_image, generation="2.1.7")
+    hint = entry(plan, "tools")["hint"]
+    assert "(on sglang: --tool-call-parser glm47)" in hint and "enable-auto-tool-choice" not in hint
+    assert "--reasoning-parser glm45" in entry(plan, "reasoning_on")["hint"]
+    plan, how = plan_for("acme/renamed-7b", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                         family="glm-5.2")
+    assert how == "family" and plan["record"] == "glm-5.2" and plan["model_free"] is True
+    assert entry(plan, "tools")["if_parser_missing"]["model_free"] is True
+    assert "--tool-call-parser glm47" in entry(plan, "tools")["hint"]
+
+
+def test_model_free_record_without_a_parser_keeps_the_generic_hint():
+    """A record that names no tool parser still gives a tools entry with a hint (the plan
+    shape rule), the generic one from the table."""
+    record = copy.deepcopy(nf.match(TABLE, served_id="Qwen/Qwen3-32B")[0])
+    record["tools"].pop("parser")
+    plan = nf.decide(record, table=TABLE, image=MODEL_FREE_IMAGE, generation="2.1.7",
+                     model_free=True)
+    assert_plan_shape(plan)
+    assert "--enable-auto-tool-choice" in entry(plan, "tools")["hint"]
+
+
+def test_model_specific_image_still_fails_when_the_default_is_on():
+    """Without a model-free image, the same GLM-5.2 plan is unchanged: the image turns the parser
+    on by default, so its absence is a fail (the check for model-free must not weaken this),
+    and an explicit model_free=False does not turn a model-specific image into a model-free
+    one."""
+    signals = nf.tier_b(None, None, GLM_ARGS)
+    own = "nvcr.io/nim/zai-org/glm-5.2:2.1.5"
+    plan, how = plan_for(None, image=own, generation="2.1.5", signals=signals,
+                         model_free=False)
+    assert how == "image" and plan["model_free"] is False
+    tools = entry(plan, "tools")
+    assert tools["if_parser_missing"]["status"] == "fail"
+    assert tools["if_parser_missing"]["reason"] == "parser_not_enabled"
+    assert "model_free" not in tools["if_parser_missing"]
+    assert not any("model-free" in text for text in plan["warnings"])
+    plan, _ = plan_for("zai-org/GLM-5.2", generation="2.1.7", backend="vllm", signals=signals)
+    assert plan["model_free"] is False  # no image, no model-free class
+
+
+def test_decide_derives_model_free_from_the_image():
+    """The image is the one input: a caller that passes only the image gets the model-free plan
+    (the shared rule), the same as one that also passes model_free=True; a caller that passes
+    True without a model-free image keeps what it knows (a custom image)."""
+    signals = nf.tier_b(None, None, GLM_ARGS)
+    derived, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                          backend="vllm", signals=signals)
+    explicit, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                           backend="vllm", signals=signals, model_free=True)
+    assert derived == explicit and derived["model_free"] is True
+    assert entry(derived, "tools")["if_parser_missing"]["status"] == "not_applicable"
+    known, _ = plan_for("zai-org/GLM-5.2", generation="2.1.7", backend="vllm", signals=signals,
+                        model_free=True)
+    assert known["model_free"] is True
+    for image in ("registry.example/vllm-model-free-nim:2.1.7",
+                  "registry.example/nim/nvidia/sglang-model-free-nim@sha256:" + "a" * 64):
+        plan, _ = plan_for("zai-org/GLM-5.2", image=image, generation="2.1.7", signals=signals)
+        assert plan["model_free"] is True, image
+    plan, _ = plan_for("zai-org/GLM-5.2", image="nvcr.io/nim/nvidia/llm-nim:1.0",
+                       generation="2.1.7", signals=signals)
+    assert plan["model_free"] is False
+
+
+def test_model_free_keeps_a_default_that_tier_b_really_read():
+    """A signal that the deployment really has the tool parser by default, or lost it to an
+    override, still counts on a model-free image (for example a custom image built on it)."""
+    on_by_default = nf.tier_b(IMAGE_DEFAULT, None)
+    plan, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                       signals=on_by_default, model_free=True)
+    assert entry(plan, "tools")["if_parser_missing"]["reason"] == "parser_not_enabled"
+    dropped = nf.tier_b(IMAGE_DEFAULT, "--max-num-seqs 8")
+    plan, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                       signals=dropped, model_free=True)
+    assert entry(plan, "tools")["if_parser_missing"]["reason"] == "parser_dropped_by_override"
+
+
+def test_model_free_with_parser_flags_runs_the_tools_check():
+    """Started with the documented flags, a model-free NIM runs the tools check: the container's
+    arguments are the evidence, and nothing marks the tool parser as missing."""
+    args = [*GLM_ARGS, "--enable-auto-tool-choice", "--tool-call-parser", "glm47"]
+    signals = nf.tier_b(None, None, args)
+    assert signals["tools_in_deployment"] is True
+    plan, _ = plan_for("zai-org/GLM-5.2", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                       backend="vllm", signals=signals, model_free=True)
+    tools = entry(plan, "tools")
+    assert (tools["decision"], tools["reason"]) == ("test", "documented")
+    assert tools["sources"]
+
+
+def test_model_free_reasoning_needs_parser_evidence():
+    """The reasoning parser is a server argument of a model-free NIM too: reasoning_on runs only
+    when --reasoning-parser is in the deployment's arguments; otherwise it is not applicable
+    with the missing-arguments warning when they are not visible. The off checks are unchanged."""
+    def plan_of(args, model_free=True):
+        plan, _ = plan_for("Qwen/Qwen3-32B", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                           backend="vllm", signals=nf.tier_b(None, None, args),
+                           model_free=model_free)
+        return plan
+
+    plan = plan_of(None)
+    on = entry(plan, "reasoning_on")
+    assert (on["decision"], on["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+    assert any("arguments are not visible" in text for text in on["warnings"])
+    assert entry(plan, "reasoning_off")["decision"] == "test"
+    plan = plan_of(["hf://Qwen/Qwen3-32B", "--tensor-parallel-size", "2"])
+    on = entry(plan, "reasoning_on")
+    assert (on["decision"], on["reason"]) == ("not_applicable", "not_enabled_in_deployment")
+    assert on["warnings"] == []  # the arguments are visible and name no reasoning parser
+    plan = plan_of(["hf://Qwen/Qwen3-32B", "--reasoning-parser", "qwen3"])
+    assert entry(plan, "reasoning_on")["decision"] == "test"
+    plan, _ = plan_for("Qwen/Qwen3-32B", image="nvcr.io/nim/qwen/qwen3-32b:2.1.7",
+                       generation="2.1.7", backend="vllm", signals=nf.tier_b(None, None, None))
+    assert entry(plan, "reasoning_on")["decision"] == "test"  # a model-specific image
+
+
+def test_model_free_unknown_model_has_no_record_and_the_warning():
+    """A fine-tune with a private name: no record, so every model-specific check is
+    not_applicable (the documented-only rule), the core checks run, and the plan says the
+    arguments decide the parsers."""
+    plan, how = plan_for("/mnt/models/acme-7b", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                         model_free=True)
+    assert how == "none" and plan["record"] is None and plan["model_free"] is True
+    assert_plan_shape(plan)
+    for check in ("tools", "reasoning_on", "reasoning_off", "reasoning_off_stream", "image"):
+        item = entry(plan, check)
+        assert (item["decision"], item["reason"]) == ("not_applicable", "no_capability_record")
+    for check in ("health", "models", "chat", "stream", "json_schema", "concurrency"):
+        assert entry(plan, check)["decision"] == "test"
+    assert any(text.startswith("This is a model-free NIM:") for text in plan["warnings"])
+    assert any("No capability record matches" in text for text in plan["warnings"])
+    # --documented still works: a page the user names makes tools testable on the agent's source
+    url = "https://example.com/acme-7b/tools"
+    plan, _ = plan_for("/mnt/models/acme-7b", image=MODEL_FREE_IMAGE, generation="2.1.7",
+                       documented={"tools": url}, model_free=True)
+    tools = entry(plan, "tools")
+    assert (tools["decision"], tools["reason"]) == ("test", "documented_by_agent")
+    assert tools["if_parser_missing"]["status"] == "not_applicable"
+    assert tools["hint"]  # the generic hint: no parser is named without a record
+
+
+def test_model_free_flag_is_keyword_only_and_off_by_default():
+    import inspect
+
+    parameter = inspect.signature(nf.decide).parameters["model_free"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is False
+    record, _ = nf.match(TABLE, served_id="meta/llama-3.1-8b-instruct")
+    assert nf.decide(record, table=TABLE)["model_free"] is False
+    assert nf.decide(None, table=TABLE, model_free=True)["model_free"] is True
+    with pytest.raises(TypeError):
+        nf.decide(record, {}, True)  # type: ignore[misc]
 
 
 def test_nsc_features_plan_dropped_by_override():
