@@ -1335,6 +1335,7 @@ def no_profile_state(
     --engine-model-name and --precision, handed on; `unapplied` the select options given that
     have no profile to act on (a warning each). A CPU architecture the image does not list is
     `image_arch_mismatch`, as for a model-free image."""
+    families.refuse_engine_options(engine, str(info["family"]))
     group = families.usable_group(env)
     assert group is not None  # evaluate() stopped on an environment with no GPU group
     listed = families.arch_clash(

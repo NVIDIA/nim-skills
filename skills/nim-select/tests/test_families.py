@@ -26,6 +26,7 @@ from ns_testkit import (
     cosmos_routes,
     embed_1x_routes,
     embed_routes,
+    family_routes,
     fixture,
     fixture_json,
     lightning_routes,
@@ -614,14 +615,34 @@ def test_arch_clash_is_only_a_known_clash() -> None:
 @pytest.mark.parametrize("command", ["select", "fit"])
 def test_no_profile_state_names_the_options_it_could_not_apply(command: str) -> None:
     extra = ["--tag", "2.5.0"] if command == "fit" else []
-    facts = select(
-        embed_routes(), "nvidia/nemotron-embed", *extra, "--backend", "vllm", "--need-lora",
+    code, flagged, _ = run(
+        embed_routes(), command, "nvidia/nemotron-embed", *extra, "--backend", "vllm", "--need-lora",
         "--max-gpus", "2", "--prefer", "accuracy",
-    )["facts"]  # fmt: skip
+    )  # fmt: skip
+    assert code == 0, flagged
+    plain_code, plain_payload, _ = run(embed_routes(), command, "nvidia/nemotron-embed", *extra)
+    assert plain_code == 0, plain_payload
+    facts, plain = flagged["facts"], plain_payload["facts"]
     for flag in ("--backend", "--need-lora", "--max-gpus", "--prefer"):
         assert [w for w in facts["warnings"] if w.startswith(f"{flag} was not applied")], flag
-    plain = select(embed_routes(), "nvidia/nemotron-embed", *extra)["facts"]
     assert not [w for w in plain["warnings"] if "was not applied" in w]  # --prefer default is silent
+
+
+@pytest.mark.parametrize("command", ["select", "fit"])
+@pytest.mark.parametrize("option", [("--engine-model-name", EMBED_MODEL), ("--precision", "fp16")])
+def test_no_profile_bionemo_refuses_the_retriever_only_options(command: str, option: tuple[str, str]) -> None:
+    """--engine-model-name and --precision are for a NeMo Retriever NIM: a BioNeMo image with no
+    published profiles refuses them (`bad_input`), and without them its hand-off stays valid."""
+    routes = family_routes(("openfold/openfold2", "openfold2", ()))
+    extra = ["--tag", "2.7.0"] if command == "fit" else []
+    code, payload, _ = run(routes, command, "openfold/openfold2", *extra, *option)
+    assert code == 2 and payload["errors"][0]["code"] == "bad_input", payload
+    assert option[0] in payload["errors"][0]["message"] and "NeMo Retriever" in payload["errors"][0]["message"]
+    assert "handoff" not in payload["facts"]
+    code, payload, _ = run(routes, command, "openfold/openfold2", *extra)
+    handoff = payload["facts"]["handoff"]
+    assert (code, handoff["family"], handoff["profile_mode"]) == (0, "bionemo", "automatic")
+    assert handoff["engine_model_name"] is None and handoff["precision"] is None
 
 
 def test_family_is_named_on_the_error_results() -> None:

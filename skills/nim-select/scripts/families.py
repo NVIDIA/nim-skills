@@ -34,6 +34,7 @@ import ns_common as ns
 # The families whose NIMs publish at most a few profiles that differ by precision, not by engine
 # or GPU count: a native NeMo Retriever 2.x image publishes none, BioNeMo mostly one.
 NO_PROFILE_FAMILIES = ("embedding", "reranking", "bionemo")
+RETRIEVER_FAMILIES = ("embedding", "reranking")
 SINGLE_PROFILE_FAMILIES = NO_PROFILE_FAMILIES
 FROZEN_NOTE = "metadata not published; docs or first start are the test"
 NO_PROFILE_REASON = "newest version; the NIM publishes no profile list"
@@ -324,10 +325,19 @@ def arch_clash(host_arch: object, architectures: object) -> str | None:
     return ", ".join(listed)
 
 
-def refuse_engine_options(values: Mapping[str, str | None]) -> None:
-    """The two options apply only to the no-profile state; anywhere else they are `bad_input`."""
+def refuse_engine_options(values: Mapping[str, str | None], family: str | None = None) -> None:
+    """The two options apply only to the no-profile state of a NeMo Retriever NIM; anywhere else
+    they are `bad_input`. `family` is given in the no-profile state: another family than
+    embedding or reranking (BioNeMo) refuses them too."""
     given = [ENGINE_OPTION_NAMES[k] for k, v in values.items() if v is not None]
-    if given:
+    if given and family is not None:
+        if family not in RETRIEVER_FAMILIES:
+            raise ns.ScriptError(
+                "bad_input",
+                f"{' and '.join(given)} apply to a NeMo Retriever NIM, and this is a {family} NIM",
+                ENGINE_OPTIONS_FIX.format(options=" and ".join(given)),
+            )
+    elif given:
         raise ns.ScriptError(
             "bad_input",
             f"{' and '.join(given)} apply to a NIM that publishes no profiles, and this one "

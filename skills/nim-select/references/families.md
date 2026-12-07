@@ -40,9 +40,11 @@ run `resolve` first, never rely on a name from this page.
 | vision-language | the same fields as an LLM, but no image, video or context limit | checked as an LLM; the hand-off is never offered to nim-tune |
 
 The memory a retriever, BioNeMo or vision-language NIM needs is written on its public support
-page, not in the NIM Metadata API (of 23 retrieval and BioNeMo documents read on 2026-12-07 none
-holds a memory figure). `facts.support_page` names the page. The verdict stays `unknown` where
-there is no memory figure; never invent a floor and never quote a number from memory.
+page, and the NIM Metadata API often does not carry it (of 23 retrieval and BioNeMo documents
+read on 2026-12-07 none holds a memory figure; of 11 vision-language documents two do). Use the
+value the script records (`min_vram_per_device_gb`) when it exists. `facts.support_page` names the
+page. The verdict stays `unknown` where there is no memory figure; never invent a floor and never
+quote a number from memory.
 
 The pages (read on 2026-12-07; `facts.support_page` names the one for the NIM, and for a NIM that
 is not in this list the page of its family, or null):
@@ -110,8 +112,9 @@ NIM that publishes profiles. Without them nim-deploy says the NIM default is not
   deployments through the baseline option.
 - The other `facts.handoff` keys of these families: `nim_name` (`ORG/NAME` of the repository),
   `support_state` (`current`, `end_of_support`, `experimental`) and `pull` (`guest`, `needs_login`,
-  `unknown`). A tag that is not a version (`latest`) is handed off as given with a warning
-  (`latest` is not a version), as for any NIM.
+  `unknown`). A tag that is not a version (`latest`) carries a warning (`latest` is not a
+  version): say the profile cannot be pinned and ask the user before the hand-off (hard rule 5 of
+  SKILL.md), as for any NIM. A CND image is never handed off as `latest`.
 
 ## Image choice
 A family that publishes one GPU-agnostic profile (embedding, reranking and BioNeMo) takes the
