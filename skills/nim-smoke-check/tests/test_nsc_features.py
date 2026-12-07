@@ -1186,6 +1186,28 @@ def test_model_free_sglang_engine_and_family_flag():
     assert "--tool-call-parser glm47" in entry(plan, "tools")["hint"]
 
 
+def test_model_free_warning_says_how_the_record_was_found():
+    """The record of a model-free NIM is found by the served id, by the image or by a
+    confirmed --family: the warning names that, and says "the model id" only for an id match."""
+    def warning(plan):
+        return next(t for t in plan["warnings"] if t.startswith("This is a model-free NIM:"))
+
+    record, how = nf.match(TABLE, image=MODEL_FREE_IMAGE, served_id="zai-org/GLM-5.2")
+    assert how == "served_id"
+    plan = nf.decide(record, table=TABLE, image=MODEL_FREE_IMAGE, generation="2.1.7",
+                     matched_by=how)
+    assert "was matched by the model id" in warning(plan)
+    record, how = nf.match(TABLE, served_id="acme/renamed-7b", family="glm-5.2")
+    assert how == "family"
+    plan = nf.decide(record, table=TABLE, image=MODEL_FREE_IMAGE, generation="2.1.7",
+                     matched_by=how)
+    text = warning(plan)
+    assert "was selected with --family" in text and "model id" not in text
+    plan = nf.decide(record, table=TABLE, image=MODEL_FREE_IMAGE, generation="2.1.7",
+                     matched_by="image")
+    assert "was matched by the image" in warning(plan)
+
+
 def test_model_free_record_without_a_parser_keeps_the_generic_hint():
     """A record that names no tool parser still gives a tools entry with a hint (the plan
     shape rule), the generic one from the table."""

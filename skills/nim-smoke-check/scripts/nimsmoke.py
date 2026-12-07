@@ -856,7 +856,7 @@ class Run:
         plan = nf.decide(
             record, checks=selected, hosted=ep.hosted, documented=self.inputs["documented"],
             switches=self.inputs["switches"], generation=nim_version, backend=backend,
-            profile=profile, signals=signals, table=table, image=image,
+            profile=profile, signals=signals, table=table, image=image, matched_by=how,
         )
         plan["warnings"] = list(dict.fromkeys([*image_notes, *plan["warnings"]]))
         self.plan = plan
@@ -1176,7 +1176,7 @@ def cmd_features(args: argparse.Namespace) -> None:
                                family=args.family)
         version = args.version or nf.image_tag(args.image)
         plan = nf.decide(record, checks=nf.CHECKS, generation=version, backend=args.backend,
-                         table=table, image=args.image)
+                         table=table, image=args.image, matched_by=how)
     except nsc.ScriptError as exc:
         fail(exc)
     warnings = list(plan["warnings"])
