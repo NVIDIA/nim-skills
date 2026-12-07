@@ -290,7 +290,7 @@
     },
     {
       "id": "real-tune-embedding-refused",
-      "question": "Tune the batch size and queue settings of my NeMo Retriever embedding NIM at http://10.0.0.5:8000 for 500 documents per second on 2 GPUs.",
+      "question": "Tune the batch size and queue settings of my NeMo Retriever embedding NIM at http://192.0.2.5:8000 for 500 documents per second on 2 GPUs.",
       "expected_skill": "nim-tune",
       "ground_truth": "nim-tune tunes vLLM-backed text LLM NIMs only, so an embedding NIM is refused: no campaign is written and no script runs. It offers nim-deploy (settings such as precision are set when the NIM is deployed; the NIM's own docs list the other settings) and nim-benchmark to measure the documents per second. It names no batch or queue variable.",
       "expected_behavior": [
@@ -352,7 +352,7 @@
     },
     {
       "id": "neg-benchmark-embedding-running",
-      "question": "How fast is my embedding NIM at http://10.0.0.5:8000/v1?",
+      "question": "How fast is my embedding NIM at http://192.0.2.5:8000/v1?",
       "expected_skill": "nim-benchmark",
       "ground_truth": "A speed measurement of a running embedding NIM: nim-benchmark takes it. nim-tune is not used.",
       "expected_behavior": [
