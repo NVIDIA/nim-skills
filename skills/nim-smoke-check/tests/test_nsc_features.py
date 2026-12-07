@@ -701,6 +701,21 @@ def test_nsc_features_status_overrides():
     assert any("End of Support" in w for w in plan["warnings"])
 
 
+def test_a_model_free_nim_is_not_called_end_of_support_for_its_models_record():
+    """An End of Support record belongs to the model's own NIM: a current model-free image is not
+    End of Support because of it; the End of Support repository itself keeps the plain text."""
+    current = "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"
+    plan, _ = plan_for("meta/llama-3.1-405b-instruct", image=current)
+    assert plan["model_free"] is True and plan["record"] is not None
+    text = " ".join(plan["warnings"])
+    assert "This NIM is End of Support" not in text
+    assert "model-specific NIM that is End of Support" in text
+    archived, _ = plan_for("meta/llama-3.1-405b-instruct", image="nvcr.io/nim/nvidia/model-free-nim:2.0.13")
+    assert any(w.startswith("This NIM is End of Support") for w in archived["warnings"])
+    chat, _ = plan_for("meta/llama-3.1-405b-instruct")
+    assert any(w.startswith("This NIM is End of Support") for w in chat["warnings"])
+
+
 def test_nsc_features_overrides_resolve_per_model():
     omni, _ = nf.match(TABLE, served_id="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
     assert omni["kind"] == "vlm" and omni["image"]["documented"] == "yes"

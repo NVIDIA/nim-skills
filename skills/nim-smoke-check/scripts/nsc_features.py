@@ -2350,7 +2350,14 @@ def decide(
             f"({record.get('out_of_scope_reason')}); only health and models run."
         )
     elif record.get("status") == "eos":
-        ctx.warnings.append("This NIM is End of Support; its sources are archived docs.")
+        if ctx.model_free and _repo_leaf(ctx.target_image) != "model-free-nim":
+            # the record is the model's own NIM, which is End of Support; this image is not
+            ctx.warnings.append(
+                "The record of this model rests on the archived documents of a model-specific "
+                "NIM that is End of Support; this says nothing about the model-free image."
+            )
+        else:
+            ctx.warnings.append("This NIM is End of Support; its sources are archived docs.")
     if (record is not None and record.get("status") != "out_of_scope" and not hosted
             and ctx.llm_1x and ctx.target_image is None):
         ctx.warnings.append(IMAGE_UNKNOWN_1X)
