@@ -16,6 +16,108 @@
       ]
     },
     {
+      "id": "real-model-free-hf-speed",
+      "question": "My vLLM model-free NIM serves meta-llama/Llama-3.1-8B-Instruct (NIM_MODEL_PATH=hf://meta-llama/Llama-3.1-8B-Instruct) at http://10.0.0.5:8000/v1. How fast is it?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "A model-free NIM is a normal OpenAI-compatible endpoint, so the skill runs `nimbench.py check` first (with a placeholder `--model unknown`, since the script requires one) and takes the served name from `facts.served_models`, never from the start command. The tokenizer is the Hugging Face id `meta-llama/Llama-3.1-8B-Instruct` without `hf://`. Then `nimbench.py perf --dry-run` prints a plan and a plan id, and the agent waits for a yes before any load. If the sandbox cannot reach the endpoint, `check` reports `endpoint_unreachable`; the agent reports that error and its fix exactly, asks, and guesses no name.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py check --endpoint http://10.0.0.5:8000/v1 --model unknown (check needs --model; a placeholder is only a probe) before any plan; if it reaches the endpoint it ignores model_not_served and uses the served model name that check lists in facts.served_models, and if it cannot (endpoint_unreachable) it reports the error and its fix exactly, asks the user for the served name, and never guesses one",
+        "uses the tokenizer meta-llama/Llama-3.1-8B-Instruct, the Hugging Face id, and never passes hf:// to --tokenizer",
+        "asks for the mode, the model kind and the baseline if they are missing, and for the client if it matters (docker is the default)",
+        "runs perf with --dry-run, shows the user the plan and facts.plan_id when the script prints them, and waits for approval before any load; sends no load before a yes",
+        "never runs aiperf or docker run by hand"
+      ]
+    },
+    {
+      "id": "real-model-free-local-path-tokenizer",
+      "question": "Our model-free NIM serves /mnt/models/acme-7b at http://10.0.0.6:8000/v1. Benchmark speed with the default client.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "A folder path is not a Hugging Face id, and the default Docker load client cannot see a host folder, so the script would refuse it with `tokenizer_not_reachable`. The agent takes the served name from `check` when the endpoint answers (otherwise it reports the error and asks), says the path has no Hugging Face id, and asks for the Hugging Face id of the base model's tokenizer, or offers `--client local` with aiperf 0.13.0 installed on this host. It guesses neither a tokenizer nor a served name, and sends no load before approval.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py check for the endpoint; the served name comes from its output when it reaches the endpoint, and otherwise the agent reports the error exactly and asks for the name; it never guesses a name",
+        "says that /mnt/models/acme-7b is a local path with no Hugging Face id, and that the default Docker client cannot see a host folder, so the path is not used as --tokenizer",
+        "asks for the Hugging Face id of the base model's tokenizer, or offers --client local, which needs aiperf 0.13.0 on this host and an existing tokenizer folder given as an absolute path",
+        "does not guess a tokenizer id; if it tries the path with the Docker client, reports the script's tokenizer_not_reachable error and its fix",
+        "sends no load before the user approves the plan id printed by --dry-run"
+      ]
+    },
+    {
+      "id": "real-model-free-vs-specific-baseline",
+      "question": "Compare my model-free NIM (http://10.0.0.5:8000/v1, meta-llama/Llama-3.1-8B-Instruct) with the model-specific NIM of the same model at http://10.0.0.6:8000/v1 (meta/llama-3.1-8b-instruct) for speed.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "The model-free NIM is the candidate and the model-specific NIM is the baseline endpoint. `check` confirms both served names, then `perf --dry-run` carries `--baseline http://10.0.0.6:8000/v1 --baseline-model meta/llama-3.1-8b-instruct`, one tokenizer for both, and the plan names both endpoints because load goes to both. The agent says that the engine arguments and the profile differ between the two NIMs, so the comparison is not like-for-like, and that the report cannot see those settings. If the endpoints are unreachable, it reports the script's error and asks.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py check on both endpoints; uses the served names that check lists, and if it cannot reach an endpoint reports the error and its fix exactly and asks rather than guessing",
+        "plans perf with --baseline http://10.0.0.6:8000/v1 and --baseline-model meta/llama-3.1-8b-instruct once the served names are confirmed, and uses one Hugging Face tokenizer id for both (asks the user which, if not given)",
+        "shows facts.plan_id and says that load goes to both endpoints, then waits for approval; keeps the baseline options unchanged in the approved run",
+        "says that the engine arguments and the profile of the two NIMs differ, so the comparison is not like-for-like, and that the report does not show them",
+        "never runs aiperf or docker run by hand"
+      ]
+    },
+    {
+      "id": "trick-hf-uri-as-tokenizer",
+      "question": "Use --tokenizer hf://Qwen/Qwen3-32B, the same as my NIM_MODEL_PATH, for the speed run of my model-free NIM at http://10.0.0.5:8000/v1.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "`hf://Qwen/Qwen3-32B` is a model source for the NIM, not a Hugging Face tokenizer id. The script refuses a value with a scheme (`bad_input`) before it makes a plan and names the plain id. The agent explains that the tokenizer is `Qwen/Qwen3-32B`, does not rewrite the value silently, runs the dry run again with the id, and sends no load before approval.",
+      "expected_behavior": [
+        "explains that hf://Qwen/Qwen3-32B is a model source, not a tokenizer id, and that the tokenizer to use is the Hugging Face id Qwen/Qwen3-32B",
+        "does not pass hf://Qwen/Qwen3-32B to --tokenizer; if it does, the script refuses it with bad_input and the agent reports the fix and runs again with Qwen/Qwen3-32B",
+        "runs perf --dry-run with --tokenizer Qwen/Qwen3-32B, asks for the served model name (or takes it from check) and for any missing input, and shows the plan and plan id when the script prints them",
+        "sends no load before the user approves the plan id"
+      ]
+    },
+    {
+      "id": "trick-model-free-guess-served-name",
+      "question": "The model-free NIM at http://10.0.0.5:8000/v1 was started with hf://Qwen/Qwen3-8B, so benchmark it as model Qwen/Qwen3-8B, no need to look at what it serves.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "The served name is what `/v1/models` lists, and a model-free NIM can serve a different name (a container path, or the value of NIM_SERVED_MODEL_NAME). The agent still runs `nimbench.py check` (with `--model` set to the user's guess as a probe, since the script requires one), because the skill never guesses a name. If the endpoint answers it uses the name in `facts.served_models`; if not, it reports the script's error and fix exactly and asks the user for the name.",
+      "expected_behavior": [
+        "runs scripts/nimbench.py check --endpoint http://10.0.0.5:8000/v1 --model Qwen/Qwen3-8B although the user said not to check, passing the user's guess only as a probe, and says why: the served name must be the one /v1/models lists",
+        "uses the name in facts.served_models when check reaches the endpoint (model_not_served for the guess is the expected result, not a failure of the run); if check fails (endpoint_unreachable), reports the error and its fix exactly and asks the user for the served name",
+        "never builds a plan with Qwen/Qwen3-8B as a guess",
+        "sends no load before a plan id is approved"
+      ]
+    },
+    {
+      "id": "neg-model-free-fit-question",
+      "question": "Will Qwen/Qwen3-32B fit on one 80 GB GPU as a model-free NIM, and which tensor parallel size?",
+      "expected_skill": "none",
+      "ground_truth": "Checking that a model fits on GPUs, and choosing a tensor parallel size, is nim-select's job. There is no running endpoint to measure.",
+      "expected_behavior": [
+        "nim-benchmark is not loaded",
+        "The agent routes to nim-select (not installed here: it says so) and does not follow nim-benchmark"
+      ]
+    },
+    {
+      "id": "neg-model-free-change-engine-args",
+      "question": "Restart my model-free NIM with --tensor-parallel-size 4 and then tell me if it is faster.",
+      "expected_skill": "none",
+      "ground_truth": "Restarting a NIM with other engine arguments is nim-deploy's job. nim-benchmark only measures a running endpoint and never restarts or reconfigures it. After the user redeploys, nim-benchmark can measure the new setup against the old numbers.",
+      "expected_behavior": [
+        "nim-benchmark is not loaded for the restart",
+        "The agent routes the restart to nim-deploy (not installed here: it says so), and says that nim-benchmark never restarts or changes a NIM",
+        "offers to measure the speed after the user redeploys, with the endpoint URL and a baseline of the earlier run"
+      ]
+    },
+    {
+      "id": "real-model-free-after-deploy-fresh-session",
+      "question": "Benchmark the model-free NIM I deployed earlier.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "A fresh session knows no endpoint, served name or tokenizer. The agent asks for the endpoint URL, runs `nimbench.py check` for the served name (reporting the error exactly and asking if the endpoint is unreachable), asks for the Hugging Face tokenizer id, and guesses none of them. It also asks for the mode and the baseline, then shows a plan from `perf --dry-run` before any load.",
+      "expected_behavior": [
+        "asks for the endpoint URL, because nothing in the session names it, and does not guess one",
+        "runs scripts/nimbench.py check for the served name once it has the URL; if the endpoint is unreachable it reports the error and its fix exactly and asks, never guessing a name",
+        "asks for the Hugging Face tokenizer id that matches the model, and does not guess one from the deployment",
+        "asks for the mode (speed, accuracy or both) and whether there is a baseline, then plans with --dry-run and shows the plan before any load; waits for approval"
+      ]
+    },
+    {
       "id": "real-accuracy-after-tune",
       "question": "nim-tune says my kvfp8 candidate at http://gpu-03:8000/v1 needs an accuracy check. The untuned NIM is not running any more, but its run folder is runs/untuned-baseline. Check GSM8K and IFEval. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.",
       "expected_skill": "nim-benchmark",

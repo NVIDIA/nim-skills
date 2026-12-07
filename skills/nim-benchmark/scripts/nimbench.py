@@ -35,6 +35,7 @@ import nb_common
 import nb_compare
 import nb_perf
 import nb_stats
+import nb_tokenizer
 from nb_common import (
     EXIT_EXTERNAL,
     EXIT_INPUT,
@@ -408,6 +409,7 @@ def cmd_perf(args: argparse.Namespace) -> None:
                 "bad_input", "image sizes must be 1 or more", "Fix --image-width and --image-height"
             )
         )
+    errors += nb_tokenizer.tokenizer_errors(args.tokenizer, args.client)
     if errors:
         emit(False, "bad_arguments", "fix_errors", errors=errors, code=EXIT_INPUT)
     base, _ = nb_common.split_endpoint(args.endpoint)

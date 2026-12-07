@@ -46,7 +46,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | mode | yes | the user: speed (`perf`), accuracy (`accuracy`) or both | "Speed, accuracy, or both?" |
 | model kind | yes | the user: a text model, or a vision-language model (VLM) that reads images | "Does the model read images?" |
 | baseline | no | the user: another endpoint URL, or a finished run folder | "Do you have a baseline to compare against?" |
-| tokenizer | `perf` | the user, a Hugging Face id that matches the model | "Which tokenizer matches the model?" |
+| tokenizer | `perf` | the user, a Hugging Face id that matches the model (for `hf://org/model` that is `org/model`, never `hf://`); `--client local` also takes an absolute folder | "Which tokenizer matches the model?" |
 | client | `perf` | `docker` (default), `local` (aiperf on this host) or `kubernetes` (a pod that has aiperf) | "Where may the load client run?" |
 | images | VLM `perf` | the user: images per request, and their size (default 512 x 512) | "How many images per request, and how large?" |
 | judge | VLM `accuracy` | the user: the URL and served name of a judge model that is not the model measured | "Which model should judge the answers? It sees the prompts, images and answers." |
@@ -130,3 +130,4 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 - Read `references/perf.md` for performance mode: loads, clients, the AIPerf bugs and the error codes.
 - Read `references/accuracy.md` for accuracy mode: test sets, the Gym image, verdict maths and the error codes.
 - Read `references/hook.md` when installing the skill, or when the guard denied a command.
+- Read `references/perf.md` "Model-free NIM" when the NIM serves a Hugging Face model or a local folder.
