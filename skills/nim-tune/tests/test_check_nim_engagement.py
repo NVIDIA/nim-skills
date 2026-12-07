@@ -1060,3 +1060,13 @@ def test_a_four_character_value_of_a_secret_named_variable_is_still_masked(
     code, out = check(tmp_path, pod([], env), line, "--env", "NIM_TENSOR_PARALLEL_SIZE=2")
     assert code == 0 and out["state"] == "engaged", out
     assert short not in json.dumps(out)
+
+
+def test_a_positional_model_is_not_found_in_the_launch_line(tmp_path: Path) -> None:
+    # why run_campaign refuses a model given as the first argument of a model-free NIM: the
+    # engine is launched on a temporary copy, so the source never shows and no setting of a
+    # candidate that carries it can be proved to have engaged
+    spec = pod(["hf://org/m", "--tensor-parallel-size", "2"], [])
+    code, out = check(tmp_path, spec, LAUNCH + "\n", "--arg", "hf://org/m")
+    assert out["state"] != "engaged" and code != 0, out
+    assert "hf://org/m" not in LAUNCH

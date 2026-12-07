@@ -154,6 +154,7 @@ def setup(tmp: Path, **over: Any) -> tuple[Path, dict[str, str]]:
             "gpus": "2,3",
             "env": {"NIM_MODEL_PATH": "hf://org/m", "NIM_SERVED_MODEL_NAME": "m"},
             "env_from_host": ["NGC_API_KEY"],
+            "allow_cold_start": True,  # a model-free NIM with a remote model and no cache_dir
         },
         "workload": {"model": "m", "tokenizer": "org/m", "concurrency": [8, 32], "repeats": 3},
         "candidates": [

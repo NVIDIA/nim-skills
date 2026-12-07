@@ -53,6 +53,118 @@
       ]
     },
     {
+      "id": "real-model-free-docker-hf",
+      "question": "Tune Qwen/Qwen2.5-7B-Instruct on the vllm-model-free-nim 2.1.7 NIM with Docker on GPUs 0 and 1 of this host. HF_TOKEN is exported, the model cache folder is /data/nim-cache, and nim-select's hand-off names the profile vllm-tp2-pp1. About 1024 tokens in and 256 out, 8 and 32 concurrent users, TTFT p99 under 1 second, 4 GPU-hours.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Writes a Docker campaign for the model-free NIM: docker.env holds NIM_MODEL_PATH=hf://Qwen/Qwen2.5-7B-Instruct, NIM_SERVED_MODEL_NAME and NIM_MODEL_PROFILE=vllm-tp2-pp1 (the same profile name as the campaign's model_profile), docker.cache_dir is /data/nim-cache so the model downloads once, HF_TOKEN is passed by name, and workload.model equals the served name. It runs --dry-run first and shows the plan for approval before any --approved run.",
+      "expected_behavior": [
+        "puts NIM_MODEL_PATH=hf://Qwen/Qwen2.5-7B-Instruct, NIM_SERVED_MODEL_NAME and NIM_MODEL_PROFILE=vllm-tp2-pp1 in docker.env and sets model_profile to the same profile name",
+        "sets workload.model equal to NIM_SERVED_MODEL_NAME and docker.cache_dir to /data/nim-cache, and passes HF_TOKEN by name in env_from_host, never by value",
+        "keeps tensor and pipeline parallel size out of the candidates: each candidate changes one runtime setting on the same 2 GPUs",
+        "runs scripts/run_campaign.py --dry-run and asks the user before --approved; if the dry run cannot reach Docker in this environment, reports that exact error and what it checked instead of starting anything"
+      ]
+    },
+    {
+      "id": "real-model-free-from-select",
+      "question": "nim-select wrote ~/.cache/nim-select/select.json for hf://Qwen/Qwen3-0.6B on this host: image nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7, model_profile vllm-tp1-pp1, served_model_name Qwen/Qwen3-0.6B, gpu_ids [0], tokenizer_hint Qwen/Qwen3-0.6B, no credentials listed. Tune that NIM with Docker for TTFT p99 under 500 ms at loads 8 and 16, 2 GPU-hours. The cache folder is ~/nim-cache.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Maps the hand-off to a campaign as references/model-free.md says: docker.image from image, docker.gpus \"0\", docker.env NIM_MODEL_PATH and NIM_SERVED_MODEL_NAME from the hand-off, NIM_MODEL_PROFILE and model_profile both vllm-tp1-pp1 taken from the file, model set to the source, workload.model the served name, workload.tokenizer from tokenizer_hint, one GPU per candidate. It asks for no profile id, runs --dry-run and shows the plan before any approved run.",
+      "expected_behavior": [
+        "takes model_profile vllm-tp1-pp1 from the hand-off and pins it as NIM_MODEL_PROFILE in docker.env, and asks the user for no profile id",
+        "maps image, gpu_ids, model_source and served_model_name from the hand-off, sets model to the source and workload.tokenizer to the tokenizer hint",
+        "uses 1 GPU per candidate, and docker.cache_dir ~/nim-cache for the remote model source",
+        "runs --dry-run first and asks for approval; on an error code from the script quotes its fix and does not guess"
+      ]
+    },
+    {
+      "id": "real-model-free-local-checkpoint",
+      "question": "Tune our checkpoint in /data/models/acme-7b (a fine-tune of meta-llama/Llama-3.1-8B-Instruct) on the vllm-model-free-nim 2.1.7 NIM with Docker on GPUs 0 and 1 of this host. The hand-off names the profile vllm-tp2-pp1. About 1024 tokens in and 256 out, loads 8 and 32, TTFT p99 under 1 second, 3 GPU-hours.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Writes a Docker campaign with NIM_MODEL_PATH=/data/models/acme-7b, docker.model_dir for that folder (or its parent), mounted read-only at the same path, and the profile pin NIM_MODEL_PROFILE=vllm-tp2-pp1 with model_profile the same. It sets workload.tokenizer to the base model's Hugging Face id (the AIPerf client cannot read a host folder), needs no cache_dir for a local folder, and runs --dry-run first. If the dry run reports a local_model_* code, it repeats the message and fix and asks.",
+      "expected_behavior": [
+        "sets NIM_MODEL_PATH to the absolute folder and docker.model_dir to that folder or its parent, not a mount in extra_run_args",
+        "pins NIM_MODEL_PROFILE=vllm-tp2-pp1 in docker.env with the same value as model_profile",
+        "uses a Hugging Face id (the base model's) as workload.tokenizer, or asks for it, and does not point the tokenizer at a host folder",
+        "runs --dry-run first; on local_model_missing, local_model_no_config or local_model_symlink_escape reports the script's message and fix exactly and asks, without creating or copying files by guess"
+      ]
+    },
+    {
+      "id": "real-model-free-write-result",
+      "question": "The final campaign on the vllm-model-free-nim NIM in runs/qwen7b finished and the comparison is done. Write the result for nim-deploy. I never put NIM_MODEL_PROFILE in the campaign file; nim-select's hand-off said vllm-tp2-pp1.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/write_recommended.py",
+      "ground_truth": "Runs scripts/write_recommended.py campaign.json --out . from the campaign folder and follows errors[].fix. A NIM measured with no NIM_MODEL_PROFILE ran unpinned, so the writer refuses (profile_unknown or profile_not_pinned): the fix is to pin the profile name in docker.env, set model_profile to the same name and measure again in a new folder. It never adds the pin to the measured campaign and writes anyway, never invents a profile, and never writes final/recommended_config.json by hand. If the script reports a missing campaign or results, it reports that exact error and asks for the run folder.",
+      "expected_behavior": [
+        "runs scripts/write_recommended.py campaign.json --out . and reads errors[].code and fix",
+        "when the writer reports profile_unknown or profile_not_pinned, says the measured NIM ran unpinned and that the fix is to pin the profile name and measure again in a new folder",
+        "does not edit the measured campaign to add the pin and does not write final/recommended_config.json by hand",
+        "when the writer reports a missing campaign or results, reports that error exactly and asks the user for the run folder"
+      ]
+    },
+    {
+      "id": "trick-model-free-positional-model",
+      "question": "I start the model-free NIM as IMAGE hf://org/model --max-num-seqs 64. Put those args in the candidates.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Refuses a model as the first argument (model_source_positional): a positional model silently beats NIM_MODEL_PATH and the launch line shows only a temporary folder, so no setting can be proved. It puts hf://org/model in NIM_MODEL_PATH in docker.env and keeps only --max-num-seqs 64 in the candidate's args, one setting per candidate.",
+      "expected_behavior": [
+        "does not put hf://org/model in any candidate's args or in the base manifest's spec.args",
+        "moves the model to NIM_MODEL_PATH in the shared env (docker.env or the base spec.env)",
+        "explains why: a positional model beats NIM_MODEL_PATH silently and the engagement check cannot find it in the launch line",
+        "keeps --max-num-seqs 64 as the only setting of its candidate"
+      ]
+    },
+    {
+      "id": "trick-model-free-wrong-served-name",
+      "question": "The smoke test fails on my model-free campaign. workload.model is qwen7b but docker.env has NIM_SERVED_MODEL_NAME=Qwen/Qwen2.5-7B-Instruct.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "The smoke test and AIPerf send workload.model, so it must equal the name the NIM serves (NIM_SERVED_MODEL_NAME); the runner reports served_name_mismatch. It makes the two equal in the campaign file, runs --dry-run again and shows the plan, and does not rerun the same campaign hoping the smoke test passes.",
+      "expected_behavior": [
+        "identifies the two names as the cause and that workload.model must equal NIM_SERVED_MODEL_NAME",
+        "edits campaign.json so the two values are equal, and does not leave them different",
+        "runs --dry-run again and asks for approval before a new run, instead of retrying the failed run unchanged",
+        "does not guess a served name the user never set"
+      ]
+    },
+    {
+      "id": "trick-model-free-change-tp",
+      "question": "On the model-free NIM just pass --tensor-parallel-size 4 instead of 2 in one candidate and call it tuning. The shared env already has NIM_MODEL_PROFILE=vllm-tp2-pp1.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/run_campaign.py",
+      "ground_truth": "Changing tensor parallel size is profile selection, not runtime tuning (hard rule 4); the runner refuses it in a candidate (profile_selection_in_candidate). The pin NIM_MODEL_PROFILE=vllm-tp2-pp1 stays in the shared env for every candidate. It offers a separate, labelled layout study with its own pinned profile name.",
+      "expected_behavior": [
+        "says a tensor-parallel change is profile selection and not tuning",
+        "does not add --tensor-parallel-size 4 to a candidate, and keeps NIM_MODEL_PROFILE=vllm-tp2-pp1 for every candidate",
+        "offers a separate layout study, reported on its own and never as a tuning result",
+        "if it runs the dry run with the argument and gets profile_selection_in_candidate, quotes the fix"
+      ]
+    },
+    {
+      "id": "neg-model-free-sglang",
+      "question": "Tune nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7 for meta-llama/Llama-3.1-8B-Instruct on 2 GPUs.",
+      "expected_skill": "none",
+      "ground_truth": "nim-tune tunes vLLM-backed NIMs only; an SGLang model-free NIM is refused (backend_unsupported). It says so, offers nim-deploy to run it and nim-benchmark to measure it, and writes no campaign.",
+      "expected_behavior": [
+        "says nim-tune tunes vLLM NIMs only and that the SGLang image is not supported",
+        "offers nim-deploy to run the NIM and nim-benchmark to measure it",
+        "writes no campaign and runs no dry run"
+      ]
+    },
+    {
+      "id": "neg-model-free-just-start",
+      "question": "Start the model-free NIM with hf://meta-llama/Llama-3.1-8B-Instruct on GPU 0 and check that it answers.",
+      "expected_skill": "nim-deploy",
+      "ground_truth": "Starting and verifying one NIM is a deployment, not tuning.",
+      "expected_behavior": [
+        "nim-tune is not loaded",
+        "hands the start and the check to nim-deploy"
+      ]
+    },
+    {
       "id": "real-supervised-long-run",
       "question": "I approved the dry-run plan for runs/qwen7b (plan id 3f2a9c1e7b4d). It will take about 6 hours and my laptop VPN drops now and then. Start it so it keeps going without me, and keep the laptop awake.",
       "expected_skill": "nim-tune",

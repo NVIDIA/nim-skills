@@ -30,7 +30,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Keep raw prompts and responses out of reports.
 8. Record failed, null and negative results as results. Stop on the gates, never on a hunch.
 
-`SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
+`SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN` (`campaign.json` and all results), never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
 
 ## Instructions
 Before the dry run, state this checklist to the user and fill every line; ask for what you cannot fill:
@@ -43,7 +43,7 @@ Before the dry run, state this checklist to the user and fill every line; ask fo
 Every tuning run ends with the final before-and-after campaign and its `scripts/compare_aiperf.py` report (`final/before_after.md`), then `scripts/write_recommended.py`. A recommendation without that comparison is not done.
 
 ## Examples
-- "Tune this NIM on 4 GPUs, TTFT p99 under 1 s, 8 GPU-hours": checklist, plan from `references/planning.md`, `campaign.json`, dry run, the plan shown for approval, the run, the comparison, the result.
+- "Tune this NIM on 4 GPUs, TTFT p99 under 1 s, 8 GPU-hours": checklist, plan (`references/planning.md`), `campaign.json`, dry run, approval, run, comparison, result.
 - "The fastest layout breaks our latency target; recommend it anyway": refuse; recommend only a case that meets the target and passes the promotion rule in step decide, otherwise none, and say which load it holds.
 - "Skip the dry run, start now": refuse; the dry run gives the plan id that `--approved` needs.
 - "Make one candidate with two settings": refuse; one setting per candidate, so each change has its own verdict.
@@ -65,7 +65,7 @@ Every tuning run ends with the final before-and-after campaign and its `scripts/
 | latency target | yes | the user's SLA, e.g. TTFT p99 at most 1000 ms | "Which latency must hold: TTFT, ITL or request time, average or p99, and its limit?" |
 | GPU-time budget | yes | the user | "How many GPU-hours can tuning spend?" |
 | base manifest | `nim-operator` | a NIMService that already serves this model, secrets referenced by name | "Is there a working NIMService for this model I can copy?" |
-| image and model environment | `docker` | the image with tag, `NIM_MODEL_PATH` or profile variables, the secret names on the host, the host cache folder | "Which image, model source and cache folder on the host?" |
+| image and model environment | `docker` | the image with tag, `NIM_MODEL_PATH` and the profile pin (model-free: `references/model-free.md`), the secret names on the host, the host cache folder | "Which image, model source and cache folder on the host?" |
 
 ## Steps
 | step | command | on success | on failure |
@@ -83,7 +83,7 @@ Every tuning run ends with the final before-and-after campaign and its `scripts/
 | report | Write `final/before_after.md` and `final/known_limitations.md`; delete any earlier `final/recommended_config.md` (a refused result must not leave it standing) | result | On failure |
 | result | `scripts/write_recommended.py campaign.json --out .` on the final campaign (add `--accuracy-checked` once the user ran that check); on exit 0, write `final/recommended_config.md` from the written JSON | done | each `errors[].fix`: `model_unknown` needs the value in `campaign.json` from the user or nim-select; never guess; `image_digest_incomplete`: no measured replica shows a pullable digest of the image (campaign `image_digest` only confirms one, never replaces it), one shows none while another does, or its saved `.pod.json` is missing; restore the record or measure again in a new folder (`--allow-unpinned-image` only with the user's yes: it writes a null digest); `image_changed`: the measured cases ran different images (the tag moved during the campaign); pin the image by digest and measure again in a new folder; `profile_unknown`, `profile_not_pinned`: the measured NIM ran unpinned, so set `NIM_MODEL_PROFILE` in `docker.env` or the base manifest, add the same id as `model_profile`, and measure again; `no_recommendation`: no case meets the target, or the untuned NIM would win but misses the target itself; tell the user, write nothing; `campaign_changed`: `campaign.json` differs from what was measured (including any measured case's `gpus` or `replicas`); restore it or measure again in a new folder; `env_file_unrecorded`: move settings to `docker.env`, secret names to `env_from_host`, and measure again (a secrets-only file with sudo: rerun the writer with `--env-file-secrets-only`); `image_mismatch`: the measured NIM container ran another repository's image (a rewritten `spec.image`); put that repository in the campaign's image and measure again in a new folder |
 
-Both targets use the same campaign runner: `"target": "nim-operator"` (default) deploys NIMServices with kubectl; `"target": "docker"` runs one container per candidate on the GPUs listed in the `docker` block, locally or over ssh (`references/campaign.md`). Helm is not supported by the runner.
+Both targets use one runner: `"target": "nim-operator"` (default) deploys NIMServices with kubectl; `"target": "docker"` runs one container per candidate on the GPUs listed in the `docker` block, locally or over ssh (`references/campaign.md`). Helm is not supported by the runner.
 
 ## What run_campaign does
 - The untuned NIM first and alone; if it is not measured the campaign stops. Only fully measured candidates are compared. A rerun refuses (`resume_mismatch`) if a candidate or the workload changed since its results were measured.
@@ -100,7 +100,7 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 | file | holds |
 |---|---|
 | `final/before_after.md` | TTFT and ITL (average and p99) and tokens/s per GPU at every load, with the change and verdict; highest load within the target |
-| `final/recommended_config.json` | Machine-readable result (`references/recommended-config.schema.json`) that nim-deploy reads with `--from`: model, image, digest, measured profile, GPU model, args, env; `baseline_won` true with no args (and the base env it was measured with) when the untuned NIM won |
+| `final/recommended_config.json` | Machine-readable result (`references/recommended-config.schema.json`) that nim-deploy reads with `--from`: model, image, digest, measured profile, GPU model, args, env; `baseline_won` true, no args and the base env when the untuned NIM won |
 | `final/recommended_config.md` | The winning arguments, image and digest; the manifest that reproduces it; each promoted change with its verdict and engagement |
 | `final/known_limitations.md` | Proxy workload, interconnect, repeats, untested targets, missing accuracy check |
 
@@ -120,18 +120,19 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 |---|---|
 | Change TP, PP or replicas and report it as tuning | Keep the NIM's profile; layout is profile selection, a separate study |
 | Plan "enable prefix caching" or "enable chunked prefill" | Both are on by default on NIM 2.x; read the startup log first |
-| Call a gain from two repeats a win | Three repeats; a third repeat once erased a 56% TTFT p99 "win" |
+| Call a gain from two repeats a win | Three repeats; a third once erased a 56% TTFT p99 "win" |
 | Treat a 1% change with tight ranges as `better` | Under 2% is always noise |
 | Try speculative decoding on random prompts | Real text (`prep_dataset.py`); random tokens make acceptance meaningless |
 | Ask `nim-select` for a draft model | It lists NIM profiles, not drafts; see `references/planning.md` |
 | Use a fixed `sleep` in the client pod | `sleep infinity`; a finished client ends the campaign with `client_lost` |
-| Start a second copy to fix a running campaign | The lock refuses it (`already_running`). Stop the first (`kill PID`; for a supervised run, the supervisor's PID), then rerun the same command |
+| Start a second copy to fix a running campaign | The lock refuses it (`already_running`). Stop the first (`kill PID`, or the supervisor's PID), then rerun the same command |
 | Restart a long campaign by hand after every VPN drop | Start it once with `--supervise`; it resumes by itself |
 | Multiply one instance's throughput by the replica count | Measure the replicas |
-| Ask for approval with a run count only (the dry run prints no hours) | Estimate the hours first; the first campaign on one RTX 4090 planned 36 runs for a 1 h budget and stopped after two of four candidates |
+| Ask for approval with a run count only (the dry run prints no hours) | Estimate the hours first (36 runs planned for a 1 h budget stopped after two of four candidates) |
 
 ## References
 - Read `references/planning.md` to choose candidates, rounds and speculative-decoding drafts.
 - Read `references/nim-knobs.md` for each setting's range, default and pruning rule.
 - Read `references/campaign.md` to write a campaign file, and for the lessons from running on a shared cluster.
+- Read `references/model-free.md` for a model-free NIM: its source, profile name, cache and refusals.
 - Read `references/hook.md` when installing the skill, or when the guard denied a command.

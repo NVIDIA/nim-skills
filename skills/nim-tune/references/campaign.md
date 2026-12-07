@@ -21,9 +21,10 @@ Keep the file in the run folder and run from there with `--out .`.
 | `base_manifest` | `nim-operator` | A working NIMService (YAML or JSON): image, pull secrets, auth secret, model env, storage, probes, node selector. Secrets are referenced, never created. Any other kind is refused |
 | `client_manifest` | `nim-operator` | CPU-only pod on the same node with `aiperf==0.13.0` installed, kept alive with `sleep infinity`; reused if it already runs. Must define one `v1` Pod with `metadata.name`, and no namespace or the campaign's. `--dry-run` checks its create with a server-side dry run when no pod of that name exists |
 | `docker` | `docker` | The Docker target, below |
+| `model_free`, `confirm_remote_code` | no | `model_free`: `true` or `false`; the default is the image rule (a `vllm-model-free-nim` repository is model-free). `confirm_remote_code`: `true` only after the user said yes in words. Both are explained in `model-free.md`, with the checks a model-free campaign gets |
 | `name_prefix` | no | NIMService or container name is `PREFIX-ID` (default `nimtune`); include the user's name |
-| `model` | for the result file | The NIM model as nim-select names it (`facts.handoff.model`), not the served name. Read by `scripts/write_recommended.py` only |
-| `model_profile` | for the result file | The profile id the NIM was measured on (`facts.handoff.model_profile`). Required together with the pin: `NIM_MODEL_PROFILE` in `docker.env` (or `spec.env` of the base manifest) with the same id, so the measured NIM really ran that profile; the runner does not use `model_profile` itself. `write_recommended.py` refuses an unpinned NIM (`profile_not_pinned`) and never guesses it |
+| `model` | for the result file | The NIM model as nim-select names it (`facts.handoff.model`), not the served name; for a model-free NIM the exact `NIM_MODEL_PATH`. Read by `scripts/write_recommended.py` only |
+| `model_profile` | for the result file | The profile id the NIM was measured on (`facts.handoff.model_profile`; for a model-free NIM the generated profile name, such as `vllm-tp2-pp1`). Required together with the pin: `NIM_MODEL_PROFILE` in `docker.env` (or `spec.env` of the base manifest) with the same id, so the measured NIM really ran that profile; the runner does not use `model_profile` itself. `write_recommended.py` refuses an unpinned NIM (`profile_not_pinned`) and never guesses it |
 | `image_digest` | for the result file | `sha256:...` of the measured image, optional. It only confirms the digest the measured replicas show (Docker `RepoDigests` of the measured container's image; the NIM container's `imageID` on the NIM Operator): a different one is refused (`image_digest_conflict`), and it never stands in when they show none (`image_digest_incomplete`) |
 | `gpu_name` | for the result file | The GPU model the campaign ran on, as `nvidia-smi --query-gpu=name --format=csv,noheader` prints it (or nim-select `facts.handoff.gpu_name`), for example `NVIDIA H100 NVL`. A non-empty string. `write_recommended.py` copies it into the result so nim-deploy can refuse a result tuned on other hardware. When absent the result has `gpu_name: null` and a warning, and nim-deploy asks the user before using it |
 | `baseline` | yes | Candidate id of the untuned or current-best NIM |
@@ -55,7 +56,8 @@ mode: `PREFIX-aiperf` is the client's name.
 | `env_from_host` | no | Secret names passed as `-e NAME`, so the value comes from the host's environment, e.g. `["NGC_API_KEY", "HF_TOKEN"]` |
 | `env_file` | no | An env file on the host (`--env-file`), for secrets the ssh session's environment lacks; `~/` is the host's home. The dry run checks that it exists |
 | `client_env_from_host` | no | Names passed to the client container (default `["HF_TOKEN"]`, for gated tokenizers) |
-| `cache_dir` | no | Host folder mounted at `/opt/nim/.cache`, so each candidate reuses the downloaded model; `~/` is the host's home, and the dry run checks it exists |
+| `cache_dir` | no | Host folder mounted at `/opt/nim/.cache`, so each candidate reuses the downloaded model; `~/` is the host's home, and the dry run checks it exists. A model-free NIM with a remote model source needs it (`model_cache_missing`) |
+| `model_dir`, `allow_cold_start` | no | Model-free only. `model_dir`: an absolute host folder with the model, mounted read-only at the same path (`NIM_MODEL_PATH` is that folder or lies under it); `allow_cold_start`: `true` accepts one model download per candidate without a `cache_dir`. See `model-free.md` |
 | `shm_size`, `user`, `extra_run_args` | no | `--shm-size` (default `16g`), `-u` (e.g. `"1000:0"` for cache permissions), more `docker run` arguments |
 | `ssh`, `sudo` | no | `user@host` to run every Docker command on a remote GPU host over ssh; `sudo` when that host needs it |
 | `client_image`, `aiperf_version`, `network` | no | Defaults `python:3.12-slim`, `0.13.0`, `PREFIX-net`. `aiperf_version` must be one exact PEP 440 version that pip accepts in `aiperf==VERSION`, e.g. `0.13.0`, `v0.13.0`, `0.14.0rc1`, `0.14.0-rc.1`, `0.13.0.post1`, `0.13.0+local` (pre-releases spelled `a`, `b`, `c`, `rc` or `pre`; ASCII, no spaces, no `*` wildcard); other forms are refused before anything is started. It is checked and passed to `pip install` as an argument, never as shell source |
@@ -67,11 +69,13 @@ mode: `PREFIX-aiperf` is the client's name.
   "gpu_budget": 2,
   "name_prefix": "nimtune-alice",
   "baseline": "before",
+  "model_profile": "vllm-tp2-pp1",
   "docker": {
     "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.4",
     "gpus": "2,3",
     "ssh": "alice@gpu-host-01",
-    "env": {"NIM_MODEL_PATH": "hf://Qwen/Qwen2.5-7B-Instruct", "NIM_SERVED_MODEL_NAME": "qwen7b"},
+    "env": {"NIM_MODEL_PATH": "hf://Qwen/Qwen2.5-7B-Instruct", "NIM_SERVED_MODEL_NAME": "qwen7b",
+            "NIM_MODEL_PROFILE": "vllm-tp2-pp1"},
     "env_from_host": ["NGC_API_KEY", "HF_TOKEN"],
     "cache_dir": "~/nim-cache",
     "user": "1000:0"

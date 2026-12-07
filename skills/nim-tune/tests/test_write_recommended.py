@@ -49,6 +49,7 @@ DOCKER_BLOCK: dict[str, Any] = {
         "NIM_MODEL_PROFILE": PROFILE,
     },
     "env_from_host": ["NGC_API_KEY"],
+    "allow_cold_start": True,  # a model-free NIM with a remote model and no cache_dir
 }
 UNPINNED_BLOCK: dict[str, Any] = {
     **DOCKER_BLOCK,

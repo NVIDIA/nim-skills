@@ -28,6 +28,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+import tune_source as ts
+
 LABEL = "nim-tune/campaign"
 # a nonce made for each create, so an object a failed `kubectl create` still made is known as ours
 CREATE_NONCE = "nim-tune/create-nonce"
@@ -296,6 +298,16 @@ NIM_PORT = 8000
 
 class KubeError(Exception):
     """A target command failed (kubectl or docker); the campaign stops and can be resumed."""
+
+
+class PreconditionError(KubeError):
+    """An input the target host cannot satisfy (a model folder that is missing, a link that
+    leaves it); the plan is refused with this code and fix, before any GPU time is spent."""
+
+    def __init__(self, code: str, message: str, fix: str, exit_code: int = 3) -> None:
+        """Keep the contract error's code, fix and exit code (3 unless the input is at fault)."""
+        super().__init__(message)
+        self.code, self.fix, self.exit_code = code, fix, exit_code
 
 
 class RefusedError(Exception):
@@ -1000,6 +1012,7 @@ class DockerTarget:
         self.deployed: str | None = None
         # per replica, the container (id, start) its saved log was read from: spec() must match
         self._log_from: dict[str, tuple[str, str]] = {}
+        self._mounts_checked = False  # check_model_mounts walks a folder: once per plan
 
     def host_path(self, p: str) -> str:
         """A path on the Docker host; `~/` is that host's home, read from the host itself."""
@@ -1200,6 +1213,8 @@ class DockerTarget:
             argv += ["-e", f"{k}={v}"]
         if self.d.get("cache_dir"):
             argv += ["-v", f"{self.host_path(self.d['cache_dir'])}:/opt/nim/.cache"]
+        if self.d.get("model_dir"):  # the model folder, read-only, at its own path
+            argv += ["-v", f"{self.d['model_dir']}:{self.d['model_dir']}:ro"]
         argv += [*self.d.get("extra_run_args", []), self.d["image"], *cand["args"]]
         # the exact settings, as a label: a container from an older run is never measured
         print_ = json.dumps(redact(argv), sort_keys=True).encode()
@@ -1220,6 +1235,10 @@ class DockerTarget:
         clash = self.name_clash(cand)
         if clash:  # never recreate the client as a NIM: refused before any docker command
             return ("config", clash)
+        folder = self.d.get("model_dir")
+        if folder and run_cmd(self.host_argv(["test", "-d", folder])).returncode != 0:
+            # docker would create a missing bind source as an empty folder owned by root
+            return ("config", f"docker.model_dir {ts.clip(folder)} is missing on the Docker host")
         spec = self.describe(cand)
         # a log read before this deploy binds no later spec(): it read another instance
         self._log_from.pop(spec["name"], None)
@@ -1290,6 +1309,59 @@ class DockerTarget:
                 where = self.host_path(self.d[key])
                 if run_cmd(self.host_argv(["test", test, where])).returncode != 0:
                     raise KubeError(f"docker.{key} {where} is missing on the Docker host")
+        self.check_model_mounts()
+
+    def model_free(self) -> bool:
+        """Whether the campaign tunes a model-free NIM (its own flag, else the image rule)."""
+        flag = self.c.get("model_free")
+        return flag if isinstance(flag, bool) else ts.is_model_free_image(self.d.get("image"))
+
+    def check_model_mounts(self) -> None:
+        """Check the host folders a model-free run mounts: the cache and the model folder.
+
+        Run once per plan. A folder that is a system folder, holds credentials or is a link into
+        one is refused; the model folder must exist, hold a regular config.json and have no
+        link that leaves it (the walk is the shared rule of tune_source.check_model_folder). On
+        a remote host (`ssh`) only its existence and config.json can be tested from here.
+        """
+        if self._mounts_checked:
+            return
+        self._mounts_checked = True
+        local = not self.d.get("ssh")
+        folder = self.d.get("model_dir")
+        if self.model_free() and self.d.get("cache_dir"):
+            where = self.host_path(self.d["cache_dir"])
+            why = ts.mount_problem(where, local=local, must_exist=False)
+            if why:
+                raise PreconditionError(
+                    "dry_run_failed",
+                    f"docker.cache_dir {where} is refused: {why}",
+                    "Set docker.cache_dir to a dedicated folder such as ~/nim-cache.",
+                    exit_code=2,
+                )
+        if not folder:
+            return
+        source = str((self.d.get("env") or {}).get("NIM_MODEL_PATH", ""))
+        inside = ts.source_kind(source) == "local" and ts.source_under(source, folder)
+        model = source if inside else folder
+        fix = "Set docker.model_dir to the folder with config.json and the weights, as real files."
+        if not local:
+            for flag, code, what in (
+                ("-d", "local_model_missing", "is missing on the Docker host"),
+                ("-f", "local_model_no_config", "has no config.json on the Docker host"),
+            ):
+                path = folder if flag == "-d" else f"{model}/config.json"
+                if run_cmd(self.host_argv(["test", flag, path])).returncode != 0:
+                    raise PreconditionError(code, f"docker.model_dir {ts.clip(path)} {what}", fix)
+        else:
+            problem = ts.check_model_folder(folder, model)
+            if problem:
+                raise PreconditionError(problem[0], f"docker.model_dir: {problem[1]}", fix)
+        why = ts.mount_problem(folder, local=local, must_exist=False)
+        if why:
+            raise PreconditionError(
+                "model_dir_invalid", f"docker.model_dir is refused: {why}", fix, exit_code=2
+            )
 
     def ready_count(self, name: str) -> int:
         """1 when the NIM's ready endpoint answers 200, else 0."""
