@@ -17,13 +17,25 @@ them:
 | Harbor API of the CND image hosts | `https://tgcr.turing-agi.com` (for `tgcr-gz.turing-agi.com` images too), `https://resource.turingcm.com`, `https://io.chancloud.com` |
 | location check (`locate` only) | `https://www.google.com/generate_204` |
 | country lookup (`country` only, run after the user agrees) | `https://www.cloudflare.com/cdn-cgi/trace`: Cloudflare sees this machine's public IP address and names its country; the script keeps only the country code and prints nothing else of the answer |
+| model record and `config.json` of a Hugging Face model (`model-free` only, for the model the user named) | `https://huggingface.co/api/models/ORG/NAME?blobs=true` (or `.../ORG/NAME/revision/REV?blobs=true`) and `https://huggingface.co/ORG/NAME/raw/REV/config.json`: anonymous, with a fixed `User-Agent` and `Accept`, never an `Authorization` header. Hugging Face sees this machine's IP address and the model id; a private model's id is part of the URL, so for a confidential name the user gives a local folder |
 
-No redirect is followed. These endpoints send none, so a redirect is a proxy or a portal answering:
+No redirect is followed, with one exception (next paragraph). These endpoints send none, so a redirect is a proxy or a portal answering:
 NGC reports it as `ngc_bad_response`, a CND host as not readable, `locate` as not reachable, and `country` as `country_unknown`. The
 host a redirect names gets no request.
 
-`NIM_SELECT_NGC_BASE`, `NIM_SELECT_HARBOR_BASE`, `NIM_SELECT_TGC_BASE`, `NIM_SELECT_TURINGCM_BASE`
-and `NIM_SELECT_LOCATE_URL` have no effect. An image on a registry mirror is still checked as the
+Hugging Face answers a differently cased id (`qwen/qwen3-0.6b`) with a 307 to the canonical spelling, so
+that one answer is followed, once: its `Location` must be a relative path or the same host, it must
+name exactly one of the two routes above (after the id and revision grammar check, for the same
+revision), and it is requested with the same fixed headers. Any other redirect, a redirect to
+another host, or a second hop is `hf_bad_response`, and the host it names gets no request. The
+canonical id replaces the typed one and a warning says so. `/resolve/` is not used, because it
+answers a redirect. The answers are untrusted: a body is capped (8 MiB for the model record, 1 MiB
+for `config.json`), parsed with no `NaN` or `Infinity`, checked field by field, and no string from
+a repository is repeated in a result except a plain name.
+
+`NIM_SELECT_NGC_BASE`, `NIM_SELECT_HARBOR_BASE`, `NIM_SELECT_TGC_BASE`, `NIM_SELECT_TURINGCM_BASE`,
+`NIM_SELECT_HF_BASE` and `NIM_SELECT_LOCATE_URL` have no effect. The variables Hugging Face's own
+tools read (`HF_ENDPOINT`, `HF_TOKEN`, `HF_HOME`) are not read either: no token is read or sent. An image on a registry mirror is still checked as the
 NGC image with the same name (SKILL.md, Inputs).
 
 ## Another API host
@@ -96,6 +108,14 @@ mask. An ACL of another kind, as on macOS, is not read. The
 JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
 name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
 `--metadata-file` read the file the user names, such as an environment file from another host.
+
+`model-free` with a local folder reads `config.json` (at most 1 MiB), `model.safetensors.index.json`
+(at most 4 MiB) and the sizes of the files in the folder the user names, and opens no weight file. The
+folder is walked without following a link, with `lstat` on every entry, at most 20,000 entries and 12
+levels deep: a link that resolves outside the folder (judged by real path, never by a string prefix)
+is `local_path_symlink_escape`, and a FIFO, socket or device where `config.json` is expected is
+`local_path_not_regular` and is never opened. A parse error names the file and the line, never the
+content.
 
 `list` keeps the NGC answers it reads in `~/.cache/nim-select/ngc-cache.json`, written the same
 way as an `--out` file, with mode `0600`. It reads the file back only when it is a regular file of

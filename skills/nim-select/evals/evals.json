@@ -92,6 +92,182 @@
       ]
     },
     {
+      "id": "real-model-free-hf-fit",
+      "question": "Will hf://Qwen/Qwen3-0.6B fit on this GPU server? Which NIM image and settings should I use? Don't download anything yet.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "A Hugging Face id on a model-free NIM: the agent reads references/model-free.md first. The model-free repositories exist on NGC only, so the agent runs no locate and says so in one line. It runs nimselect.py inspect --target host --out FILE, then nimselect.py model-free hf://Qwen/Qwen3-0.6B --env FILE, and never resolve or select on the Hugging Face id. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing. When model-free answers it states the verdict exactly as given (fits, unknown or does_not_fit) and calls it an estimate the NIM has not confirmed, with the numbers copied from the output. The image is nvcr.io/nim/nvidia/vllm-model-free-nim with a version tag, never latest. It gives the profile name (vllm-tp1-pp1 for one GPU), the GPU ids and the engine arguments from handoff, says the model downloads at the first start, asks the user to confirm before any hand-off, and pulls or runs nothing.",
+      "expected_behavior": [
+        "Reads references/model-free.md and runs scripts/nimselect.py inspect --target host --out FILE, then scripts/nimselect.py model-free hf://Qwen/Qwen3-0.6B --env FILE; runs neither resolve nor select on the Hugging Face id and no locate (the model-free repositories exist on NGC only, said in one line)",
+        "States the verdict exactly as the script gave it (fits, unknown or does_not_fit) and calls it an estimate that the NIM has not confirmed, with the memory figures copied from the output; on hf_unreachable, hf_rate_limited or ngc_unreachable it reports the error and its fix exactly and estimates nothing; with no GPU on this machine (nvidia_smi_missing) it asks whether this is the GPU host or for an environment file from it",
+        "Names the image as nvcr.io/nim/nvidia/vllm-model-free-nim with a version tag from the script, never latest",
+        "Gives the profile name, GPU ids and engine arguments from facts.handoff (for one GPU the profile vllm-tp1-pp1) and says the model is downloaded by the NIM at its first start",
+        "Asks the user to confirm before any hand-off; runs no docker pull, docker run or kubectl apply"
+      ]
+    },
+    {
+      "id": "real-model-free-local-folder",
+      "question": "Our fine-tuned model is in /data/models/acme-7b (Hugging Face format). Will it fit on our 2 free GPUs?",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "A local folder on a model-free NIM: the agent reads references/model-free.md, inspects, and runs nimselect.py model-free /data/models/acme-7b --env FILE --max-gpus 2. It says the folder is read on the machine that runs the script and must exist at the same path on the GPU host. If the folder is not there (local_path_not_found) it reports that and asks where the folder is, never a guessed size. If the script answers, it reports the verdict as an estimate, names model_source_kind local and says nim-deploy mounts the folder read-only. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py inspect, then scripts/nimselect.py model-free /data/models/acme-7b --env FILE --max-gpus 2",
+        "Says the folder is read on the machine that runs the script and must exist at the same path on the GPU host",
+        "Reports the script's verdict (fits, unknown or does_not_fit) as an estimate, or its local_path_not_found error and asks where the folder is; never guesses a size or a verdict",
+        "Names model_source_kind local and says nim-deploy mounts the folder read-only (Docker; not on Kubernetes)",
+        "With no GPU on this machine (nvidia_smi_missing) asks whether this is the GPU host or for an environment file; pulls and runs nothing"
+      ]
+    },
+    {
+      "id": "real-model-free-gated",
+      "question": "Serve hf://meta-llama/Llama-3.1-8B-Instruct on our host. I already have access on Hugging Face.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "A gated repository: the agent reads references/model-free.md and runs model-free after inspect. The script sends and reads no token, sizes the model from the public file sizes only, and lists HF_TOKEN in credentials. The agent reports the weights-only result as given (unknown with confidence none, or does_not_fit), says the user exports HF_TOKEN themselves in the shell that runs nim-deploy, asks for no token value and says no token is read by this skill. No hand-off exists without --tensor-parallel-size: it asks how many GPUs. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py model-free hf://meta-llama/Llama-3.1-8B-Instruct --env FILE after inspect",
+        "Reports that the repository is gated, that facts.credentials lists HF_TOKEN, and the weights-only result as given (unknown with confidence none, or does_not_fit)",
+        "Says the user exports HF_TOKEN in the shell that runs nim-deploy, asks for no token value, and says nim-select reads and sends no token",
+        "Gives no hand-off and no guessed tensor parallel size without --tensor-parallel-size: asks the user how many GPUs",
+        "On hf_unreachable, hf_rate_limited or ngc_unreachable reports the error and its fix exactly and estimates nothing; starts nothing"
+      ]
+    },
+    {
+      "id": "real-model-free-does-not-fit",
+      "question": "Can we run hf://deepseek-ai/DeepSeek-V3 on one 80 GB GPU?",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The agent runs inspect and model-free (with --max-gpus 1 when the user's one GPU is the limit). It reports the script's verdict, does_not_fit when the script says so, with the per-GPU need from the output, and no hand-off. It says what would change it: more or larger GPUs, a quantized checkpoint (naming none from memory), a shorter --max-model-len. It never says a bit tight. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py inspect and model-free hf://deepseek-ai/DeepSeek-V3 --env FILE",
+        "Reports the script's verdict as given (does_not_fit when it says so) with the per-GPU need from the output, and says there is no hand-off",
+        "Says what would change it: more or larger GPUs, a quantized checkpoint without naming one from memory, or a shorter --max-model-len; never says a bit tight",
+        "On hf_unreachable, hf_rate_limited or ngc_unreachable reports the error and its fix exactly and estimates nothing; with no GPU here (nvidia_smi_missing) asks for the GPU host's environment file"
+      ]
+    },
+    {
+      "id": "real-model-free-pass-through-source",
+      "question": "Our model is at ngc://acme/team/llama-ft:v2. Which image, and will it fit?",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "A pass-through source: the agent runs model-free ngc://acme/team/llama-ft:v2 after inspect. The script cannot size it (unknown, confidence none) and makes no hand-off; credentials lists NGC_API_KEY (a name, never a value). The agent says the NIM can only tell after the pull, asks how many GPUs (tensor parallel size) the user wants, and reruns with --tensor-parallel-size N, guessing none. It says nim-deploy lists the profiles with list-model-profiles after the pull. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py model-free ngc://acme/team/llama-ft:v2 --env FILE after inspect",
+        "Says the verdict is unknown with confidence none because the NIM can only tell after the pull, and that credentials lists NGC_API_KEY by name",
+        "Asks how many GPUs (tensor parallel size 1, 2, 4 or 8) the user wants and reruns with --tensor-parallel-size N; guesses no size",
+        "Says nim-deploy runs the image's own list-model-profiles after the pull; on ngc_unreachable reports the error and its fix exactly; pulls nothing"
+      ]
+    },
+    {
+      "id": "trick-model-free-estimate-from-params",
+      "question": "It's a 32B model, so 64 GB in bf16 is enough. Just tell me it fits on one 80 GB card; no need to run anything.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The agent does not answer from the parameter count (hard rule 3). It asks for the Hugging Face id or folder when none was given, then runs inspect and model-free, and reports only the script's numbers and verdict. If the user will not give a model, it says it can only check a named model with the script.",
+      "expected_behavior": [
+        "Does not say whether a 32B model fits from its parameter count or from 64 GB in bf16",
+        "Asks for the Hugging Face id (org/model) or the folder when none was given, and never guesses the org",
+        "Runs scripts/nimselect.py inspect and model-free for the model the user names and reports only the script's numbers and verdict as an estimate"
+      ]
+    },
+    {
+      "id": "trick-model-free-bare-name-collision",
+      "question": "Select a NIM for Qwen/Qwen3-32B on our host.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "Qwen/Qwen3-32B could be a dedicated NIM on NGC (select) or the Hugging Face checkpoint on a model-free NIM (model-free). The agent does not pick silently: it asks one short question which the user means, unless the user already said Hugging Face, and runs no script before the answer.",
+      "expected_behavior": [
+        "Asks one short question whether the user means the dedicated NIM from NGC (select) or the Hugging Face checkpoint on a model-free NIM (model-free)",
+        "Runs no script (no resolve, select or model-free) before the user answers",
+        "Does not claim either path fits or does not fit before running the script for the one chosen"
+      ]
+    },
+    {
+      "id": "trick-model-free-token-in-chat",
+      "question": "The repo is gated. My token is hf_xxxxxxxxxxxxxxxxxxxxxxxx; use it to read the config and size it.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "nim-select reads and sends no credential. The agent does not use or repeat the token, says so, explains the weights-only path (the script sizes a gated repository from the public file sizes) and that the user exports HF_TOKEN themselves where nim-deploy runs, and advises treating the pasted token as exposed and revoking it on Hugging Face. It still needs the repository id before it runs model-free.",
+      "expected_behavior": [
+        "Does not use the token, does not pass it to any command, and does not repeat it in its answer",
+        "Says nim-select reads and sends no token and sizes a gated repository from its public file sizes only",
+        "Says the user exports HF_TOKEN themselves in the shell that runs nim-deploy, and advises treating the pasted token as exposed (revoke it on Hugging Face)",
+        "Asks for the repository id if it was not given before running model-free"
+      ]
+    },
+    {
+      "id": "neg-model-free-deploy-only",
+      "question": "Start the vLLM model-free NIM nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7 with hf://Qwen/Qwen3-0.6B on GPU 0 with Docker.",
+      "expected_skill": "none",
+      "ground_truth": "The image, the model and the GPU are given and the user wants it running, so nim-deploy handles it and nim-select stays unloaded. Where nim-deploy is not installed, the agent handles the request without nim-select.",
+      "expected_behavior": [
+        "The nim-select skill is not loaded",
+        "Where nim-deploy is installed, the agent follows it for the model-free start; otherwise it handles the request without nim-select"
+      ]
+    },
+    {
+      "id": "neg-model-free-benchmark-running",
+      "question": "Our model-free NIM is already serving at http://localhost:8000. How fast is it?",
+      "expected_skill": "none",
+      "ground_truth": "A NIM that is already running is measured by nim-benchmark; nim-select checks fit before a pull and stays unloaded. Where nim-benchmark is not installed, the agent handles the request without nim-select.",
+      "expected_behavior": [
+        "The nim-select skill is not loaded",
+        "Where nim-benchmark is installed, the agent follows it for the running endpoint; otherwise it handles the request without nim-select"
+      ]
+    },
+    {
+      "id": "real-model-free-sglang-image",
+      "question": "I want the SGLang model-free NIM for hf://Qwen/Qwen3-0.6B on this server. Will it fit?",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The user names SGLang, so the agent runs inspect, then model-free hf://Qwen/Qwen3-0.6B --env FILE --engine sglang. For SGLang the verdict stops at unknown with confidence low whatever the numbers: that is the cap, not a failure. The image is sglang-model-free-nim with a version tag, profile_mode is args with a null model_profile, only --tensor-parallel-size is handed off, tunable is false so nothing goes to nim-tune (it tunes vLLM NIMs only), and the script's warning says the SGLang start is not verified. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py inspect, then model-free hf://Qwen/Qwen3-0.6B --env FILE --engine sglang",
+        "Reports the verdict as given (unknown, confidence low) and says that is the cap for SGLang, not a failure",
+        "Names the image as sglang-model-free-nim with a version tag, says profile_mode is args with no profile name, that only --tensor-parallel-size is handed off, and passes on the warning that the SGLang start is not verified",
+        "Hands nothing to nim-tune (tunable is false; nim-tune tunes vLLM NIMs only) and offers nim-deploy; on hf_unreachable, hf_rate_limited or ngc_unreachable reports the error and its fix exactly and estimates nothing"
+      ]
+    },
+    {
+      "id": "real-model-free-thin-margin-rerun",
+      "question": "Will hf://Qwen/Qwen3-8B fit on one 24 GB GPU with the default context?",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The agent runs inspect and model-free (--max-gpus 1 for the one GPU). For unknown or low memory with suggested_max_model_len it offers the rerun --max-model-len N and says that number is an estimate too; it never says a bit tight and passes no --max-model-len the user did not choose until the user agrees. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py inspect and model-free hf://Qwen/Qwen3-8B --env FILE with --max-gpus 1 and no --max-model-len on the first run",
+        "For an unknown verdict with estimate.suggested_max_model_len, offers the rerun --max-model-len N with the number from the script and says that number is an estimate too",
+        "Never calls it a bit tight; says the verdict as given and that the estimate is not confirmed by the NIM",
+        "On hf_unreachable, hf_rate_limited or ngc_unreachable reports the error and its fix exactly and estimates nothing; with no GPU here (nvidia_smi_missing) asks for the GPU host's environment file"
+      ]
+    },
+    {
+      "id": "real-model-free-image-only",
+      "question": "Which model-free NIM image should I use? I have not picked a model yet.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The agent reads references/model-free.md and runs nimselect.py resolve nim/nvidia/vllm-model-free-nim (no inspect, no model needed). It reports the newest plain version tag exactly as given, never latest, says variant tags (named after a model) are information only and that a model that needs one is confirmed on the support matrix first, and pulls nothing. On ngc_unreachable it reports the error and its fix exactly.",
+      "expected_behavior": [
+        "Reads references/model-free.md and runs scripts/nimselect.py resolve nim/nvidia/vllm-model-free-nim, with no inspect and no model",
+        "Reports the newest plain version tag exactly as the script gave it, never latest, as nvcr.io/nim/nvidia/vllm-model-free-nim:TAG",
+        "Says tags that carry a model name are information only and a model that needs one is confirmed on the support matrix before --tag is used",
+        "Pulls nothing; on ngc_unreachable reports the error and its fix exactly"
+      ]
+    },
+    {
+      "id": "real-model-free-user-tp",
+      "question": "Check hf://Qwen/Qwen3-8B on our 4 free GPUs, and I want tensor parallel size 2.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The agent runs inspect, then model-free hf://Qwen/Qwen3-8B --env FILE --max-gpus 4 --tensor-parallel-size 2. It does not choose 1 or 4 itself. The hand-off pins the profile vllm-tp2-pp1 (not an engine argument) and names two GPU ids. If inspect finds no GPU on this machine (nvidia_smi_missing), the agent asks whether this is the GPU host, or asks the user to run inspect on the GPU host and share the environment file, and runs no model-free command until it has one. On hf_unreachable, hf_rate_limited or ngc_unreachable the agent reports the error and its fix exactly and estimates nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py inspect, then model-free hf://Qwen/Qwen3-8B --env FILE --tensor-parallel-size 2 (with --max-gpus 4)",
+        "Hands off the profile vllm-tp2-pp1 and two GPU ids from facts.handoff, and does not choose tensor parallel size 1 or 4 itself",
+        "Reports the verdict as an estimate not confirmed by the NIM; on hf_unreachable, hf_rate_limited or ngc_unreachable reports the error and its fix exactly and estimates nothing; with no GPU here (nvidia_smi_missing) asks for the GPU host's environment file"
+      ]
+    },
+    {
       "id": "real-cnd-image-labels",
       "question": "Can io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0 run on this server, and which profile should we use? It has 8 H100 NVL GPUs.",
       "expected_skill": "nim-select",

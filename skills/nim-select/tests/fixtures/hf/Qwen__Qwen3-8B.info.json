@@ -1,0 +1,41 @@
+{
+ "gated": false,
+ "id": "Qwen/Qwen3-8B",
+ "safetensors": {
+  "parameters": {
+   "BF16": 8190735360
+  },
+  "total": 8190735360
+ },
+ "sha": "b968826d9c46dd6066d109eabc6255188de91218",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 728
+  },
+  {
+   "rfilename": "model-00001-of-00005.safetensors",
+   "size": 3996250744
+  },
+  {
+   "rfilename": "model-00002-of-00005.safetensors",
+   "size": 3993160032
+  },
+  {
+   "rfilename": "model-00003-of-00005.safetensors",
+   "size": 3959604768
+  },
+  {
+   "rfilename": "model-00004-of-00005.safetensors",
+   "size": 3187841392
+  },
+  {
+   "rfilename": "model-00005-of-00005.safetensors",
+   "size": 1244659840
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 32878
+  }
+ ]
+}

@@ -1,0 +1,39 @@
+{
+ "canGuestPull": true,
+ "description": "**Certified NIM:** NVIDIA-validated and supported for production use with [NVIDIA AI Enterprise](https://www.nvidia.com/en-us/data-center/products/ai-enterprise/). Browse all [Certified NIM](https://catalog.ngc.nvidia.com/orgs/nim/teams/nvidia/collections/certified-nim).\n\n# **vLLM Model-Free NIM**\n\n",
+ "displayName": "vLLM Model-Free NIM",
+ "isPublic": true,
+ "labels": [
+  "Certified",
+  "nvaie:container:nvaie_supported"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  },
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 12638129110,
+ "latestTag": "latest",
+ "name": "vllm-model-free-nim",
+ "namespace": "nim/nvidia",
+ "shortDescription": "vLLM Model-Free NIM container.",
+ "tags": [
+  "2.1.7",
+  "2.1.6-minimaxm3.1-flash",
+  "2.1.6-qwen3.8-2.4t",
+  "2.1.6",
+  "2.1.4-minimax-m3",
+  "2.1.4-kimi-k3",
+  "2.1.5",
+  "2.1.4-qwen3.8-flash-next",
+  "2.1.4",
+  "2.1.1",
+  "2.1.0",
+  "latest"
+ ]
+}

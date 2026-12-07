@@ -18,6 +18,9 @@
   list            list the LLM and VLM NIMs of the source with select's verdict on a saved
                   environment; only its fits rows are compatible (schema nim-select/list/v1; it
                   hands nothing off: a pick goes through select)
+  model-free SRC  for a Hugging Face model or a local folder, choose the model-free NIM image and
+                  estimate whether the model fits a saved environment (an estimate from the
+                  model's own files, never a confirmation)
 
 Read-only: nothing is pulled, run or applied, and nothing logs in. Prints one JSON object
 {"ok", "state", "next", "facts", "errors"}; `--out FILE` also saves the facts object as JSON.
@@ -47,6 +50,9 @@ import env_inspect
 import fit
 import listing
 import locality
+import mf_estimate
+import mf_source
+import modelfree
 import ngc_api
 import ns_common as ns
 import registry_labels as rl
@@ -62,6 +68,14 @@ ASK_USER_CODES = frozenset(
         "context_not_found",
         "gpus_unknown",
         "ngc_build_unknown",
+        "hf_not_found_or_private",
+        "hf_bad_revision",
+        "local_path_not_found",
+        "local_path_unreadable",
+        "local_path_symlink_escape",
+        "local_path_not_regular",
+        "model_free_image",
+        "image_arch_mismatch",
     }
 )
 PULL_FALLBACK = (
@@ -1246,6 +1260,15 @@ def resolve_offline(model: str, tag_flag: str | None) -> dict[str, Any] | None:
     }
 
 
+def ensure_not_model_free(resolved: dict[str, Any], source: str) -> None:
+    """Stop select and fit on a model-free repository with `model_free_image` (exit 3): it has no
+    published profiles, so the metadata loop would only fail, and the model-free command is the
+    check for a model the user supplies."""
+    resource_id = str(resolved.get("resource_id") or "")
+    if source == "ngc" and modelfree.is_model_free_image(resource_id):
+        raise modelfree.model_free_error(resource_id)
+
+
 def cmd_fit(args: argparse.Namespace) -> NoReturn:
     facts: dict[str, Any] = {}
     try:
@@ -1272,6 +1295,7 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
                 raise
             ns.log(f"NGC unreachable ({exc.message}); using --metadata-file as given")
             resolved = offline
+        ensure_not_model_free(resolved, source_of)
         # The tag's own architectures (image list), else the record's when it is this image.
         architectures = resolved.get("architectures")
         # Offline (repo None) the tag was not checked against the repository: no image warnings.
@@ -2240,6 +2264,7 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
         resolved, repo, listed = resolve_model(
             args.model, args.tag, source, args.nim_version, env.get("arch")
         )
+        ensure_not_model_free(resolved, source)
         on_cnd = source in cnd.CNDS
         base_id = str(resolved["resource_id"])
         facts = {
@@ -2360,6 +2385,232 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
     except ns.ScriptError as exc:
         fail("select", exc, facts)
     finish(facts)
+
+
+# --- model-free -----------------------------------------------------------------------------
+
+MAX_CONTEXT = 2**26
+GMU_RANGE = (0.1, 0.95)
+SGLANG_UNPASSED = (
+    "SGLang: only --tensor-parallel-size is handed off; the options the user passed "
+    "({names}) were used for the estimate only, because SGLang's own option names are not "
+    "verified."
+)
+GATED_NOTE = (
+    "The repository is gated: it was sized from the public file sizes alone. The user accepts "
+    "its terms on Hugging Face with their own account and exports HF_TOKEN themselves where "
+    "nim-deploy runs; never ask for or paste the token. This skill sends and reads no token."
+)
+
+
+def model_free_options(args: argparse.Namespace) -> modelfree.Options:
+    """The options of the model-free command, each checked before any request is made."""
+    if args.max_gpus is not None and args.max_gpus < 1:
+        raise ns.ScriptError("bad_input", "--max-gpus must be 1 or more", "Pass --max-gpus 1")
+    tp = args.tensor_parallel_size
+    if tp is not None and tp not in modelfree.TP_SIZES:
+        raise ns.ScriptError(
+            "bad_input",
+            f"--tensor-parallel-size must be 1, 2, 4 or 8; got {tp}",
+            "Pass --tensor-parallel-size 1, 2, 4 or 8",
+        )
+    length = args.max_model_len
+    if length is not None and not 1 <= length <= MAX_CONTEXT:
+        raise ns.ScriptError(
+            "bad_input",
+            f"--max-model-len must be from 1 to {MAX_CONTEXT}; got {length}",
+            "Pass the number of tokens as a whole number, such as --max-model-len 16384",
+        )
+    gmu = args.gpu_memory_utilization
+    if gmu is not None and not GMU_RANGE[0] <= gmu <= GMU_RANGE[1]:
+        raise ns.ScriptError(
+            "bad_input",
+            f"--gpu-memory-utilization must be from {GMU_RANGE[0]} to {GMU_RANGE[1]}; got {gmu}",
+            "Pass a fraction such as --gpu-memory-utilization 0.9",
+        )
+    name = args.served_model_name
+    return modelfree.Options(
+        engine=args.engine,
+        tensor_parallel_size=tp,
+        max_model_len=length,
+        gpu_memory_utilization=gmu,
+        kv_cache_dtype="fp8" if args.kv_cache_dtype == "fp8" else None,
+        need_lora=args.need_lora,
+        served_model_name=mf_source.check_served_name(name) if name else None,
+    )
+
+
+def read_model(
+    src: mf_source.Source, warnings: list[str]
+) -> tuple[mf_estimate.ModelData | None, mf_source.Source, dict[str, Any]]:
+    """(what was read of the model, the source in its canonical form, what to show of it) for a
+    Hugging Face source (two anonymous requests), a local folder (read here) or a pass-through
+    source (nothing is read: None). The Hub spells the id; when it differs from the typed one,
+    the canonical id replaces it and a warning says so."""
+    shown: dict[str, Any] = {"sha": None, "gated": None, "problem": None, "files": None}
+    if src.kind == "hf":
+        hub = mf_source.HubClient().fetch(src)
+        if hub.corrected_from:
+            revision = f":{src.revision}" if src.revision else ""
+            warnings.append(
+                f"id corrected from {mf_source.clip(hub.corrected_from, 80)} to "
+                f"{mf_source.clip(hub.repo, 80)} (the spelling Hugging Face answers to)"
+            )
+            src = dataclasses.replace(src, repo=hub.repo, uri=f"hf://{hub.repo}{revision}")
+        shown.update(sha=hub.sha, gated=hub.gated, problem=hub.config_problem)
+        data = mf_estimate.ModelData(hub.siblings, hub.parameters, None, hub.config, hub.config_problem)
+        return data, src, shown
+    if src.kind == "local":
+        local = mf_source.read_local(str(src.path))
+        shown.update(problem=local.config_problem, files=local.stats.files)
+        data = mf_estimate.ModelData(
+            local.siblings, None, local.index_total_size, local.config, local.config_problem, local=True
+        )
+        return data, src, shown
+    return None, src, shown
+
+
+def model_free_notes(
+    src: mf_source.Source, opts: modelfree.Options, evaluation: dict[str, Any], gated: bool
+) -> list[str]:
+    """What the agent tells the user besides the verdict."""
+    notes = []
+    if src.kind == "hf" and not src.revision:
+        notes.append(modelfree.MAIN_NOTE)
+    if src.kind == "local":
+        notes.append(modelfree.LOCAL_NOTE)
+    if src.kind in mf_source.PASS_THROUGH:
+        notes.append(modelfree.PASS_THROUGH_NOTE.format(kind=src.kind))
+    elif evaluation["estimate"].get("confidence") != "none":
+        notes.append(modelfree.ESTIMATE_NOTE)
+        if evaluation["estimate"].get("max_model_len_source") == "user":
+            notes.append(modelfree.CONTEXT_NOTE.format(length=evaluation["estimate"].get("max_model_len")))
+    if gated:
+        notes.append(GATED_NOTE)
+    if opts.need_lora:
+        notes.append(modelfree.LORA_NOTE)
+    if opts.engine == "sglang":
+        notes.append(modelfree.SGLANG_NOTE)
+        passed = [
+            flag
+            for flag, value in (
+                ("--max-model-len", opts.max_model_len),
+                ("--gpu-memory-utilization", opts.gpu_memory_utilization),
+                ("--kv-cache-dtype", opts.kv_cache_dtype),
+            )
+            if value is not None
+        ]
+        if opts.need_lora:
+            passed.append("--need-lora")
+        if passed:
+            notes.append(SGLANG_UNPASSED.format(names=", ".join(passed)))
+    return notes
+
+
+def cmd_model_free(args: argparse.Namespace) -> NoReturn:
+    facts: dict[str, Any] = {}
+    try:
+        opts = model_free_options(args)
+        src = mf_source.parse_source(args.model_source)  # no request for an invalid source
+        env = modelfree.finite(load_env(args.env))
+        fit_options = fit.FitOptions(max_gpus=args.max_gpus, need_lora=args.need_lora)
+        # As in select: env problems (MIG, no GPUs) stop here, before any request.
+        fit.evaluate({"profiles": []}, env, fit_options)
+        warnings: list[str] = []
+        data, src, read = read_model(src, warnings)
+        resolved, repo, _ = resolve_model(
+            modelfree.MODEL_FREE_REPOS[opts.engine], args.tag, "ngc", None, env.get("arch")
+        )
+        image = modelfree.choose_image(opts.engine, resolved, repo, env)
+        try:
+            evaluation = modelfree.evaluate(data, src, env, fit_options, opts)
+            config = data.config if data is not None else None
+            family, family_source = modelfree.family_of_config(config)
+            gated = bool(read["gated"]) or read["problem"] == "gated"
+            credentials = [*mf_source.credentials_for(src), *(["HF_TOKEN"] if gated else [])]
+            model_facts = {
+                "family": family,
+                "family_source": family_source,
+                "credentials": credentials,
+                "risks": modelfree.risks(data),
+                "sha": read["sha"],
+            }
+            tp = evaluation["tp"]
+            handoff = None
+            if tp is not None and evaluation["verdict"] != "does_not_fit":
+                group = evaluation["group"]
+                chosen = {"gpus_required": tp, "min_cpu_count": None, "system_memory_per_device_gb": None}
+                gpu_part = handoff_gpus(group, tp * modelfree.PROFILE_PP, env)
+                handoff = modelfree.build_handoff(
+                    src=src, image=image, engine=opts.engine, evaluation=evaluation, opts=opts,
+                    gpu_part=gpu_part, resources=handoff_resources(chosen, env), model_facts=model_facts,
+                )  # fmt: skip
+                if handoff and handoff["gpus"] is None:
+                    warnings.append(
+                        "Which GPUs are idle is not recorded, or fewer than the tensor parallel "
+                        f"size need are; ask the user which GPUs of {group.get('name')} to use "
+                        "before the hand-off."
+                    )
+            notes = [*image["notes"], *model_free_notes(src, opts, evaluation, gated)]
+            if handoff is None and evaluation["verdict"] != "does_not_fit":
+                notes.append(modelfree.ASK_TP_NOTE)
+            if opts.engine == "sglang":
+                warnings.append(modelfree.SGLANG_WARNING)
+            if image["tag"] != modelfree.VERIFIED_TAG:
+                notes.append(modelfree.PROFILE_NAME_NOTE.format(verified=modelfree.VERIFIED_TAG))
+            warnings.extend(n for n in evaluation["estimate"].get("notes") or [] if n.startswith("--max-model-len"))
+            facts = {
+                "mode": "model_free",
+                "source": "ngc",
+                "resource_id": image["resource_id"],
+                "tag": image["tag"],
+                "image": image["image"],
+                "image_choice": image["image_choice"],
+                "image_facts": image["image_facts"],
+                "model": src.uri,
+                "model_input": {
+                    "kind": src.kind,
+                    "raw": src.raw,
+                    "uri": src.uri,
+                    "repo": src.repo,
+                    "revision": src.revision,
+                    "path": src.path,
+                    "sha": read["sha"],
+                    "gated": read["gated"],
+                },
+                "engine": opts.engine,
+                "family": family,
+                "family_source": family_source,
+                "metadata": "not_applicable",
+                "images_considered": image["images_considered"],
+                "environment_summary": environment_summary(env),
+                "verdict": evaluation["verdict"],
+                "group": evaluation["group"],
+                "groups": evaluation["groups"],
+                "estimate": evaluation["estimate"],
+                "credentials": credentials,
+                "risks": model_facts["risks"],
+                "model_specific_tags": image["model_specific_tags"],
+                "warnings": warnings,
+                "notes": notes,
+            }
+            if handoff is not None:
+                facts["handoff"] = handoff
+        except ns.ScriptError:
+            raise
+        except Exception as exc:  # the estimate must never end as a traceback
+            ns.log(f"estimator failed: {type(exc).__name__}")
+            raise ns.ScriptError(
+                "estimator_failed",
+                "the estimate could not be made from this model's files",
+                "The estimate could not be made from this model's files; run list-model-profiles "
+                "after the pull (nim-deploy) and report the model id",
+                ns.EXIT_EXTERNAL,
+            ) from exc
+        save(args.out, facts)
+    except ns.ScriptError as exc:
+        fail("model_free", exc, facts)
+    ns.emit(True, str(facts["verdict"]), "confirm_with_user" if "handoff" in facts else "ask_user", facts)
 
 
 # --- list -----------------------------------------------------------------------------------
@@ -3233,6 +3484,11 @@ def list_notes(facts: dict[str, Any], run: ListRun, scan: ListScan, on_cnd: bool
             "quota, as select does; GPU usage on the nodes is unknown, so say so."
         )
     notes.extend(region_notes(shown, facts["options"]["region"]))
+    if facts["skipped"].get("model_free", 0) > 0:
+        notes.append(
+            "Model-free NIMs serve a model you supply, so no list can say which models fit; for "
+            "a Hugging Face id or a local folder run the model-free command."
+        )
     if scan.outcome.late:
         again = "the cache answers the NGC part" if on_cnd else "the cache makes it faster"
         notes.append(
@@ -3558,6 +3814,79 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", metavar="FILE", help="also save the facts object as JSON, with every row"
     )
     list_.set_defaults(func=cmd_list)
+
+    model_free = sub.add_parser(
+        "model-free",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="for a Hugging Face model or a local folder: choose the model-free NIM image and "
+        "estimate whether it fits a saved environment",
+        description="Choose the model-free NIM image (vLLM by default, the newest plain version "
+        "tag, never latest) and estimate, from the model's own files, whether the model fits "
+        "the GPUs of an environment file for tensor parallel sizes 1, 2, 4 and 8. SOURCE is "
+        "hf://ORG/MODEL[:REVISION] (or ORG/MODEL), an absolute folder on this machine, or a "
+        "source that cannot be sized before the pull (ngc://, s3://, gs://, modelscope://). The "
+        "check reads the public Hugging Face model record and config.json anonymously, or the "
+        "folder's config.json and file sizes; it sends and reads no token and opens no weight "
+        "file. The result is an ESTIMATE, never a confirmation: the image's own "
+        "list-model-profiles, after the pull, is the authority. The hand-off pins the generated "
+        "profile name (vLLM) and carries the model source, engine arguments and estimate; "
+        "nothing is pulled or run.",
+        epilog='Example: python3 -I "<SKILL_DIR>/scripts/nimselect.py" model-free '
+        "hf://Qwen/Qwen3-8B --env ~/.cache/nim-select/env.json "
+        "--out ~/.cache/nim-select/select.json",
+    )
+    model_free.add_argument(
+        "model_source",
+        metavar="SOURCE",
+        help="hf://ORG/MODEL[:REVISION], ORG/MODEL, an absolute folder, or ngc://, s3://, gs://, "
+        "modelscope:// (not sized)",
+    )
+    model_free.add_argument("--env", required=True, metavar="FILE", help="file from inspect --out")
+    model_free.add_argument(
+        "--engine",
+        choices=("vllm", "sglang"),
+        default="vllm",
+        help="the image family; SGLang is never judged better than unknown (default: %(default)s)",
+    )
+    model_free.add_argument(
+        "--tag", help="image tag of the model-free repository (default: the newest plain version)"
+    )
+    model_free.add_argument(
+        "--tensor-parallel-size",
+        type=int,
+        metavar="N",
+        help="judge only this size (1, 2, 4 or 8; default: every valid size up to the usable "
+        "GPUs); a source that cannot be sized is handed off only with it",
+    )
+    model_free.add_argument("--max-gpus", type=int, metavar="N", help=MAX_GPUS_HELP)
+    model_free.add_argument(
+        "--need-lora", action="store_true", help="a LoRA profile and --enable-lora"
+    )
+    model_free.add_argument(
+        "--max-model-len",
+        type=int,
+        metavar="N",
+        help="the context to size and hand off, in tokens (default: the model's own, not handed "
+        "off)",
+    )
+    model_free.add_argument(
+        "--gpu-memory-utilization",
+        type=float,
+        metavar="X",
+        help="0.1 to 0.95; used in the estimate and handed off (default: 0.9, not handed off)",
+    )
+    model_free.add_argument(
+        "--kv-cache-dtype",
+        choices=("auto", "fp8"),
+        help="fp8 is used in the estimate and handed off (default: auto)",
+    )
+    model_free.add_argument(
+        "--served-model-name",
+        metavar="NAME",
+        help="the served model name to hand off (default: ORG/NAME, or the folder's name)",
+    )
+    model_free.add_argument("--out", metavar="FILE", help="also save the facts object as JSON")
+    model_free.set_defaults(func=cmd_model_free)
     return parser
 
 

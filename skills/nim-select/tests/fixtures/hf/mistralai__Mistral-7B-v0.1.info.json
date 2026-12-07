@@ -1,0 +1,41 @@
+{
+ "gated": false,
+ "id": "mistralai/Mistral-7B-v0.1",
+ "safetensors": {
+  "parameters": {
+   "BF16": 7241732096
+  },
+  "total": 7241732096
+ },
+ "sha": "27d67f1b5f57dc0953326b2601d68371d40ea8da",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 571
+  },
+  {
+   "rfilename": "model-00001-of-00002.safetensors",
+   "size": 9942981696
+  },
+  {
+   "rfilename": "model-00002-of-00002.safetensors",
+   "size": 4540516344
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 25125
+  },
+  {
+   "rfilename": "pytorch_model-00001-of-00002.bin",
+   "size": 9943028044
+  },
+  {
+   "rfilename": "pytorch_model-00002-of-00002.bin",
+   "size": 5064823659
+  },
+  {
+   "rfilename": "pytorch_model.bin.index.json",
+   "size": 23950
+  }
+ ]
+}

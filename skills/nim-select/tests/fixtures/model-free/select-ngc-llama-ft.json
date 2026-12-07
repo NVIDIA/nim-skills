@@ -1,0 +1,213 @@
+{
+ "credentials": [
+  "NGC_API_KEY"
+ ],
+ "engine": "vllm",
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 8,
+    "idle_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "estimate": {
+  "basis": "estimate",
+  "best_tp": null,
+  "candidates": [],
+  "confidence": "none",
+  "confirmed": false,
+  "label": "ESTIMATE from the model's published files; not confirmed by the NIM",
+  "reasons": [
+   "The ngc:// source cannot be read before the pull: the NIM can only tell after the pull, by its own list-model-profiles with this source (nim-deploy runs it)."
+  ],
+  "verdict": "unknown"
+ },
+ "family": "llm",
+ "family_source": "default",
+ "group": {
+  "available_gpus": 8,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 8,
+  "idle_indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 8,
+   "best_tp": 2,
+   "count": 8,
+   "name": "NVIDIA H100 NVL",
+   "pci_device_id": "2321:10de",
+   "required_gib": null,
+   "verdict": "unknown"
+  }
+ ],
+ "handoff": {
+  "backend": "vllm",
+  "confirm_with": "list-model-profiles",
+  "credentials": [
+   "NGC_API_KEY"
+  ],
+  "enable_lora": false,
+  "engine_args": [],
+  "estimate": {
+   "basis": "estimate",
+   "caps": [],
+   "confidence": "none",
+   "confirmed": false,
+   "gpu_memory_gib": 93.58,
+   "gpu_memory_utilization": 0.9,
+   "max_model_len": null,
+   "max_model_len_source": null,
+   "required_gib": null,
+   "suggested_max_model_len": null,
+   "weights_gib": null
+  },
+  "family": "llm",
+  "family_source": "default",
+  "gpu_count": 2,
+  "gpu_ids": [
+   0,
+   1
+  ],
+  "gpu_memory_utilization": null,
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=0,1",
+  "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+  "kv_cache_dtype": null,
+  "max_model_len": null,
+  "model": "ngc://acme/team/llama-ft:v2",
+  "model_free": true,
+  "model_profile": "vllm-tp2-pp1",
+  "model_sha": null,
+  "model_source": "ngc://acme/team/llama-ft:v2",
+  "model_source_kind": "ngc",
+  "pipeline_parallel_size": 1,
+  "profile_mode": "pinned",
+  "profile_name": "vllm-tp2-pp1",
+  "pull": "guest",
+  "risks": [],
+  "served_model_name": "acme/llama-ft",
+  "support_state": "current",
+  "tensor_parallel_size": 2,
+  "tokenizer_hint": null,
+  "tunable": true,
+  "unconfirmed": true,
+  "verdict": "unknown"
+ },
+ "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+ "image_choice": {
+  "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+  "kind": "newest",
+  "reason": "the newest plain version tag of the vllm model-free repository; no hardware or model variant is chosen by this skill"
+ },
+ "image_facts": {
+  "architectures": [
+   "amd64",
+   "arm64"
+  ],
+  "can_guest_pull": true,
+  "display_name": "vLLM Model-Free NIM",
+  "nvaie_supported": true,
+  "pull": "guest",
+  "size_gb": 12.64,
+  "support_state": "current"
+ },
+ "images_considered": [
+  {
+   "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+   "kind": "newest",
+   "metadata": "not_applicable",
+   "resource_id": "nim/nvidia/vllm-model-free-nim"
+  }
+ ],
+ "metadata": "not_applicable",
+ "mode": "model_free",
+ "model": "ngc://acme/team/llama-ft:v2",
+ "model_input": {
+  "gated": null,
+  "kind": "ngc",
+  "path": null,
+  "raw": "ngc://acme/team/llama-ft:v2",
+  "repo": "acme/team/llama-ft",
+  "revision": "v2",
+  "sha": null,
+  "uri": "ngc://acme/team/llama-ft:v2"
+ },
+ "model_specific_tags": [
+  "2.1.6-qwen3.8-2.4t",
+  "2.1.6-minimaxm3.1-flash",
+  "2.1.4-qwen3.8-flash-next",
+  "2.1.4-minimax-m3",
+  "2.1.4-kimi-k3"
+ ],
+ "notes": [
+  "Not selected by this skill: vllm-model-free-nim-experimental and sglang-model-free-nim-experimental (demonstration images), model-free-nim-pb6 and -pb7 (NVIDIA AI Enterprise production branch), and model-free-nim (End of Support, stopped at 2.0.13; the old path does not redirect).",
+  "The ngc:// source cannot be read before the pull: the NIM can only tell after the pull, by its own list-model-profiles with this source (nim-deploy runs it)."
+ ],
+ "resource_id": "nim/nvidia/vllm-model-free-nim",
+ "risks": [],
+ "source": "ngc",
+ "tag": "2.1.7",
+ "verdict": "unknown",
+ "warnings": []
+}

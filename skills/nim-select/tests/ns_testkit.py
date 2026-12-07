@@ -33,6 +33,7 @@ import cnd
 import env_inspect
 import listing
 import locality
+import mf_source
 import ngc_api
 import ns_common as ns
 import registry_labels as rl
@@ -48,6 +49,7 @@ CLOSED = "http://127.0.0.1:9"  # the discard port: nothing listens, so a request
 # The built-in values, to restore them (live tests, and tests of the URLs themselves).
 BUILT_IN: dict[tuple[Any, str], Any] = {
     (ngc_api, "DEFAULT_BASE"): ngc_api.DEFAULT_BASE,
+    (mf_source, "HF_BASE"): mf_source.HF_BASE,
     (rl, "harbor_base"): rl.harbor_base,
     (cnd, "TGC_BASE"): cnd.TGC_BASE,
     (cnd, "TURINGCM_BASE"): cnd.TURINGCM_BASE,
@@ -62,6 +64,11 @@ BUILT_IN: dict[tuple[Any, str], Any] = {
 def set_ngc_base(patches: pytest.MonkeyPatch, base: str) -> None:
     """Send the NGC API requests to `base` (it ends in /v2)."""
     patches.setattr(ngc_api, "DEFAULT_BASE", base)
+
+
+def set_hf_base(patches: pytest.MonkeyPatch, root: str) -> None:
+    """Send the Hugging Face requests to `root` (scheme://host:port)."""
+    patches.setattr(mf_source, "HF_BASE", root)
 
 
 def set_harbor_base(patches: pytest.MonkeyPatch, root: str) -> None:
@@ -108,6 +115,7 @@ def keep_offline(patches: pytest.MonkeyPatch) -> None:
     """The China NIM distributor catalogs and Harbor hosts, the location check and the country
     lookup go to a closed port: conftest.py does this for every test, and the runner for every
     script it runs."""
+    set_hf_base(patches, CLOSED)
     set_harbor_base(patches, CLOSED)
     set_tgc_base(patches, CLOSED)
     set_turingcm_base(patches, CLOSED)
@@ -124,6 +132,7 @@ def use_built_in_endpoints(patches: pytest.MonkeyPatch) -> None:
 # The `env` keys of run_cli that the runner applies; they never reach the script's environment.
 TEST_HOOKS: dict[str, Callable[[pytest.MonkeyPatch, str], None]] = {
     "TEST_NGC_BASE": set_ngc_base,
+    "TEST_HF_BASE": set_hf_base,
     "TEST_HARBOR_BASE": set_harbor_base,
     "TEST_TGC_BASE": set_tgc_base,
     "TEST_TURINGCM_BASE": set_turingcm_base,
@@ -352,6 +361,50 @@ def lightning_routes(*published: str, catalog: Route | None = None) -> dict[str,
         document = fixture_json("ngc", f"metadata-nemotron-3.5-lightning-30b-a3b-{tag}.json")
         routes[f"/v2/nim/metadata?resourceId={LIGHTNING_ID}&tag={tag}"] = (200, document)
     return routes
+
+
+# --- model-free NIMs and Hugging Face ------------------------------------------------------------
+
+MODEL_FREE_REPO = "nim/nvidia/vllm-model-free-nim"
+SGLANG_REPO = "nim/nvidia/sglang-model-free-nim"
+GATED_ANSWER = (401, {"error": "restricted"})  # a gated repository's config.json, without a token
+
+
+def model_free_routes() -> dict[str, Any]:
+    """NGC's model-free repositories as recorded on 2026-12-07 (fixtures/ngc, reduced to the
+    fields the scripts read): the vLLM, SGLang and End-of-Support repository records and their
+    image lists. No Metadata API answers (it never does for them): every other path is a 404."""
+    routes: dict[str, Any] = {}
+    for name, rid in (
+        ("vllm-model-free-nim", MODEL_FREE_REPO),
+        ("sglang-model-free-nim", SGLANG_REPO),
+        ("model-free-nim", "nim/nvidia/model-free-nim"),
+    ):
+        routes[f"/v2/repos/{rid}"] = (200, fixture_json("ngc", f"repo-{name}.json"))
+        routes[f"/v2/repos/{rid}/images"] = (200, fixture_json("ngc", f"images-{name}.json"))
+    return routes
+
+
+def hf_routes(*repos: str) -> dict[str, Any]:
+    """Hugging Face as it answered for the repositories named (`ORG/NAME`), from the reduced
+    records in fixtures/hf: the model record (`/api/models/ORG/NAME?blobs=true`) and config.json
+    (`/ORG/NAME/raw/main/config.json`). A gated repository's config.json is a 401. Serve these
+    with `serve` and send the requests there with TEST_HF_BASE (the root, without /v2)."""
+    routes: dict[str, Any] = {}
+    for repo in repos:
+        key = repo.replace("/", "__")
+        info = fixture_json("hf", f"{key}.info.json")
+        routes[f"/api/models/{repo}?blobs=true"] = (200, info)
+        config = fixture("hf", f"{key}.config.json")
+        routes[f"/{repo}/raw/main/config.json"] = (
+            (200, json.loads(config.read_text(encoding="utf-8"))) if config.exists() else GATED_ANSWER
+        )
+    return routes
+
+
+def hf_root(fake: FakeNgc) -> str:
+    """The root URL of a `serve` server, for TEST_HF_BASE."""
+    return fake.base.removesuffix("/v2")
 
 
 # --- GLM-5.1 on TGC -----------------------------------------------------------------------------
