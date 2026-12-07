@@ -118,9 +118,9 @@ layout, the cache, the served name, the unreviewed arguments and variables, and 
 
 ## Refused engine arguments and variables
 
-A flag is read by its name: lower case, `_` as `-`, the text after `=` ignored (an option written with underscores is refused on its own, see below). It is refused when
+A flag is read by its name: lower case, `_` as `-`, the text after `=` ignored (an option written with underscores or capital letters is refused on its own, see below). It is refused when
 it equals a refused name or abbreviates one with at least 3 letters (`--trust-remote` counts), so
-write the full flag. The same table applies to every candidate's `args` and to the base manifest.
+write the full flag. An abbreviation of `--trust-remote-code` is refused even with the confirmation. The same table applies to every candidate's `args` and to the base manifest.
 
 - Arguments: `--model`, `--host`, `--port`, `--served-model-name`, `--api-key`, `--hf-token`,
   `--ssl-*`, `--middleware`, any name that holds `plugin`, `--logits-processors`, `--worker-cls`,
@@ -129,7 +129,7 @@ write the full flag. The same table applies to every candidate's `args` and to t
   `--tokenizer`, `--tokenizer-mode`, `--lora-modules`, `--speculative-config`,
   `--otlp-traces-endpoint`, `--kv-transfer-config`, `--kv-events-config`,
   `--data-parallel-address`, `--master-addr`, `--headless`, `--distributed-executor-backend`,
-  `--root-path`. A first argument that is not an option is refused too, and so is any option written with underscores (`--max_model_len`: the NIM rejects it; write `--max-model-len`).
+  `--root-path`. A first argument that is not an option is refused too, and so is any long option that is not in lower case with hyphens (`--max_model_len`, `--Max-Model-Len`: the NIM rejects them; write `--max-model-len`).
 - Variables (any case): `NIM_PASSTHROUGH_ARGS`, `HF_ENDPOINT`, `HF_HUB_ENDPOINT`,
   `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3`, `MODELSCOPE_ENDPOINT`, `REQUESTS_CA_BUNDLE`,
   `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`,
@@ -161,8 +161,9 @@ write the full flag. The same table applies to every candidate's `args` and to t
   the NIM's documentation describes (an argument overrides what the profile sets), but it has not
   been measured on a started NIM yet. If the baseline start rejects the pair, report the error and
   ask the user; never drop the pin to make it start.
-- Write every engine flag with hyphens (`--max-model-len`). The NIM's own argument parser rejects
-  the underscore spelling (`--max_model_len`: unrecognized arguments, exit 2), so the runner
+- Write every engine flag in lower case with hyphens (`--max-model-len`). The NIM's own argument
+  parser is case sensitive and rejects the underscore spelling (`--max_model_len`: unrecognized
+  arguments, exit 2), so the runner
   refuses it (`engine_arg_refused`) before anything starts.
 - The engine takes a share of each GPU's memory (`--gpu-memory-utilization`, 0.9 by default, 0.92
   seen on one GPU) whatever the model size, and a start fails when less than that is free

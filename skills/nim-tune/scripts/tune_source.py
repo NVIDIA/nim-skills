@@ -457,6 +457,23 @@ def underscore_flag(token: object) -> bool:
     )
 
 
+def spelling_problem(token: object) -> str | None:
+    """`underscores` or `capital letters` for a long option the NIM's parser would reject, else None.
+
+    The rule (the same as the sibling deploy skill): a long option equals its lower-case hyphen
+    spelling exactly. argparse is case sensitive and takes hyphens only, so `--max_model_len`
+    and `--Max-Model-Len` end in `unrecognized arguments`. Short flags and values are left alone.
+    """
+    if not isinstance(token, str) or not token.startswith("--"):
+        return None
+    spelled = token.partition("=")[0]
+    if "_" in spelled:
+        return "underscores"
+    if spelled != spelled.lower():
+        return "capital letters"
+    return None
+
+
 def looks_like_source(token: str) -> bool:
     """True for a value that names a model: a `scheme://` reference or an absolute path."""
     return bool(_SCHEME.match(token)) or token.startswith("/")

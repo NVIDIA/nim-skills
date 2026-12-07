@@ -713,29 +713,39 @@ def model_free_review(
                 "Start the arguments with an option such as --max-num-seqs.",
             )
         for token in args:
-            if ts.underscore_flag(token):
-                bad(
-                    "engine_arg_refused",
-                    f"{where}: {str(token).partition('=')[0][:60]} uses underscores: the NIM "
-                    "rejects that spelling",
-                    f"Write the option with hyphens ({str(token).partition('=')[0][:60].replace('_', '-')}), "
-                    "as references/nim-knobs.md does.",
-                )
-                continue
             hit = ts.arg_refusal(token)
-            if hit is None:
-                continue
-            if hit[0] == "remote_code" and allow_code:
-                code_used.append(hit[1])
-            elif hit[0] == "remote_code":
-                bad("engine_arg_refused", f"{where}: {hit[1]} needs confirmation", REMOTE_CODE_FIX)
-            else:
+            if hit is not None and hit[0] == "refused":
                 bad(
                     "engine_arg_refused",
                     f"{where}: {hit[1]} is refused for a model-free NIM",
                     "Remove it; write the full flag (an abbreviation is refused too). "
                     "references/model-free.md lists what is refused and why.",
                 )
+                continue
+            problem = ts.spelling_problem(token)
+            if problem:
+                spelled = str(token).partition("=")[0][:60]
+                bad(
+                    "engine_arg_refused",
+                    f"{where}: {spelled} uses {problem}: the NIM rejects that spelling",
+                    f"Write the option in lower case with hyphens ({spelled.replace('_', '-').lower()}), "
+                    "as references/nim-knobs.md does.",
+                )
+                continue
+            if hit is None:
+                continue
+            if allow_code and hit[1] != ts.REMOTE_CODE_ARG:
+                # an abbreviation is never confirmed: the full flag is the only spelling allowed
+                bad(
+                    "engine_arg_refused",
+                    f"{where}: {hit[1]} is refused for a model-free NIM",
+                    "Remove it; write the full flag (an abbreviation is refused too). "
+                    "references/model-free.md lists what is refused and why.",
+                )
+            elif allow_code:
+                code_used.append(hit[1])
+            else:
+                bad("engine_arg_refused", f"{where}: {hit[1]} needs confirmation", REMOTE_CODE_FIX)
 
     def check_env(names: list[str], values: dict[str, Any], where: str) -> None:
         """Refuse every refused variable name in one environment."""

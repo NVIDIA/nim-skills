@@ -59,6 +59,7 @@ SOURCE_TABLE: list[tuple[str, str | None, str]] = [
     ("gs://bucket//x", None, "grammar"),
     ("HF://org/model", None, "scheme"),
     ("file:///data/x", None, "scheme"),
+    ("file:///data/models/x", None, "scheme"),
     ("local:///data/x", None, "scheme"),
     ("http://host/model", None, "scheme"),
     ("https://huggingface.co/org/model", None, "scheme"),
@@ -245,6 +246,49 @@ def test_refusal_table() -> None:
         assert ts.env_refusal(name) is None, name
 
 
+# the spelling rule, shared with nim-deploy: a long option equals its lower-case hyphen spelling
+# exactly; the NIM's parser is case sensitive and takes hyphens only. (token, problem)
+SPELLING_TABLE: list[tuple[str, str | None]] = [
+    ("--max-model-len", None),
+    ("--max-model-len=4096", None),
+    ("--max_model_len", "underscores"),
+    ("--max_model_len=4096", "underscores"),
+    ("--Max-Model-Len", "capital letters"),
+    ("--MAX-MODEL-LEN=4096", "capital letters"),
+    ("--max-model-len=ABC", None),  # a capital in the value is no problem
+    ("--trust-remote-code", None),
+    ("--TRUST-REMOTE-CODE", "capital letters"),
+    ("--trust_remote_code", "underscores"),
+    ("-tp", None),
+    ("-TP", None),  # short flags are left alone
+    ("64", None),
+    ("Auto", None),
+]
+
+
+def test_spelling_table() -> None:
+    """Shared rule (a copy): a long option must equal its lower-case hyphen spelling."""
+    for token, problem in SPELLING_TABLE:
+        assert ts.spelling_problem(token) == problem, token
+    assert ts.spelling_problem(None) is None
+
+
+def test_remote_code_abbreviations_and_spellings_stay_visible_to_the_refusal_rule() -> None:
+    """The refusal rule names an abbreviation, so the campaign can refuse it even when confirmed."""
+    assert ts.arg_refusal("--trust-remote") == ("remote_code", "--trust-remote")
+    assert ts.arg_refusal("--TRUST-REMOTE-CODE") == ("remote_code", "--trust-remote-code")
+    assert ts.arg_refusal("--trust-remote-code") == ("remote_code", ts.REMOTE_CODE_ARG)
+    assert ts.spelling_problem("--TRUST-REMOTE-CODE") == "capital letters"
+
+
+def test_every_proxy_name_is_accepted_and_listed() -> None:
+    """The contract: proxy variables are not refused, and an unreviewed name is never silent."""
+    for name in sorted(ts.PROXY_ENV):
+        for spelled in (name, name.lower()):
+            assert ts.env_refusal(spelled) == "proxy", spelled
+            assert ts.unreviewed_env([spelled]) == [spelled], spelled
+
+
 def test_normalise_flag_table() -> None:
     table = {
         "--Max_Model_Len=4096": "--max-model-len",
@@ -287,6 +331,7 @@ def test_leading_values_and_the_review_lists() -> None:
 
 # a macOS home prefix, built here so no line of the file holds a personal path
 MAC = "/" + "Users"
+HOME = f"{MAC}/alice"
 MOUNT_TABLE: list[tuple[str, str | None]] = [
     ("/", "root"),
     ("/etc", "system"),
@@ -299,28 +344,28 @@ MOUNT_TABLE: list[tuple[str, str | None]] = [
     ("/opt/nim", "system"),
     ("/opt/nim/models", "system"),
     ("/workspace/x", "system"),
-    ("/var", "data"),
-    ("/data", "data"),
-    ("/opt", "data"),
-    ("/mnt", "data"),
-    ("/srv", "data"),
-    ("/media", "data"),
-    ("/home", "data"),
-    (f"{MAC}/alice", "home"),
+    ("/var", "broad"),
+    ("/data", "broad"),
+    ("/opt", "broad"),
+    ("/mnt", "broad"),
+    ("/srv", "broad"),
+    ("/media", "broad"),
+    ("/home", "broad"),
+    (HOME, "home"),
     (f"{MAC}/bob", "home"),
-    (f"{MAC}/alice/.ssh", "credentials"),
-    (f"{MAC}/alice/.ssh/keys", "credentials"),
-    (f"{MAC}/alice/.aws", "credentials"),
-    (f"{MAC}/alice/.gnupg", "credentials"),
-    (f"{MAC}/alice/.kube", "credentials"),
-    (f"{MAC}/alice/.docker", "credentials"),
-    (f"{MAC}/alice/.azure", "credentials"),
-    (f"{MAC}/alice/.config/gcloud", "credentials"),
-    (f"{MAC}/alice/.netrc", "credentials"),
-    (f"{MAC}/alice/.npmrc", "credentials"),
-    (f"{MAC}/alice/.pypirc", "credentials"),
-    (f"{MAC}/alice/.cache/huggingface/hub", "credentials"),
-    (f"{MAC}/alice/.huggingface", "credentials"),
+    (HOME + "/.ssh", "credentials"),
+    (HOME + "/.ssh/keys", "credentials"),
+    (HOME + "/.aws", "credentials"),
+    (HOME + "/.gnupg", "credentials"),
+    (HOME + "/.kube", "credentials"),
+    (HOME + "/.docker", "credentials"),
+    (HOME + "/.azure", "credentials"),
+    (HOME + "/.config/gcloud", "credentials"),
+    (HOME + "/.netrc", "credentials"),
+    (HOME + "/.npmrc", "credentials"),
+    (HOME + "/.pypirc", "credentials"),
+    (HOME + "/.cache/huggingface/hub", "credentials"),
+    (HOME + "/.huggingface", "credentials"),
     ("/data/.aws/cache", "credentials"),
     ("relative/models", "absolute"),
     ("", "absolute"),
@@ -328,15 +373,16 @@ MOUNT_TABLE: list[tuple[str, str | None]] = [
     ("/var/lib/models", None),
     ("/opt/models", None),
     ("/mnt/disk1/models", None),
-    (f"{MAC}/alice/models", None),
-    (f"{MAC}/alice/.config/other", None),
-    (f"{MAC}/alice/.cache/pip", None),
+    (HOME + "/models", None),
+    (HOME + "/.config/other", None),
+    (HOME + "/.cache/pip", None),
+    (HOME + "/.cache/nim", None),
     ("/optional", None),
 ]
 MOUNT_WORDS = {
     "root": "root folder",
     "system": "system folder",
-    "data": "other people's data",
+    "broad": "other people's data",
     "home": "home folder",
     "credentials": "credentials",
     "absolute": "not an absolute path",

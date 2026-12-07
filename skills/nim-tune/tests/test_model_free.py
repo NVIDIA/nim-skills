@@ -772,6 +772,35 @@ def test_an_option_with_underscores_is_refused(tmp_path: Path) -> None:
     assert code == 2 and codes(out) == ["engine_arg_refused"]
 
 
+def test_capital_letters_in_a_long_option_are_refused(tmp_path: Path) -> None:
+    for args in (["--Max-Num-Seqs", "64"], ["--MAX-MODEL-LEN=8192"], ["--Gpu-Memory-Utilization=0.5"]):
+        cand = [{"id": "before", "gpus": 2, "args": args}]
+        code, out = dry(tmp_path, candidates=cand)
+        assert code == 2 and codes(out) == ["engine_arg_refused"], args
+        assert "capital letters" in out["errors"][0]["message"]
+        assert "lower case" in out["errors"][0]["fix"]
+    # a capital in a value is no problem (short flags are left alone: tests/test_tune_source.py)
+    cand = [{"id": "before", "gpus": 2, "args": ["--dtype", "Auto"]}]
+    assert dry(tmp_path, candidates=cand)[0] == 0
+    path = k8s_campaign(tmp_path, args=["--Max-Num-Seqs", "8"])
+    code, out = K.run(tmp_path, str(path), "--out", str(tmp_path / "r"), "--dry-run")
+    assert code == 2 and codes(out) == ["engine_arg_refused"]
+
+
+def test_remote_code_is_refused_in_every_spelling_but_the_exact_one_even_when_confirmed(
+    tmp_path: Path,
+) -> None:
+    flag = [{"id": "before", "gpus": 2, "args": ["--trust-remote-code"]}]
+    block = with_env(tmp_path, NIM_MODEL_PATH=f"hf://org/m:{SHA}")
+    assert dry(tmp_path, block, candidates=flag, confirm_remote_code=True)[0] == 0
+    for token in ("--trust-remote", "--trust-remote-co", "--TRUST-REMOTE-CODE", "--Trust-Remote-Code=1",
+                  "--trust_remote_code"):  # fmt: skip
+        cand = [{"id": "before", "gpus": 2, "args": [token]}]
+        code, out = dry(tmp_path, block, candidates=cand, confirm_remote_code=True)
+        assert code == 2 and codes(out) == ["engine_arg_refused"], token
+        assert "remote_code" not in out.get("facts", {}).get("model_free", {}), token
+
+
 def test_a_candidate_may_not_change_the_model(tmp_path: Path) -> None:
     """A candidate's NIM_MODEL_PATH is checked like the shared one and may not differ from it, so
     the remote-code rule (confirmation and a pinned commit) cannot be bypassed by a swap."""
