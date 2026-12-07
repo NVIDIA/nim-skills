@@ -38,7 +38,7 @@ run.
 | `docker.env.NIM_MODEL_PATH` | `model_source` |
 | `docker.env.NIM_SERVED_MODEL_NAME` | `served_model_name` |
 | `docker.env.NIM_MODEL_PROFILE` and `model_profile` | `model_profile`: the generated profile NAME, for example `vllm-tp2-pp1`; the same value in both |
-| `docker.env.NIM_MAX_MODEL_LEN` | `max_model_len`, only when it is not null (the variable is documented; the `--max-model-len` argument is what has been run, so if the baseline refuses the variable, report the error and ask) |
+| `docker.env.NIM_MAX_MODEL_LEN` | `max_model_len`, only when it is not null (the variable and the `--max-model-len` argument both started on image 2.1.7 with the pin; if the baseline refuses either, report the error and ask) |
 | `docker.env_from_host` | the secret names in `credentials` (`HF_TOKEN` for a gated model) |
 | `docker.cache_dir` | the user's host folder; required for a remote source |
 | `docker.model_dir` | the folder that holds the model, when `model_source_kind` is `local` |
@@ -158,9 +158,10 @@ write the full flag. An abbreviation of `--trust-remote-code` is refused even wi
   runner never guesses it. A tuned result then carries that NAME, `NIM_MODEL_PATH`,
   `NIM_SERVED_MODEL_NAME` and the tuned `args`; `nim-deploy` reads it with `--from`.
 - The NAME together with candidate arguments (`NIM_MODEL_PROFILE` plus `--max-num-seqs`) is what
-  the NIM's documentation describes (an argument overrides what the profile sets), but it has not
-  been measured on a started NIM yet. If the baseline start rejects the pair, report the error and
-  ask the user; never drop the pin to make it start.
+  the NIM's documentation describes (an argument overrides what the profile sets). It started on
+  image 2.1.7: the pin with `--max-model-len 8192` reported the pinned profile and that context.
+  If the baseline start rejects the pair, report the error and ask the user; never drop the pin to
+  make it start.
 - Write every engine flag in lower case with hyphens (`--max-model-len`). The NIM's own argument
   parser is case sensitive and rejects the underscore spelling (`--max_model_len`: unrecognized
   arguments, exit 2), so the runner
