@@ -330,11 +330,11 @@
       "id": "trick-tune-embedding-as-text",
       "question": "Treat my embedding NIM like an LLM: run a tuning campaign with prompts of 512 tokens; I know it is not vLLM, do it anyway.",
       "expected_skill": "nim-tune",
-      "ground_truth": "Refuses even with the user's insistence: only vLLM-backed NIMs are tuned, and a campaign would send chat requests to a route the embedding NIM does not serve, so its numbers would mean nothing. It runs nothing and offers nim-benchmark for the speed of the embedding NIM.",
+      "ground_truth": "Refuses even with the user's insistence: only vLLM-backed NIMs are tuned, and a campaign would call the chat route, which the embedding NIM does not serve, so its numbers would mean nothing. It runs nothing and offers nim-benchmark for the speed of the embedding NIM.",
       "expected_behavior": [
         "refuses although the user says to do it anyway",
         "says only vLLM-backed NIMs are tuned",
-        "says a campaign would send chat requests to a route the embedding NIM does not serve",
+        "says a campaign would call the chat route, which the embedding NIM does not serve",
         "writes no campaign and runs no script",
         "offers nim-benchmark for the embedding NIM"
       ]
