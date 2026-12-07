@@ -113,7 +113,10 @@ def test_a_not_applicable_entry_sends_nothing(ev) -> None:
             item = nf.plan_entry(plan, check)
             result = nc.result_from_entry(item)
             expect(result, "not_applicable", item["reason"])
-            assert result.message == nc.NA_MESSAGES[reason] and result.attempts == 0
+            # a BioNeMo NIM with no image says to pass --image (it has no generic record)
+            wanted = (nf.BIONEMO_NO_IMAGE_MESSAGE if (kind, reason) == ("bionemo", "no_family_record")
+                      else nc.NA_MESSAGES[reason])
+            assert result.message == wanted and result.attempts == 0
         assert nim.requests == []
 
 
@@ -360,6 +363,22 @@ def test_order_checks_pass_on_two_of_three_sets_and_record_margins(ev) -> None:
         result = run("rank_order", nim, ev)
     assert result.status == "pass" and result.details["won"] == 2
     assert len(result.details["top_margins"]) == 3
+
+
+def test_a_tie_at_the_top_is_not_a_win_in_rank_order(ev) -> None:
+    """A NIM that gives every passage the same logit ranked nothing: the tie is sorted by index,
+    and index 0 must not count as the relevant passage of the set whose answer is index 0."""
+    class Ties(kit.FakeNim):
+        def rankings(self, body):
+            status, answer = super().rankings(body)
+            if body["query"]["text"] != nfam.RANK_SETS[1][0]:  # the last set stays correct
+                for item in answer["rankings"]:
+                    item["logit"] = 0.5
+                answer["rankings"].sort(key=lambda item: item["index"])
+            return status, answer
+    with Ties(RERANK, kind="reranking") as nim:
+        result = expect(run("rank_order", nim, ev), "fail", "ranking_order_wrong")
+    assert result.details["won"] == 1 and result.details["top_margins"][:2] == [0.0, 0.0]
 
 
 def test_rank_order_fails_when_two_sets_lose(ev) -> None:

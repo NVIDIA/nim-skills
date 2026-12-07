@@ -12,6 +12,8 @@ metadata:
     - reasoning
     - vlm
     - embedding
+    - reranking
+    - bionemo
 ---
 
 # NIM smoke check
@@ -48,7 +50,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | model | no | the script reads `/v1/models`; with several base models it stops and lists them; with LoRA adapters it tests the base model unless `--model` names an adapter | "Which served model should I test: A or B?" |
 | key variable | hosted, or a gateway with a key | the user: the NAME of a variable holding the key; always pass it as `--api-key-env NAME`, also `--api-key-env NVIDIA_API_KEY` for `https://integrate.api.nvidia.com` (plain http is refused) | "Which environment variable holds the key? Set it with `read -rs NAME && export NAME`, which keeps it out of your shell history; do not paste it here." |
 | kind | no | the script reads it from the record, the image or the served name; pass `--kind embedding\|reranking\|bionemo\|vlm\|llm` when it cannot, or the user says | "Is this an embedding, reranking or BioNeMo NIM?" |
-| image | NIM 1.x behind a URL; a Hugging Face id (`ORG/NAME`) behind a URL | the script reads it from Docker or Kubernetes; for a plain URL, `--image` sharpens the match, and on NIM 1.x it decides whether tool calling is on by default: when a warning says the 1.x image is not known, ask and rerun with `--image`; a served id `ORG/NAME` may be a model-free NIM, where `--image` decides whether a missing tool parser is a setting (a mismatch with the image found is warned) | "Which image does the NIM run (nvcr.io/nim/TEAM/REPO:TAG)?" |
+| image | NIM 1.x behind a URL; a Hugging Face id (`ORG/NAME`) behind a URL; a BioNeMo NIM behind a URL | the script reads it from Docker or Kubernetes; for a plain URL, `--image` sharpens the match, and on NIM 1.x it decides whether tool calling is on by default: when a warning says the 1.x image is not known, ask and rerun with `--image`; a served id `ORG/NAME` may be a model-free NIM, where `--image` decides whether a missing tool parser is a setting (a mismatch with the image found is warned) | "Which image does the NIM run (nvcr.io/nim/TEAM/REPO:TAG)?" |
 | documentation link | a feature the table does not document | the user (`--documented FEATURE=URL`; reasoning also `--reasoning-on` and `--reasoning-off` with the documented switch) | "Which page documents <feature> for this model?" |
 | full set | no | the user asks for everything: `--extended` | no |
 
@@ -58,7 +60,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. Other codes: On failure |
 | preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | show `facts.plan`, then run | as run |
 | report | Show `facts.results` as a table with five columns: check, result, reason, evidence file, sources (each result's `sources`: the docs that made the check apply, or not apply; passes too). Then each `not_applicable` with its reason, each `fail` with its `hint`, `facts.warnings` and the report path `facts.report` | done | - |
-| hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed | done | - |
+| hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features (a kind with no checks run, `other` or no record, is up, not tested) and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed | done | - |
 | features | `scripts/nimsmoke.py features --model ID` (add `--kind K` for a kind): what the tables document and the plan, offline | answer from it | - |
 | resume | `scripts/nimsmoke.py report DIR`: a finished run again, after context loss | report | - |
 
@@ -75,7 +77,6 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | json_schema | `response_format` with a small JSON schema | the answer parses and matches |
 | image | one tiny PNG, and the same text with no image | an answer, and more prompt tokens with the image |
 | concurrency | 4 chats at once (`--concurrency`, at most 8; at most 4 on the hosted API) | all answer |
-
 | embedding, reranking, BioNeMo | the kind's own documented request, never a chat; see `references/families.md` | the documented answer |
 
 `--extended` adds a streamed tool call, parallel tool calls and `tool_choice: none`. Requests, reasons and sources: `references/checks.md`.

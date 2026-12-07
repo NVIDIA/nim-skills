@@ -311,6 +311,9 @@ NAME_MARKERS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
+NAME_MAX_CHARS = 256
+
+
 def _name_parts(text: str) -> list[str]:
     return [part for part in re.split(r"[-_./\s]+", text.lower()) if part]
 
@@ -320,10 +323,12 @@ def _same_word(word: str, part: str) -> bool:
 
 
 def name_kind(text: object) -> str | None:
-    """The kind a repository path or a served id names (NAME_MARKERS), or None."""
+    """The kind a repository path or a served id names (NAME_MARKERS), or None. Only the first
+    NAME_MAX_CHARS characters are read: a served id comes from the endpoint, and a very long
+    one would otherwise cost the scan of every marker over every part."""
     if not isinstance(text, str):
         return None
-    parts = _name_parts(text)
+    parts = _name_parts(text[:NAME_MAX_CHARS])
     for markers, kind in NAME_MARKERS:
         for marker in markers:
             words = marker.split("-")
@@ -348,14 +353,30 @@ def image_path(image: str | None) -> str | None:
     return f"{head}/{leaf}" if head else leaf
 
 
+def image_name_text(image: str | None) -> str | None:
+    """The text of an image that names its kind: `nim/TEAM/REPO` for an NGC image (the path
+    starts with nim/), the repository leaf for any other path. A mirror's own folders
+    (`myorg/image-tools/llama-3.1-8b`) are not the NIM's name, so a word in them (image) does
+    not give a chat NIM the kind of a vision NIM."""
+    path = image_path(image)
+    if path is None or path.startswith("nim/"):
+        return path
+    return path.rsplit("/", 1)[-1]
+
+
 def kind_from_probes(probes: Mapping[str, Any] | None) -> str | None:
     """The kind two read-only probes show, or None: the routes of GET /openapi.json
     (/v1/embeddings, /v1/ranking, a /biology/ route), or a /v1/models answer in the
     available_models shape, which no chat NIM gives. A probe only keeps chat checks from being
-    sent to a NIM that has no chat route; it never makes a check apply (the record does)."""
+    sent to a NIM that has no chat route; it never makes a check apply (the run plans only
+    health and models, and --kind confirms the kind). A NIM whose routes include
+    /v1/chat/completions is not named by the other routes it lists (an OpenAI-compatible
+    server lists /v1/embeddings too): the kind stays unknown and the route guard applies."""
     if not isinstance(probes, Mapping):
         return None
     paths = [path for path in probes.get("openapi_paths") or [] if isinstance(path, str)]
+    if "/v1/chat/completions" in paths:
+        return None
     if "/v1/embeddings" in paths:
         return "embedding"
     if "/v1/ranking" in paths:
@@ -385,7 +406,7 @@ def kind_of(
         return ("vlm", "record") if record_kind == "vlm" else ("llm", "default")
     if record_kind in KINDS:
         return str(record_kind), "record"
-    for text in (image_path(image), served_id):
+    for text in (image_name_text(image), served_id):
         found = name_kind(text)
         if found:
             return found, "name"
@@ -2124,13 +2145,19 @@ NO_FAMILY_RECORD_WARNING = (
     "health and models). Ask the user for the page that documents one prediction request of "
     "this NIM; this skill sends no request that no source documents."
 )
+BIONEMO_IMAGE_HINT = " or pass --image IMAGE (the nim-deploy run records it)"
+BIONEMO_NO_IMAGE_MESSAGE = (
+    "No record documents a request for this NIM, so none is sent. Ask the user for the page "
+    "that documents one request of this NIM" + BIONEMO_IMAGE_HINT + "."
+)
 OTHER_KIND_WARNING = (
     "This NIM is of kind other (speech, vision or another API this skill has no documented "
     "request for): only health and models run, and no chat request is sent."
 )
 FAMILY_KIND_WARNING = {
-    "probe": "The kind of this NIM comes from a probe, not from its image or a record: pass "
-             "--kind to confirm it.",
+    "probe": "The kind of this NIM comes from a probe, not from its image or a record, so only "
+             "health and models run and no request of its own API is sent: pass --kind to "
+             "confirm the kind and run its checks.",
 }
 
 
@@ -2157,6 +2184,9 @@ def _decide_family(ctx: _Context, check: str) -> dict[str, Any]:
     if check == "concurrency" and kind == "bionemo":
         return _entry(check, "not_applicable", "bio_long_running", sources=sources)
     if record is None:
+        if kind == "bionemo" and not ctx.target_image:
+            return _entry(check, "not_applicable", "no_family_record",
+                          message=BIONEMO_NO_IMAGE_MESSAGE)
         return _entry(check, "not_applicable", "no_family_record")
     warnings = [DOCS_RECORD_WARNING] if record.get("verified") == "docs" else []
     request: dict[str, Any] = {
@@ -2341,7 +2371,11 @@ def _family_plan(ctx: _Context, selected: tuple[str, ...], probes: Mapping[str, 
     if kind == "other":
         ctx.warnings.append(OTHER_KIND_WARNING)
     elif record is None:
-        ctx.warnings.append(NO_FAMILY_RECORD_WARNING.format(kind=kind))
+        text = NO_FAMILY_RECORD_WARNING.format(kind=kind)
+        if kind == "bionemo" and not ctx.target_image:  # a BioNeMo NIM has no generic record
+            text = text.replace(" of this NIM; this skill", " of this NIM" + BIONEMO_IMAGE_HINT
+                                + "; this skill", 1)
+        ctx.warnings.append(text)
     if isinstance(probes, Mapping) and probes.get("models_shape") == "available_models":
         ctx.warnings.append(
             "/v1/models answers with an available_models list, which a chat NIM does not give, "

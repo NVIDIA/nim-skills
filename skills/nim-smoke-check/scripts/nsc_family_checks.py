@@ -255,7 +255,8 @@ def check_rank_order(ep: nc.Endpoint, ev: nc.Evidence | None, model: str,
             return failed
         top, runner_up = ranking[0], ranking[1] if len(ranking) > 1 else ranking[0]
         margins.append(round(top[1] - runner_up[1], 4))
-        won += top[0] == relevant
+        # a tie at the top is not a win: a NIM that gives every passage one logit ranked nothing
+        won += top[0] == relevant and (len(ranking) == 1 or top[1] > runner_up[1])
     details = {"sets": len(sets), "won": won, "top_margins": margins}
     if won < nfam.MIN_TRIPLES_WON:
         return s.result(nc.FAIL, "ranking_order_wrong", f"the passage that answers the query "

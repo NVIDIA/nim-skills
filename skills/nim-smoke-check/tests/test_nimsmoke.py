@@ -1829,6 +1829,11 @@ def test_run_an_embedding_nim_never_posts_to_chat(tmp_path: Path) -> None:
     assert all(set(r) == RESULT_KEYS and r["sources"] for r in facts["results"])
     assert facts["target"]["record"] == "nemotron-embed"
     assert facts["target"]["served_id"] == EMBED_MODEL
+    # health cites the kind's page, as models does, not the chat NIM's quickstart
+    for check in ("health", "models"):
+        sources = by_id(payload)[check]["sources"]
+        urls = [src if isinstance(src, str) else src.get("url") for src in sources]
+        assert urls and not any("large-language-models" in str(url) for url in urls), (check, urls)
 
 
 def test_run_a_reranking_nim_never_posts_to_chat(tmp_path: Path) -> None:
@@ -1903,6 +1908,40 @@ def test_bionemo_model_flag_only_finds_the_record(tmp_path: Path) -> None:
     assert any("--model is not sent" in w for w in payload["facts"]["warnings"])
 
 
+def test_a_bionemo_run_with_no_record_and_no_image_says_to_pass_the_image(
+    tmp_path: Path,
+) -> None:
+    with kit.FakeNim("DiffDock", kind="bionemo") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--kind", "bionemo")
+    assert code == 0
+    result = by_id(payload)["bio_predict"]
+    assert (result["status"], result["reason"]) == ("not_applicable", "no_family_record")
+    assert "--image IMAGE (the nim-deploy run records it)" in result["message"]
+    assert any("--image IMAGE (the nim-deploy run records it)" in w
+               for w in payload["facts"]["warnings"])
+    # an image that matches no record is named already: the same hint would not help
+    with kit.FakeNim("DiffDock", kind="bionemo") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "other", "--kind", "bionemo", "--image",
+                                 "nvcr.io/nim/mit/diffdock:1.0.0")
+    result = by_id(payload)["bio_predict"]
+    assert result["reason"] == "no_family_record"
+    assert "--image IMAGE" not in result["message"]
+    assert not any("--image IMAGE" in w for w in payload["facts"]["warnings"])
+
+
+def test_a_404_on_the_model_list_of_a_default_kind_hints_at_the_kind(tmp_path: Path) -> None:
+    with kit.FakeNim("OpenFold2", kind="bionemo", models_shape="missing") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out")
+    assert code == 4, payload
+    result = by_id(payload)["models"]
+    assert (result["status"], result["reason"]) == ("fail", "http_error")
+    for text in (result["hint"], result["message"]):
+        assert "--kind bionemo, embedding or reranking" in text
+    with kit.FakeNim("OpenFold2", kind="bionemo", models_shape="missing") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "kind", "--kind", "bionemo")
+    assert not by_id(payload)["models"].get("hint")
+
+
 def test_unknown_kind_sends_at_most_one_chat_post_then_wrong_route(tmp_path: Path) -> None:
     with kit.FakeNim("acme/foo-v2", kind="embedding") as nim:
         code, payload, _ = smoke(nim, tmp_path / "out")
@@ -1920,18 +1959,72 @@ def test_unknown_kind_sends_at_most_one_chat_post_then_wrong_route(tmp_path: Pat
     assert payload["facts"]["target"]["kind_how"] == "default"
 
 
-def test_an_unknown_kind_that_the_openapi_routes_name_is_planned_as_that_kind(
+def test_an_unknown_kind_that_the_openapi_routes_name_is_a_guard_only(
     tmp_path: Path,
 ) -> None:
-    with kit.FakeNim(EMBED_MODEL.replace("Embed", "Vec"), kind="embedding", openapi="kind",
-                     embed_dim=64) as nim:
+    """A probe keeps chat away and runs health and models: it never makes a request of the
+    kind's own API apply (the contract: a negative guard only); --kind confirms the kind."""
+    served = EMBED_MODEL.replace("Embed", "Vec")
+    with kit.FakeNim(served, kind="embedding", openapi="kind", embed_dim=64) as nim:
         code, payload, _ = smoke(nim, tmp_path / "out")
-        assert chat_posts(nim) == [] and nim.gets("/openapi.json")
+        assert nim.posts() == [] and nim.gets("/openapi.json")
     assert code == 0, payload
-    assert (payload["facts"]["target"]["kind"], payload["facts"]["target"]["kind_how"]) == (
-        "embedding", "probe")
-    assert statuses(payload)["embed_query"] == ("pass", "ok")
+    target = payload["facts"]["target"]
+    assert (target["kind"], target["kind_how"], target["record"]) == ("embedding", "probe", None)
+    found = statuses(payload)
+    assert found["health"] == ("pass", "ok") and found["models"] == ("pass", "ok")
+    assert found["embed_query"] == ("not_applicable", "no_family_record")
     assert any("comes from a probe" in w for w in payload["facts"]["warnings"])
+    assert any("No request of this NIM's own API was sent" in w
+               for w in payload["facts"]["warnings"])
+    with kit.FakeNim(served, kind="embedding", openapi="kind", embed_dim=64) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "confirmed", "--kind", "embedding")
+        assert nim.gets("/openapi.json") == [] and chat_posts(nim) == []
+    assert code == 0 and statuses(payload)["embed_query"] == ("pass", "ok")
+    assert payload["facts"]["target"]["kind_how"] == "user"
+
+
+def test_a_chat_server_that_lists_embeddings_too_is_still_a_chat_nim(tmp_path: Path) -> None:
+    """The OpenAPI document of an OpenAI-compatible server lists /v1/embeddings next to
+    /v1/chat/completions: that does not make the NIM an embedding NIM, and the chat checks run
+    as they did before the probe."""
+    with kit.FakeNim(UNKNOWN, openapi="chat_embed") as nim:
+        code, payload, _ = smoke(nim, tmp_path / "out", "--checks", "health,models,chat,stream")
+        assert nim.gets("/openapi.json") and nim.posts("/v1/embeddings") == []
+        assert len(chat_posts(nim)) == 2
+    assert code == 0, payload
+    target = payload["facts"]["target"]
+    assert (target["kind"], target["kind_how"]) == ("llm", "default")
+    found = statuses(payload)
+    assert found["chat"] == ("pass", "ok") and found["stream"] == ("pass", "ok")
+    assert not any(c.startswith("embed_") for c in found)
+
+
+def test_a_wrong_route_stop_still_reports_the_not_applicable_checks(tmp_path: Path) -> None:
+    """The checks after the stop that were never going to be sent are still in the results,
+    with their reasons; only the ones that would have been sent are not_run."""
+    with kit.FakeNim("acme/foo-v2", kind="embedding") as nim:
+        _, payload, _ = smoke(nim, tmp_path / "unknown")
+        assert len(nim.posts()) == 1
+    found = statuses(payload)
+    assert found["chat"] == ("fail", "wrong_route")
+    assert found["tools"][0] == "not_applicable" and found["image"][0] == "not_applicable"
+    assert payload["facts"]["counts"]["total"] == len(found)
+    doc = json.loads((tmp_path / "unknown" / "results.json").read_text(encoding="utf-8"))
+    assert not {r["id"] for r in doc["results"]} & set(doc["not_run"])
+    assert "| `tools` |" in (tmp_path / "unknown" / "report.md").read_text(encoding="utf-8")
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", infer_status=404) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "known", "--image", EMBED_IMAGE)
+    found = statuses(payload)
+    assert found["embed_query"] == ("fail", "wrong_route")
+    assert all(found[check] == ("not_applicable", "not_chat_nim") for check in CHAT_ONLY)
+    warning = " ".join(payload["facts"]["warnings"])
+    assert "wrong_route" in warning and "Rerun with --kind" in warning  # kind came from a record
+    with kit.FakeNim(EMBED_MODEL.replace("Embed", "Vec"), kind="embedding",
+                     infer_status=404) as nim:
+        _, payload, _ = smoke(nim, tmp_path / "flag", "--kind", "embedding")
+    warning = " ".join(payload["facts"]["warnings"])
+    assert "wrong_route" in warning and "Rerun with --kind" not in warning
 
 
 def test_a_chat_nim_of_unknown_kind_is_probed_and_runs_as_before(tmp_path: Path) -> None:

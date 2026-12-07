@@ -17,11 +17,18 @@ its sources, and a check with no source is not sent.
 
 | `kind_how` | from | notes |
 |---|---|---|
-| `user` | `--kind llm\|vlm\|embedding\|reranking\|bionemo\|other` | wins over everything; a value of another kind than the record's is `kind_conflict` (exit 2), except between `llm` and `vlm` |
+| `user` | `--kind llm\|vlm\|embedding\|reranking\|bionemo\|other` | wins over everything; another kind than the record's is `kind_conflict` (exit 2), except between `llm` and `vlm` |
 | `record` | the record the image or the served id matches, in `model_features.json` (LLM, VLM) or `family_features.json` | a model-free image is `llm`, or `vlm` by record, and is never named |
 | `name` | the repository of the image, then the served id: `embed`, `rerank`, `openfold`, `boltz`, `genmol`, `vl` ... | a name table, the same words in every skill of this repository |
-| `probe` | `GET /openapi.json` routes, or an `available_models` list in `/v1/models` | read only when nothing above decided; a probe only keeps chat checks from being sent, it never makes a check apply |
+| `probe` | `GET /openapi.json` routes, or an `available_models` list in `/v1/models` | read only when nothing above decided; a negative guard, see below |
 | `default` | nothing says otherwise: `llm` | the first chat request that answers HTTP 404 or 405 is `wrong_route`, and no other chat check is sent |
+
+A kind the name only suggests (no record) does not conflict with `--kind`: `--kind llm` on an
+embedding-named NIM sends chat requests, so pass it only when sure.
+
+A probe keeps chat checks from being sent and plans `health` and `models` only, with no record:
+it never makes a check of the kind apply, and `--kind` confirms the kind and runs its checks. A
+NIM whose routes include `/v1/chat/completions` is not named by the other routes it lists.
 
 A hosted API URL (`https://integrate.api.nvidia.com`) with a kind that serves no chat is
 `bad_input`: the routes of these kinds there are not verified. Ask "Is this an embedding,
@@ -37,7 +44,8 @@ For `embedding`, `reranking` and `bionemo` the plan is `health`, `models`, the k
 `concurrency`, then the chat checks, which are `not_applicable` with `not_chat_nim` (never
 failed). A check of the kind that runs has the plan reason `family_check`: a record documents
 its request. A check that belongs to another kind (`rank_order` on an embedding NIM) is
-`bad_input`. `--checks` takes the ids of the kind and `--extended` adds nothing here.
+`bad_input`. `--checks` takes the ids of the kind and `--extended` adds only three `not_applicable` rows
+(`not_chat_nim`) for the extended chat checks.
 
 | kind | checks | sends |
 |---|---|---|
@@ -98,9 +106,15 @@ answers 404 is a warning, as OpenFold2's pages list the ready route only.
 
 | NIM (image) | route | request | answer must hold | timeout | records say |
 |---|---|---|---|---|---|
-| OpenFold2 (`nim/openfold/openfold2`) | `/biology/openfold/openfold2/predict-structure-from-msa-and-template` | one sequence, `selected_models` 1, no alignments | `of2_nim_handled_error_message` is `no-handled-error`; `structures_in_ranked_order` has a first item with a structure text | 300 s | from the NIM's page; a 200 for the sequence-only request is not verified |
+| OpenFold2 (`nim/openfold/openfold2`) | `/biology/openfold/openfold2/predict-structure-from-msa-and-template` | one sequence, `selected_models` 1, no alignments | `of2_nim_handled_error_message` is `no-handled-error`; `structures_in_ranked_order` has a first item with a structure text | 300 s | from the NIM's page; one live run is below |
 | Boltz-2 (`nim/mit/boltz2`) | `/biology/mit/boltz2/predict` | one protein polymer, short run | `structures` has a structure text; `confidence_scores` has a finite number | 420 s | from the NIM's page; not run |
 | GenMol (`nim/nvidia/genmol`) | `/generate` | a template with a mask, 10 molecules | `status` is `success`; `molecules` has a `smiles` text | 120 s | from the NIM's page; not run |
+
+Run on a GPU, OpenFold2 2.5.0 answered `/v1/health/live`, `/v1/health/ready` (200 `ready`),
+`/v1/models` (one id, `openfold2`) and the sequence-only prediction; `GET /v2/health/ready`
+answered 500 there, so a check uses the v1 path only. A smoke check of that container with
+`--image` passed `health` and `bio_predict` (2 pass, 10 not applicable). With no `--image` a
+BioNeMo NIM behind a URL has no record, so `bio_predict` is `no_family_record`.
 
 `bio_predict` sends that request once and never retries it. A body with `status` `failed` or a
 non-empty `error` is `prediction_failed` even with HTTP 200; a missing documented field is
@@ -113,8 +127,8 @@ skill, and a failure says the request itself may be wrong. A prediction can take
 
 NIMs with no record yet (their checks are `no_family_record`): DiffDock, MolMIM, Evo 2,
 OpenFold3, ProteinMPNN, RFdiffusion, AlphaFold 2 and the MSA search NIM. Their requests need a
-protein and a ligand file, or are not documented as one short request; see
-`references/model-features.md` for the list.
+protein and a ligand file, or are not documented as one short request;
+`references/model-features.md` has a row for the first four.
 
 ## Reasons
 

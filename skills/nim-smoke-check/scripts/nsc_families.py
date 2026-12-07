@@ -133,8 +133,15 @@ def bio_body(record: Mapping[str, Any]) -> dict[str, Any]:
 # --- numbers -----------------------------------------------------------------------------------
 
 
+MAX_MAGNITUDE = 1e100  # a number beyond this is not a vector value or a logit; its square fits
+
+
 def is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """A finite int or float of a magnitude below MAX_MAGNITUDE. The bound also keeps an integer
+    too large for a float (a hostile answer) from raising OverflowError in math.isfinite or in
+    cosine: such a value is not a number here."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and abs(value) < MAX_MAGNITUDE)
 
 
 def finite_numbers(value: Any) -> bool:

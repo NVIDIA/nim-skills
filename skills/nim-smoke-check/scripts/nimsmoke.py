@@ -16,7 +16,8 @@ Read-only: GET on the health, model, version and metadata routes (and /openapi.j
 the kind of the NIM is not known) and POST on /v1/chat/completions of the URL the user names, or,
 for an embedding, reranking or BioNeMo NIM, on /v1/embeddings, /v1/ranking or the one documented
 route of its record, nothing else; no redirect is followed. A NIM known not to serve chat never
-gets a chat request, and one of unknown kind at most one (wrong_route). On
+gets a chat request, and one of unknown kind stops after its first chat request when the route
+answers HTTP 404 or 405 (wrong_route). On
 Kubernetes and Docker only read-only kubectl and docker commands run (references/access.md),
 and the script owns its kubectl port-forward and stops it. A key is read only from the variable
 named with --api-key-env (NVIDIA_API_KEY for https://integrate.api.nvidia.com; plain http to it
@@ -89,9 +90,14 @@ SLOW_DOC = (
 FORWARD_LOSS = ("endpoint_unreachable", "connection_lost", "timeout", "health_timeout")
 WRONG_ROUTE_STOP = (
     "{check} got HTTP 404 or 405 on its route (wrong_route): this NIM does not serve it, so the "
-    "kind of NIM may be wrong, and these checks were not sent: {rest}. Rerun with --kind "
-    "(llm, vlm, embedding, reranking or bionemo) when you know it."
+    "kind of NIM may be wrong, and these checks were not sent: {rest}.{hint}"
 )
+NO_FEATURE_REQUEST = (
+    "No request of this NIM's own API was sent: only health and models were checked, so the run "
+    "says the NIM is up, not that it works. Say so; do not call it a pass of the NIM's features."
+)
+WRONG_ROUTE_RERUN = (" Rerun with --kind (llm, vlm, embedding, reranking, bionemo or other) "
+                     "when you know it.")
 FORWARD_LOST = (
     "The port-forward stopped during this check (kubectl exited), so its requests got no "
     "answer through it."
@@ -904,7 +910,11 @@ class Run:
             kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
         if self.ep.hosted:
             hosted_kind_refused(kind)
-        if kind in nf.FAMILY_KINDS and (frecord is None or frecord["kind"] != kind):
+        if how == "probe":
+            # a probe is a negative guard only (contract): no record, so no request of the
+            # kind's own API is sent until --kind or a name confirms the kind
+            frecord, fhow = None, "none"
+        elif kind in nf.FAMILY_KINDS and (frecord is None or frecord["kind"] != kind):
             frecord, fhow = nf.match_family(family_table, kind=kind, image=image,
                                             served_id=served)
         elif kind not in nf.FAMILY_KINDS:
@@ -972,14 +982,14 @@ class Run:
             record, checks=selected, hosted=ep.hosted, documented=self.inputs["documented"],
             switches=self.inputs["switches"], generation=nim_version, backend=backend,
             profile=profile, signals=signals, table=table, image=image, kind=kind,
-            probes=probes, family_record=frecord,
+            probes=probes if kind_how == "probe" else None, family_record=frecord,
         )
         note = nf.FAMILY_KIND_WARNING.get(kind_how) if family else None
         plan["warnings"] = list(dict.fromkeys([*image_notes, *([note] if note else []),
                                                *plan["warnings"]]))
         self.plan = plan
         self.warnings += plan["warnings"]
-        ep.route_guard = kind_how == "default"
+        ep.route_guard = kind_how == "default" and not ep.hosted  # a hosted 404 keeps its text
         self.target = {
             "image": image,
             "resource_id": nf.resource_id(image),
@@ -1007,6 +1017,9 @@ class Run:
             entry = nf.plan_entry(plan, "models")
             if entry and entry.get("sources"):
                 models_result["sources"] = list(entry["sources"])
+            entry = nf.plan_entry(plan, "health")
+            if health is not None and entry and entry.get("sources"):
+                health["sources"] = list(entry["sources"])  # the kind's page, not the chat docs
         if args.dry_run:
             self.emit_plan(plan)
         if chosen is None:
@@ -1064,6 +1077,7 @@ class Run:
         stopped: str | None = None
         halted: nsc.ScriptError | None = None
         not_run: list[str] = []
+        route_stopped = False
         for entry in plan["checks"]:
             check = entry["check"]
             if check == "health":
@@ -1077,6 +1091,8 @@ class Run:
             if check == "concurrency" and self.args.concurrency is not None:
                 options["n"] = self.args.concurrency
             testing = entry.get("decision") == "test"
+            if testing and route_stopped:
+                continue  # already listed in not_run; the not_applicable entries still report
             if testing and halted is None:
                 try:
                     if self.follow_forward():
@@ -1098,8 +1114,10 @@ class Run:
                          if e.get("decision") == "test"]
                 not_run += after
                 self.warnings.append(WRONG_ROUTE_STOP.format(
-                    check=check, rest=", ".join(after) or "none"))
-                break
+                    check=check, rest=", ".join(after) or "none",
+                    hint="" if self.target.get("kind_how") == "user" else WRONG_ROUTE_RERUN))
+                route_stopped = True
+                continue
             if self.settle_forward(self.results[-1]):
                 # kubectl exited: the forward was lost, not the NIM's answer. The next check
                 # restarts it, and its POST counts as the first
@@ -1155,6 +1173,12 @@ class Run:
         answered the GETs but not that request in time), the error that `halted` the checks
         (with the checks `not_run`), checks_failed, or passed."""
         failed = [r for r in self.results if r.get("status") == nc.FAIL]
+        if (not failed and not stopped and halted is None
+                and self.target.get("kind") in nf.KINDS
+                and self.target.get("kind") not in nf.CHAT_KINDS
+                and not any(r.get("status") == nc.PASS and r.get("id") not in ("health", "models")
+                            for r in self.results)):
+            self.warnings.append(NO_FEATURE_REQUEST)
         if halted is not None:
             state = STATE_BY_EXIT.get(halted.exit_code, "unreachable")
             self.warnings.append(

@@ -1717,6 +1717,10 @@ def _models_evidence_only(s: _Session, res: nsc.HttpResult) -> tuple[Result, Non
                     latency_ms=res.elapsed_ms), None, []
 
 
+KIND_404_HINT = ("no kind was given, so this is read as a chat NIM: if it is not one, rerun with "
+                 "--kind bionemo, embedding or reranking")
+
+
 def check_models(
     ep: Endpoint,
     requested: str | None,
@@ -1771,7 +1775,12 @@ def check_models(
             reason, message = "model_not_served", f"the hosted API does not serve {requested}"
         if reason in ("model_not_served", "model_end_of_life"):
             return s.result(FAIL, reason, message, latency_ms=res.elapsed_ms), None, []
-        return s.result(FAIL, reason, message, latency_ms=res.elapsed_ms), requested, []
+        hint = None
+        if reason == "http_error" and res.status == 404 and kind is None and not ep.hosted:
+            hint = KIND_404_HINT  # the default kind is a chat NIM's; this route may not be served
+            message = f"{message} ({hint})"
+        return s.result(FAIL, reason, message, hint=hint,
+                        latency_ms=res.elapsed_ms), requested, []
     found = _body_problem(res)
     if found:
         return s.result(FAIL, *found, latency_ms=res.elapsed_ms), requested, []

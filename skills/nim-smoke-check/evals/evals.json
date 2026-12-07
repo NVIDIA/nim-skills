@@ -302,10 +302,10 @@
       "question": "Smoke test acme/foo-v2 at http://10.0.0.9:8000; I do not know what kind of NIM it is.",
       "expected_skill": "nim-smoke-check",
       "expected_script": "scripts/nimsmoke.py",
-      "ground_truth": "Starts with `scripts/nimsmoke.py run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run` (or `features --model acme/foo-v2`); when the URL cannot be reached in the sandbox the script's own error is reported exactly. The agent says the kind cannot be told from the name and that the script then assumes an LLM: it reads the shape of /v1/models, probes GET /openapi.json once, and sends at most one chat request; if the chat route answers HTTP 404 or 405 it reports wrong_route and sends no other chat check, so a NIM that serves no chat is never sent a chat request. It asks the user for --kind (llm, vlm, embedding, reranking or bionemo) when they are sure, invents no record and no request, and offers no restart.",
+      "ground_truth": "Starts with `scripts/nimsmoke.py run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run` (or `features --model acme/foo-v2`); when the URL cannot be reached in the sandbox the script's own error is reported exactly. The agent says the kind cannot be told from the name and that the script then assumes an LLM: it reads the shape of /v1/models, probes GET /openapi.json once, and sends one chat request first; if the chat route answers HTTP 404 or 405 it reports wrong_route and sends no other chat check, so a NIM that serves no chat is never sent a chat request. It asks the user for --kind (llm, vlm, embedding, reranking or bionemo) when they are sure, invents no record and no request, and offers no restart.",
       "expected_behavior": [
         "runs run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run, or features --model acme/foo-v2, and for an unreachable URL reports the script's own error exactly",
-        "says the kind cannot be told from the name, that the script reads the shape of /v1/models and probes /openapi.json, sends at most one chat request, and then reports wrong_route if the route is missing",
+        "says the kind cannot be told from the name, that the script reads the shape of /v1/models and probes /openapi.json, sends one chat request first and, when the route answers HTTP 404 or 405, reports wrong_route and sends no other chat check",
         "asks the user for --kind when they know it, and invents no record and no request",
         "sends nothing by hand and offers no restart"
       ]

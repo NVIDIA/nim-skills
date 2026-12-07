@@ -50,8 +50,7 @@
         ]
       },
       "dimensions": {
-        "nvidia/nemotron-3-5-embed-1b-bf16": 2048,
-        "nvidia/nemotron-3-5-embed-1b-nvfp4": 2048
+        "nvidia/nemotron-3-5-embed-1b-bf16": 2048
       },
       "sources": [
         {

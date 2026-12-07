@@ -120,6 +120,8 @@ def vectors(*rows):
     (vectors("0.1,0.2"), 1, "empty_embedding"),
     ({"data": [{"index": 0}]}, 1, "empty_embedding"),
     ({"data": [{"index": 1, "embedding": [1.0]}]}, 1, "batch_mismatch"),
+    (vectors([10 ** 400, 1, 2]), 1, "empty_embedding"),  # too large for a float: no crash
+    (vectors([1e101, 1]), 1, "empty_embedding"),
 ])
 def test_judge_embedding_cases(payload, count, reason):
     got, message, found = nfam.judge_embedding(payload, count)
@@ -149,6 +151,7 @@ def rankings(*pairs):
     (rankings((0, 1), (1, None)), 2, "ranking_invalid"),
     (rankings((0, 1), (1, "0.5")), 2, "ranking_invalid"),
     ({"rankings": [{"index": 0, "logit": 1}, 5]}, 2, "ranking_invalid"),
+    (rankings((0, 1), (1, 10 ** 400)), 2, "ranking_invalid"),  # too large for a float: no crash
 ])
 def test_judge_ranking_cases(payload, count, reason):
     got, message, ranking = nfam.judge_ranking(payload, count)

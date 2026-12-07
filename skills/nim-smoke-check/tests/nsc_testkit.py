@@ -181,7 +181,7 @@ CHOICES: dict[str, tuple[Any, ...]] = {
     "bio": ("ok", "failed", "empty", "slow"),
     "bio_nim": ("openfold2", "boltz2", "genmol"),
     "models_shape": (None, "openai", "available_models", "missing"),
-    "openapi": (None, "kind"),
+    "openapi": (None, "kind", "chat_embed"),
 }
 # the one predict route the fake serves for each BioNeMo NIM (bio_nim), as the docs name it
 BIO_ROUTES = {
@@ -258,7 +258,9 @@ class Knobs:
     bio: ok | failed (HTTP 200 with a failure marker of the NIM) | empty (the answer holds no
         structure or molecule) | slow (waits `delay` seconds, default 2, before it answers).
     bio_nim: which BioNeMo NIM it is: openfold2 | boltz2 | genmol (its route and answer shape).
-    openapi: None (GET /openapi.json is 404) | kind (a document with the routes of the kind).
+    openapi: None (GET /openapi.json is 404) | kind (a document with the routes of the kind) |
+        chat_embed (the routes of an OpenAI-compatible chat server, which also lists
+        /v1/embeddings and /v1/rerank).
     infer_status: a status every inference POST of a non-chat kind answers (503, 400, ...).
     """
 
@@ -583,6 +585,10 @@ class FakeNim(Knobs):
             if self.openapi == "kind":
                 return self.send_json(handler, 200, {"openapi": "3.1.0", "paths": {
                     route: {} for route in self.kind_routes()}})
+            if self.openapi == "chat_embed":
+                return self.send_json(handler, 200, {"openapi": "3.1.0", "paths": {
+                    route: {} for route in ("/v1/chat/completions", "/v1/completions",
+                                            "/v1/embeddings", "/v1/models", "/v1/rerank")}})
             return self.send_json(handler, 404, {"detail": "Not Found"})
         if self.kind != "chat":
             return self.get_family(handler, seen, state)

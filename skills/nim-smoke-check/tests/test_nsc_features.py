@@ -2195,6 +2195,13 @@ def test_kind_of_reads_probes_only_after_everything_else():
     assert nf.kind_of(probes={"models_shape": "available_models"}) == ("other", "probe")
     assert nf.kind_of(probes={"openapi_paths": ["/v1/chat/completions"]}) == ("llm", "default")
     assert nf.kind_of(probes={"models_shape": "data"}) == ("llm", "default")
+    # an OpenAI-compatible chat server lists /v1/embeddings and /v1/rerank too: still no kind
+    routes = ["/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/models",
+              "/v1/rerank", "/v1/ranking", "/biology/x/predict"]
+    assert nf.kind_from_probes({"openapi_paths": routes}) is None
+    assert nf.kind_of(probes={"openapi_paths": routes}) == ("llm", "default")
+    assert nf.kind_from_probes({"openapi_paths": [r for r in routes if "chat" not in r]}) == (
+        "embedding")
     assert nf.kind_of("nvcr.io/nim/nvidia/nemotron-rerank:2.5",
                       probes={"openapi_paths": ["/v1/embeddings"]}) == ("reranking", "name")
 
@@ -2515,3 +2522,24 @@ def test_description_is_at_most_300_characters():
     assert 0 < len(description) <= 300, len(description)
     for kind in ("embedding", "reranking", "BioNeMo"):
         assert kind in description
+
+
+def test_a_mirror_folder_does_not_name_the_kind_but_the_ngc_team_and_the_leaf_do():
+    """Only nim/TEAM/REPO of an NGC image, or the leaf of any other path, is read for a name:
+    a mirror's folder called image-tools does not make a chat NIM a vision NIM."""
+    assert nf.kind_of("registry.example.com/myorg/image-tools/llama-3.1-8b:1") == ("llm", "default")
+    assert nf.kind_of("registry.example.com/myorg/nemotron-embed:1") == ("embedding", "name")
+    assert nf.kind_of("nvcr.io/nim/openfold/openfold2:2.7.0") == ("bionemo", "name")
+    assert nf.image_name_text("nvcr.io/nim/nvidia/nemotron-embed:2.5@sha256:ab") == (
+        "nim/nvidia/nemotron-embed")
+    assert nf.image_name_text("localhost:5000/a/b/c:1") == "c"
+    assert nf.image_name_text(None) is None and nf.image_name_text("  ") is None
+
+
+def test_name_kind_reads_only_the_start_of_a_very_long_name():
+    import time
+    start = time.monotonic()
+    assert nf.name_kind("a-" * 2_000_000) is None
+    assert time.monotonic() - start < 2
+    assert nf.name_kind("nvidia/nemotron-embed-" + "x" * 5000) == "embedding"
+    assert nf.name_kind("x" * nf.NAME_MAX_CHARS + "-embed") is None  # beyond the cap: not read
