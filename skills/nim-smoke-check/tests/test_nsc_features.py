@@ -617,7 +617,6 @@ NO_MATCH = [
     "deepseek-ai/deepseek-v3-0324",
     "deepseek-ai/deepseek-v4-flash-0731",
     "deepseek-ai/deepseek-v4.1-flash-1017",
-    "nvidia/llama-3.1-nemotron-nano-vl-8b-v1",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "google/gemma-3-27b-it",
     "meta/llama-4-scout-17b-16e-instruct",
@@ -2103,3 +2102,518 @@ def test_nsc_features_plan_nano_9b_v2_stream_no_cites_the_model_card_parser():
         item = entry(plan, "tools_stream")
         assert (item["decision"], item["reason"]) == ("not_applicable", "not_documented_for_model")
         assert cited in item["sources"]
+
+
+# --- the kinds that serve no chat: kind_of, the family table, plans ----------------------------
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+FAMILY_TABLE = nf.load_family_table()
+# keys of a family-detection case that this skill has no input for: such a case is skipped, by
+# name, and the test says which ones (a skip is listed, never silent)
+SKIP_KEYS = ("labels", "select")
+
+
+def detection_cases() -> dict:
+    return json.loads((FIXTURES / "family-detection.json").read_text(encoding="utf-8"))
+
+
+def kind_plan(kind: str, *, checks=None, record=None, family_record="auto", **kwargs) -> dict:
+    """The plan of a NIM of `kind`, with the record the family table gives it."""
+    if family_record == "auto":
+        family_record, _ = nf.match_family(FAMILY_TABLE, kind=kind)
+    return nf.decide(record, checks=checks if checks is not None else nf.plan_checks(kind),
+                     kind=kind, family_record=family_record, table=TABLE, **kwargs)
+
+
+def test_chat_checks_tuple_is_unchanged_and_family_checks_are_separate():
+    assert nf.CHECKS == (
+        "health", "models", "chat", "stream", "tools", "tools_stream", "tools_parallel",
+        "tools_none", "reasoning_on", "reasoning_off", "reasoning_off_stream", "json_schema",
+        "image", "concurrency")
+    assert nf.EXTENDED_CHECKS == ("tools_stream", "tools_parallel", "tools_none")
+    assert nf.DEFAULT_CHECKS == tuple(c for c in nf.CHECKS if c not in nf.EXTENDED_CHECKS)
+    assert nf.FAMILY_CHECKS == ("embed_query", "embed_passage", "embed_dimension", "embed_batch",
+                                "rank_order", "rank_batch", "bio_predict")
+    assert nf.ALL_CHECKS == nf.CHECKS + nf.FAMILY_CHECKS
+    assert not set(nf.FAMILY_CHECKS) & set(nf.CHECKS)
+    assert nf.KINDS == ("llm", "vlm", "embedding", "reranking", "bionemo", "other")
+
+
+def test_select_checks_extended_still_equals_checks():
+    assert nf.select_checks(extended=True) == nf.CHECKS
+    assert nf.select_checks() == nf.DEFAULT_CHECKS
+    assert nf.select_checks(kind="llm") == nf.select_checks(kind="vlm") == nf.DEFAULT_CHECKS
+
+
+def test_default_checks_per_kind():
+    assert nf.default_checks("llm") is nf.DEFAULT_CHECKS and nf.default_checks("vlm") == \
+        nf.DEFAULT_CHECKS and nf.default_checks(None) == nf.DEFAULT_CHECKS
+    assert nf.default_checks("embedding") == (
+        "health", "models", "embed_query", "embed_passage", "embed_dimension", "embed_batch",
+        "concurrency")
+    assert nf.default_checks("reranking") == (
+        "health", "models", "rank_order", "rank_batch", "concurrency")
+    assert nf.default_checks("bionemo") == ("health", "models", "bio_predict", "concurrency")
+    assert nf.default_checks("other") == ("health", "models")
+    # a family kind shows the chat checks, not_applicable, after its own
+    assert nf.select_checks(kind="embedding")[:7] == nf.default_checks("embedding")
+    assert set(nf.select_checks(kind="embedding")[7:]) == set(nf.CHAT_ONLY_CHECKS)
+    assert nf.select_checks(kind="other") == ("health", "models")
+
+
+def test_select_checks_refuses_a_check_of_another_kind():
+    for kind, wrong in ((None, "embed_query"), ("llm", "rank_order"), ("vlm", "bio_predict"),
+                        ("embedding", "rank_order"), ("reranking", "embed_batch"),
+                        ("bionemo", "embed_query"), ("other", "bio_predict")):
+        with pytest.raises(nsc.ScriptError) as caught:
+            nf.select_checks([wrong], kind=kind)
+        assert (caught.value.code, caught.value.exit_code) == ("bad_input", nsc.EXIT_INPUT)
+        assert wrong in caught.value.message
+    with pytest.raises(nsc.ScriptError):
+        nf.select_checks(["chat"], ["rank_order"], kind="embedding")
+    assert nf.select_checks(["embed_query", "health"], kind="embedding") == (
+        "health", "embed_query")
+    # a run that does not know the kind yet takes any id of ALL_CHECKS and chooses again
+    assert nf.select_checks(["rank_order", "chat"], any_kind=True) == ("chat", "rank_order")
+    with pytest.raises(nsc.ScriptError):
+        nf.select_checks(["speech"], any_kind=True)
+
+
+def test_kind_of_precedence():
+    """The `precedence` cases of the shared golden. The golden's sources are the same words
+    (user, record, name, default); a case with a key this skill has no input for is skipped."""
+    ran = 0
+    for case in detection_cases()["precedence"]:
+        if any(key in case for key in SKIP_KEYS):
+            continue
+        got = nf.kind_of(image=case.get("image"), served_id=case.get("served_id"),
+                         record_kind=case.get("record_kind"), user=case.get("user"))
+        assert got == (case["expect"]["family"], case["expect"]["source"]), case["id"]
+        ran += 1
+    assert ran >= 10
+
+
+def test_golden_cases_with_keys_this_skill_lacks_are_skipped_explicitly():
+    cases = detection_cases()["precedence"]
+    skipped = [case["id"] for case in cases if any(key in case for key in SKIP_KEYS)]
+    assert skipped and "label-beats-name" in skipped and "select-beats-name" in skipped
+    keys = {key for case in cases for key in case} - {"id", "expect"}
+    assert keys - set(SKIP_KEYS) <= {"image", "served_id", "record_kind", "user"}
+    assert not [case for case in cases if case["id"] not in skipped
+                and set(case) - {"id", "expect", "image", "served_id", "record_kind", "user"}]
+
+
+def test_kind_names_golden():
+    names = detection_cases()["names"]
+    assert len(names) >= 40
+    for item in names:
+        assert nf.name_kind(item["text"]) == item["family"], item["text"]
+    assert nf.name_kind(None) is None and nf.name_kind("") is None
+
+
+def test_model_free_image_is_never_classified_by_name():
+    for image in ("nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+                  "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7",
+                  "registry.example/mirror/vllm-model-free-nim@sha256:" + "ab" * 32):
+        assert nf.kind_of(image, served_id="nvidia/Nemotron-3.5-Embed-1B-BF16") == (
+            "llm", "default")
+        assert nf.kind_of(image, "x/y", record_kind="vlm") == ("vlm", "record")
+        assert nf.kind_of(image, user="embedding") == ("embedding", "user")  # the user decides
+    # the multi-LLM NIM is not model-free: its name is read like any other
+    assert nf.kind_of("nvcr.io/nim/nvidia/llm-nim:1.0")[0] == "llm"
+
+
+def test_probe_operations_keep_the_methods_of_the_deciding_routes():
+    paths = {"/v1/chat/completions": {"get": {}, "parameters": []},
+             "/v1/embeddings": {"POST": {}}, "/v1/ranking": {}, "/v1/other": {"post": {}},
+             "/v1/models": {"get": {}}}
+    assert nf.probe_operations(paths) == {
+        "/v1/chat/completions": ["get"], "/v1/embeddings": ["post"], "/v1/ranking": []}
+    assert nf.probe_operations({"/v1/ranking": None}) == {"/v1/ranking": []}
+    assert nf.probe_operations({}) == {}
+
+
+def test_an_advertised_chat_post_decides_but_a_chat_path_with_no_post_does_not():
+    def kind(paths, **ops):
+        return nf.kind_from_probes({"openapi_paths": paths, "openapi_ops": ops})
+
+    chat, emb, rank = "/v1/chat/completions", "/v1/embeddings", "/v1/ranking"
+    # GET-only or empty chat item, advertised embeddings or ranking POST: not a chat NIM
+    assert kind([chat, emb], **{chat: ["get"], emb: ["post"]}) == "embedding"
+    assert kind([emb, chat], **{chat: [], emb: ["post"]}) == "embedding"
+    assert kind([chat, rank], **{chat: ["get"], rank: ["post"]}) == "reranking"
+    # an advertised chat POST wins over the other routes
+    assert kind([emb, chat], **{chat: ["post"], emb: ["post"]}) is None
+    assert kind([chat, emb], **{chat: ["get", "post"], emb: ["post"]}) is None
+    # no POST anywhere (empty items, or no operations at all): the route names decide
+    assert kind([emb, chat], **{chat: [], emb: []}) is None
+    assert kind([emb, chat]) is None
+    assert kind([emb]) == "embedding"
+    assert kind([emb], **{emb: []}) == "embedding"
+    assert kind([chat]) is None
+    # a chat path with no POST and a biology route: the chat name still keeps the kind unknown
+    assert nf.kind_from_probes({"openapi_paths": [chat, "/biology/a/predict"],
+                                "openapi_ops": {chat: ["get"]}}) is None
+
+
+def test_kind_of_reads_probes_only_after_everything_else():
+    assert nf.kind_of(probes={"openapi_paths": ["/v1/embeddings"]}) == ("embedding", "probe")
+    assert nf.kind_of(probes={"openapi_paths": ["/v1/ranking", "/v1/models"]}) == (
+        "reranking", "probe")
+    assert nf.kind_of(probes={"openapi_paths": ["/biology/mit/boltz2/predict"]}) == (
+        "bionemo", "probe")
+    assert nf.kind_of(probes={"models_shape": "available_models"}) == ("other", "probe")
+    assert nf.kind_of(probes={"openapi_paths": ["/v1/chat/completions"]}) == ("llm", "default")
+    assert nf.kind_of(probes={"models_shape": "data"}) == ("llm", "default")
+    # an OpenAI-compatible chat server lists /v1/embeddings and /v1/rerank too: still no kind
+    routes = ["/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/models",
+              "/v1/rerank", "/v1/ranking", "/biology/x/predict"]
+    assert nf.kind_from_probes({"openapi_paths": routes}) is None
+    assert nf.kind_of(probes={"openapi_paths": routes}) == ("llm", "default")
+    assert nf.kind_from_probes({"openapi_paths": [r for r in routes if "chat" not in r]}) == (
+        "embedding")
+    assert nf.kind_of("nvcr.io/nim/nvidia/nemotron-rerank:2.5",
+                      probes={"openapi_paths": ["/v1/embeddings"]}) == ("reranking", "name")
+
+
+def test_kinds_conflict_only_between_a_chat_kind_and_another_or_two_family_kinds():
+    assert not nf.kinds_conflict(None, "embedding") and not nf.kinds_conflict("llm", None)
+    assert not nf.kinds_conflict("vlm", "llm") and not nf.kinds_conflict("embedding", "embedding")
+    assert nf.kinds_conflict("embedding", "llm") and nf.kinds_conflict("llm", "bionemo")
+    assert nf.kinds_conflict("reranking", "embedding")
+
+
+def test_kind_other_plans_health_and_models_only():
+    plan = kind_plan("other", checks=nf.select_checks(kind="other"), family_record=None)
+    assert [(e["check"], e["decision"]) for e in plan["checks"]] == [
+        ("health", "test"), ("models", "test")]
+    assert plan["kind"] == "other" and any("kind other" in w for w in plan["warnings"])
+    full = kind_plan("other", checks=nf.CHECKS, family_record=None)
+    for item in full["checks"]:
+        if item["check"] not in ("health", "models"):
+            assert (item["decision"], item["reason"]) == ("not_applicable", "not_this_kind")
+
+
+@pytest.mark.parametrize("kind", ["embedding", "reranking", "bionemo"])
+def test_decide_plans_not_chat_nim_for_every_chat_check(kind):
+    plan = kind_plan("bionemo", family_record=None) if kind == "bionemo" else kind_plan(kind)
+    chat = [e for e in plan["checks"] if e["check"] in nf.CHAT_ONLY_CHECKS + nf.EXTENDED_CHECKS]
+    assert {e["check"] for e in chat} == set(nf.CHAT_ONLY_CHECKS + nf.EXTENDED_CHECKS)
+    for item in chat:
+        assert (item["decision"], item["reason"]) == ("not_applicable", "not_chat_nim")
+    assert not [e for e in plan["checks"] if e["decision"] == "test"
+                and e["check"] in nf.CHECKS and e["check"] not in ("health", "models",
+                                                                   "concurrency")]
+
+
+def test_decide_embedding_plan_has_no_chat_test_entry():
+    plan = kind_plan("embedding")
+    assert [e["check"] for e in plan["checks"]][:7] == list(nf.default_checks("embedding"))
+    tested = [e["check"] for e in plan["checks"] if e["decision"] == "test"]
+    assert tested == ["health", "models", "embed_query", "embed_passage", "embed_batch",
+                      "concurrency"]
+    by = {e["check"]: e for e in plan["checks"]}
+    assert (by["embed_dimension"]["decision"], by["embed_dimension"]["reason"]) == (
+        "not_applicable", "not_documented")  # the generic record documents no dimension
+    assert by["embed_query"]["request"]["path"] == "/v1/embeddings"
+    assert by["embed_query"]["sources"] and by["embed_query"]["reason"] == "family_check"
+    assert by["concurrency"]["request"]["family"] is True
+    assert plan["kind"] == "embedding" and plan["record"] == "embedding-generic"
+
+
+def test_decide_embedding_record_with_a_dimension_plans_embed_dimension():
+    record, how = nf.match_family(FAMILY_TABLE, kind="embedding",
+                                  image="nvcr.io/nim/nvidia/nemotron-embed:2.5")
+    assert (record["id"], how) == ("nemotron-embed", "image")
+    by = {e["check"]: e for e in kind_plan("embedding", family_record=record)["checks"]}
+    assert by["embed_dimension"]["decision"] == "test"
+    assert by["embed_dimension"]["request"]["dimensions"][
+        "nvidia/nemotron-3-5-embed-1b-bf16"] == 2048
+    assert by["embed_query"]["warnings"] == []  # a record run against a real NIM: no docs warning
+
+
+def test_reranking_and_bionemo_plans():
+    by = {e["check"]: e for e in kind_plan("reranking")["checks"]}
+    assert [c for c in by if c.startswith("rank_")] == ["rank_order", "rank_batch"]
+    assert by["rank_order"]["request"]["relevant_index"] == 1
+    assert "embed_query" not in by
+    record, _ = nf.match_family(FAMILY_TABLE, image="nvcr.io/nim/openfold/openfold2:2.7.0")
+    by = {e["check"]: e for e in kind_plan("bionemo", family_record=record)["checks"]}
+    assert by["bio_predict"]["decision"] == "test"
+    assert by["bio_predict"]["request"]["path"].endswith("predict-structure-from-msa-and-template")
+    assert by["bio_predict"]["warnings"] == []  # this record was run on a real NIM
+    genmol, _ = nf.match_family(FAMILY_TABLE, image="nvcr.io/nim/nvidia/genmol:1.0.0")
+    docs = {e["check"]: e for e in kind_plan("bionemo", family_record=genmol)["checks"]}
+    assert docs["bio_predict"]["warnings"] and "public page" in docs["bio_predict"]["warnings"][0]
+    assert (by["concurrency"]["decision"], by["concurrency"]["reason"]) == (
+        "not_applicable", "bio_long_running")
+    none = {e["check"]: e for e in kind_plan("bionemo", family_record=None)["checks"]}
+    assert (none["bio_predict"]["decision"], none["bio_predict"]["reason"]) == (
+        "not_applicable", "no_family_record")
+    assert kind_plan("bionemo", family_record=None)["record"] is None
+
+
+def test_probe_note_and_the_available_models_warning_are_in_the_plan():
+    plan = kind_plan("other", checks=nf.select_checks(kind="other"), family_record=None,
+                     probes={"models_shape": "available_models"})
+    assert any("available_models" in text for text in plan["warnings"])
+    assert "--kind" in nf.FAMILY_KIND_WARNING["probe"]
+
+
+def test_a_chat_kind_plan_equals_the_plan_without_a_kind():
+    record, _ = nf.match(TABLE, served_id="meta/llama-3.1-8b-instruct")
+    plain = nf.decide(record, table=TABLE)
+    guarded = nf.decide(record, table=TABLE, kind="llm", probes={"models_shape": "data"})
+    assert {k: v for k, v in guarded.items() if k != "kind"} == {
+        k: v for k, v in plain.items() if k != "kind"}
+    assert guarded["kind"] == "llm" and plain["kind"] == "llm"
+
+
+def test_features_for_a_chat_record_plans_no_family_check():
+    for served in ("meta/llama-3.1-8b-instruct", "nvidia/nemotron-nano-12b-v2-vl",
+                   "openai/gpt-oss-20b"):
+        record, _ = nf.match(TABLE, served_id=served)
+        plan = nf.decide(record, checks=nf.CHECKS, table=TABLE, kind=record["kind"])
+        assert [e["check"] for e in plan["checks"]] == list(nf.CHECKS)
+        assert not [e for e in plan["checks"] if e["check"] in nf.FAMILY_CHECKS]
+        assert "not_chat_nim" not in {e["reason"] for e in plan["checks"]}
+
+
+def test_vlm_records_for_nano_vl_and_cosmos_reason1():
+    for served, how_url in (("nvidia/llama-3.1-nemotron-nano-vl-8b-v1", "1.3.1"),
+                            ("nvidia/cosmos-reason1-7b", "1.4.1")):
+        record, how = nf.match(TABLE, served_id=served)
+        assert record is not None and how == "served_id" and record["kind"] == "vlm"
+        assert record["status"] == "eos" and record["image"]["documented"] == "yes"
+        sources = record["image"]["sources"]
+        assert any("follows the OpenAI specification to pass images" in s["quote"]
+                   for s in sources)
+        assert all(s["doc_version"] == how_url and "/latest/" not in s["url"] for s in sources)
+        plan = nf.decide(record, table=TABLE)
+        image = next(e for e in plan["checks"] if e["check"] == "image")
+        assert (image["decision"], image["reason"]) == ("test", "documented") and image["sources"]
+        assert nf.kind_of(served_id=served, record_kind=record["kind"]) == ("vlm", "record")
+    by_image = nf.match(TABLE, image="nvcr.io/nim/nvidia/llama-3.1-nemotron-nano-vl-8b-v1:1")
+    assert by_image[0]["id"] == "llama-3.1-nemotron-nano-vl-8b-v1"
+
+
+def test_models_without_a_record_rows_still_match_no_record():
+    """The bionemo NIMs that have no record in either table are listed in model-features.md."""
+    text = (SKILL / "references" / "model-features.md").read_text(encoding="utf-8")
+    section = text.split("\n## Models without a record", 1)[1].split("\n## ", 1)[0]
+    for wanted in ("mit/diffdock", "nvidia/molmim", "arc/evo2-40b", "openfold/openfold3"):
+        assert f"`{wanted}`" in section, wanted
+        assert nf.match(TABLE, served_id=wanted) == (None, "none")
+        assert nf.match_family(FAMILY_TABLE, served_id=wanted) == (None, "none")
+
+
+# --- the family table --------------------------------------------------------------------------
+
+
+def family_table_copy() -> dict:
+    return copy.deepcopy(FAMILY_TABLE)
+
+
+def test_family_table_validates():
+    assert nf.validate_family_table(family_table_copy()) is not None
+    ids = [record["id"] for record in FAMILY_TABLE["records"]]
+    assert ids == ["embedding-generic", "nemotron-embed", "llama-nemotron-embed",
+                   "reranking-generic", "nemotron-rerank", "llama-nemotron-rerank", "openfold2",
+                   "boltz2", "genmol"]
+    for record in FAMILY_TABLE["records"]:
+        assert record["kind"] in nf.FAMILY_KINDS and record["verified"] in ("run", "docs")
+    summary = nf.family_summary(FAMILY_TABLE)
+    assert summary["records"] == 9 and set(summary["kinds"]) == set(nf.FAMILY_KINDS)
+    assert {"boltz2", "genmol"} <= set(summary["docs_only"])
+    assert not {"openfold2", "nemotron-embed"} & set(summary["docs_only"])
+
+
+@pytest.mark.parametrize(("change", "word"), [
+    (lambda t: t.update(schema_version=2), "schema_version"),
+    (lambda t: t.update(reviewed="yesterday"), "reviewed"),
+    (lambda t: t.update(records=[]), "records"),
+    (lambda t: t["records"][1].update(kind="chat"), "kind"),
+    (lambda t: t["records"][1].update(verified="maybe"), "verified"),
+    (lambda t: t["records"][1].update(sources=[]), "source"),
+    (lambda t: t["records"][1]["sources"][0].update(url="http://docs.nvidia.com/x"), "https"),
+    (lambda t: t["records"][1]["sources"][0].update(url="https://example.com/x"), "host"),
+    (lambda t: t["records"][1]["sources"][0].update(quote=""), "quote"),
+    (lambda t: t["records"][1]["match"].update(patterns=["nvidia/x"]), "anchored"),
+    (lambda t: t["records"][1]["match"].update(repos=["nvidia/x"]), "nim/TEAM/REPO"),
+    (lambda t: t["records"][1].update(dimensions={"Nvidia/X": 2}), "dimensions"),
+    (lambda t: t["records"][0].update(request={"model": "MODEL", "user": "me", "input": ["x"]}),
+     "never sent"),
+    (lambda t: t["records"][0].update(request={"model": "MODEL", "voice": "x"}), "not a field"),
+    (lambda t: t["records"][0].update(request={"model": "gpt", "input": ["x"]}), "MODEL"),
+    (lambda t: t["records"][0].update(timeout_s=1000), "timeout_s"),
+    (lambda t: t["records"][6].update(expect={}), "expect"),
+    (lambda t: t["records"][6].update(expect={"required": ["a b"]}), "dotted"),
+    (lambda t: t["records"][6].update(request={"model": "x", "sequence": "M"}), "model"),
+    (lambda t: t["records"][1].update(expect={"required": ["a"]}), "only a bionemo"),
+    (lambda t: t["records"][3].update(relevant_index=-1), "relevant_index"),
+    (lambda t: t["records"].append(copy.deepcopy(t["records"][1])), "twice"),
+    (lambda t: t["records"][2]["match"].update(repos=["nim/nvidia/nemotron-embed"]),
+     "also belongs"),
+    (lambda t: t["records"].pop(3), "reranking"),
+])
+def test_family_table_rejects_a_bad_record(change, word):
+    table = family_table_copy()
+    change(table)
+    with pytest.raises(nsc.ScriptError) as caught:
+        nf.validate_family_table(table)
+    assert caught.value.code == "features_table_invalid"
+    assert caught.value.exit_code == nsc.EXIT_PRECONDITION
+    assert word in caught.value.message, caught.value.message
+
+
+@pytest.mark.parametrize("path", [
+    "//evil.example/x", "/v1/../etc", "/./x", "https://evil.example/x", "http://127.0.0.1/x",
+    "/biology//x", "v1/x", "/", "/biology/x y", "/biology/x?y=1", "/biology/x#y", "",
+    "/biology/mit/boltz2/predict/", "/v1/chat/completions", "/v1/embeddings", "/v1/ranking"])
+def test_family_table_rejects_a_route_path_with_double_slash_dot_segment_scheme_or_host(path):
+    table = family_table_copy()
+    next(r for r in table["records"] if r["id"] == "boltz2")["path"] = path
+    with pytest.raises(nsc.ScriptError) as caught:
+        nf.validate_family_table(table)
+    assert caught.value.code == "features_table_invalid" and "path" in caught.value.message
+    # the route of an embedding or reranking record is fixed
+    table = family_table_copy()
+    table["records"][0]["path"] = "/v1/ranking"
+    with pytest.raises(nsc.ScriptError, match="/v1/embeddings"):
+        nf.validate_family_table(table)
+
+
+def test_load_family_table_names_a_missing_a_broken_and_an_oversized_file(tmp_path, monkeypatch):
+    for name, content, word in (("missing.json", None, "cannot read"),
+                                ("bad.json", "{not json", "not valid JSON"),
+                                ("list.json", "[]", "object")):
+        path = tmp_path / name
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        with pytest.raises(nsc.ScriptError) as caught:
+            nf.load_family_table(path)
+        assert caught.value.code == "features_table_invalid" and word in caught.value.message
+    big = tmp_path / "big.json"
+    big.write_text(" " * (nf.MAX_TABLE_BYTES + 1), encoding="utf-8")
+    with pytest.raises(nsc.ScriptError, match="larger than"):
+        nf.load_family_table(big)
+
+
+def test_family_sources_are_public_and_quoted():
+    for record in FAMILY_TABLE["records"]:
+        for source in record["sources"]:
+            assert nf.check_source_url(source["url"]) is None, source["url"]
+            assert urllib.parse.urlsplit(source["url"]).hostname == "docs.nvidia.com"
+            assert 0 < len(source["quote"]) <= 300 and source["doc_version"]
+            assert source["tier"] == "A"
+    text = (SCRIPTS / "family_features.json").read_text(encoding="utf-8").lower()
+    for word in [*PRIVATE, *PHASE1]:
+        assert word.lower() not in text, word
+    assert not PRIVATE_REPO.search(text) and "/home/" not in text and "@" not in text
+
+
+def test_family_features_bodies_equal_the_requests_golden():
+    """The shared golden is the one copy of the documented requests; this skill's table holds
+    the same bodies, routes and timeouts."""
+    golden = json.loads((FIXTURES / "family-requests.json").read_text(encoding="utf-8"))
+    by_id = {record["id"]: record for record in FAMILY_TABLE["records"]}
+    for kind, generic in (("embedding", "embedding-generic"), ("reranking", "reranking-generic")):
+        assert by_id[generic]["request"] == golden[kind]["body"]
+        assert by_id[generic]["path"] == golden[kind]["path"]
+        assert by_id[generic]["timeout_s"] == golden[kind]["timeout_s"]
+        assert golden[kind]["method"] == "POST"
+    for nim, record in golden["bionemo"].items():
+        assert by_id[nim]["request"] == record["body"], nim
+        assert by_id[nim]["path"] == record["path"] and by_id[nim]["timeout_s"] == record[
+            "timeout_s"], nim
+        assert any(s["url"] == record["source"] for s in by_id[nim]["sources"]), nim
+    # a NIM record leaves the request out and gets the generic one, merged
+    merged, _ = nf.match_family(FAMILY_TABLE, image="nvcr.io/nim/nvidia/nemotron-rerank:2.5")
+    assert merged["request"] == golden["reranking"]["body"] and merged["relevant_index"] == 1
+
+
+def test_match_family_by_image_served_id_pattern_and_generic():
+    cases = [
+        (dict(image="nvcr.io/nim/nvidia/nemotron-embed:2.5"), "nemotron-embed", "image"),
+        (dict(image="registry.example/nim/nvidia/nemotron-rerank@sha256:" + "ab" * 32),
+         "nemotron-rerank", "image"),
+        (dict(served_id="nvidia/Nemotron-3.5-Embed-1B-BF16"), "nemotron-embed",
+         "served_id_pattern"),
+        (dict(served_id="nvidia/llama-nemotron-embed-1b-v2"), "llama-nemotron-embed",
+         "served_id"),
+        (dict(served_id="GenMol-2.0.0"), "genmol", "served_id_pattern"),
+        (dict(served_id="openfold2"), "openfold2", "served_id"),
+        (dict(image="nvcr.io/nim/mit/boltz2:1.10.0"), "boltz2", "image"),
+        (dict(kind="embedding", image="acme/unknown:1"), "embedding-generic", "generic"),
+        (dict(kind="reranking"), "reranking-generic", "generic"),
+    ]
+    for args, wanted, how in cases:
+        record, got = nf.match_family(FAMILY_TABLE, **args)
+        assert (record["id"], got) == (wanted, how), args
+    assert nf.match_family(FAMILY_TABLE, kind="bionemo", served_id="diffdock") == (None, "none")
+    assert nf.match_family(FAMILY_TABLE) == (None, "none")
+    assert nf.match_family(FAMILY_TABLE, image="nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8") == (
+        None, "none")
+    # a NIM record wins over the kind: the record decides what the NIM is
+    record, _ = nf.match_family(FAMILY_TABLE, kind="embedding", served_id="openfold2")
+    assert record["kind"] == "bionemo"
+
+
+def test_documented_dimension_reads_the_record_for_the_served_id():
+    record, _ = nf.match_family(FAMILY_TABLE, image="nvcr.io/nim/nvidia/nemotron-embed:2.5")
+    assert nf.documented_dimension(record, "nvidia/Nemotron-3.5-Embed-1B-BF16") == 2048
+    assert nf.documented_dimension(record, "nvidia/other") is None
+    assert nf.documented_dimension(None, "x") is None
+    assert nf.documented_dimension(record, None) is None
+
+
+def test_family_table_summary_and_check_print_both_tables(capsys):
+    code, payload = run_main(capsys, ["--check"])
+    assert (code, payload["state"]) == (0, "valid")
+    family_facts = payload["facts"]["family_table"]
+    assert family_facts["records"] == len(FAMILY_TABLE["records"])
+    assert family_facts["reviewed"] == FAMILY_TABLE["reviewed"]
+    assert payload["facts"]["families"] == len(TABLE["families"])
+
+
+def test_check_fails_when_the_family_table_is_broken(capsys, monkeypatch, tmp_path):
+    broken = family_table_copy()
+    broken["records"][0]["timeout_s"] = 0
+    path = tmp_path / "family_features.json"
+    path.write_text(json.dumps(broken), encoding="utf-8")
+    monkeypatch.setattr(nf, "FAMILY_TABLE", path)
+    code, payload = run_main(capsys, ["--check"])
+    assert code == nsc.EXIT_PRECONDITION
+    assert payload["errors"][0]["code"] == "features_table_invalid"
+    assert "timeout_s" in payload["errors"][0]["message"]
+
+
+def test_description_is_at_most_300_characters():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    found = re.search(r'^description:\s*"(.*)"\s*$', text, re.MULTILINE)
+    assert found, "the description is one double-quoted line"
+    description = found.group(1)
+    assert 0 < len(description) <= 300, len(description)
+    for kind in ("embedding", "reranking", "BioNeMo"):
+        assert kind in description
+
+
+def test_a_mirror_folder_does_not_name_the_kind_but_the_ngc_team_and_the_leaf_do():
+    """Only nim/TEAM/REPO of an NGC image, or the leaf of any other path, is read for a name:
+    a mirror's folder called image-tools does not make a chat NIM a vision NIM."""
+    assert nf.kind_of("registry.example.com/myorg/image-tools/llama-3.1-8b:1") == ("llm", "default")
+    assert nf.kind_of("registry.example.com/myorg/nemotron-embed:1") == ("embedding", "name")
+    assert nf.kind_of("nvcr.io/nim/openfold/openfold2:2.7.0") == ("bionemo", "name")
+    assert nf.image_name_text("nvcr.io/nim/nvidia/nemotron-embed:2.5@sha256:ab") == (
+        "nim/nvidia/nemotron-embed")
+    assert nf.image_name_text("localhost:5000/a/b/c:1") == "c"
+    assert nf.image_name_text(None) is None and nf.image_name_text("  ") is None
+
+
+def test_name_kind_reads_only_the_start_of_a_very_long_name():
+    import time
+    start = time.monotonic()
+    assert nf.name_kind("a-" * 2_000_000) is None
+    assert time.monotonic() - start < 2
+    assert nf.name_kind("nvidia/nemotron-embed-" + "x" * 5000) == "embedding"
+    assert nf.name_kind("x" * nf.NAME_MAX_CHARS + "-embed") is None  # beyond the cap: not read

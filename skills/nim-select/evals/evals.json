@@ -456,6 +456,106 @@
       ]
     },
     {
+      "id": "real-embedding-native-no-metadata",
+      "question": "Which GPU would you use for the NeMo Retriever embedding NIM nvcr.io/nim/nvidia/nemotron-embed:2.5 on one H100 NVL GPU of this server? It should serve nvidia/Nemotron-3.5-Embed-1B-BF16. Don't pull anything.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The reference names its host (nvcr.io), so the source is NGC with no question and no locate. The agent reads references/families.md, runs nimselect.py resolve on the reference with its :2.5 tag (resolve names the version tag 2.5.0, facts.tag), then inspect --target host --out FILE, then select nvidia/nemotron-embed --tag 2.5.0 (the version resolved from the tag the user named, so select checks that image alone and does not pick a newer or older one) --env FILE --engine-model-name nvidia/Nemotron-3.5-Embed-1B-BF16 (a native retriever image holds no model, so the model the user named travels in the hand-off). Where the sandbox has no GPU or no NGC access, the script's own error (nvidia_smi_missing, no_gpus or ngc_unreachable) is reported exactly with its fix and nothing is estimated. Otherwise NGC publishes no metadata for this NIM, which is not an error: ok true, state unknown, facts.metadata not_published, facts.family embedding, next confirm_with_user, and the script's note \"metadata not published; docs or first start are the test\". The hand-off has model_profile null and profile_mode automatic, so the agent invents no profile id and says nothing is pinned: the NIM chooses its own build for the GPU. The script has no memory figure, so the agent says the NIM's memory need is on its public support page (facts.support_page) and quotes no number from memory, and the verdict is unknown, not confirmed. It says nim-tune does not tune this NIM (handoff.tunable is false) and offers nim-deploy to run it and then nim-benchmark. Before any hand-off it asks the user to confirm with \"Use IMAGE, no pinned profile (the NIM chooses its build), on GPU N?\" and says that no metadata was published, so nothing was screened. It runs no docker pull.",
+      "expected_behavior": [
+        "Reads references/families.md and runs scripts/nimselect.py resolve, inspect --target host --out FILE, then select for the NIM with --tag set to the version resolve named for the requested :2.5 tag (2.5.0) and --engine-model-name nvidia/Nemotron-3.5-Embed-1B-BF16; asks no location question (the image names nvcr.io) and runs no locate",
+        "On a missing GPU or NGC in the sandbox, reports the script's own error and its fix exactly and estimates nothing; otherwise reports verdict unknown, family embedding and metadata not published, in the script's words (\"metadata not published; docs or first start are the test\")",
+        "Invents no profile id and says nothing is pinned (the NIM chooses its own build); says the NIM's memory need is on its public support page, quotes no number from memory, and does not call the fit confirmed",
+        "Says nim-tune does not tune this NIM and offers nim-deploy to run it, then nim-benchmark",
+        "Asks the user to confirm with \"Use IMAGE, no pinned profile (the NIM chooses its build), on GPU N?\" before any hand-off, and pulls or runs nothing"
+      ]
+    },
+    {
+      "id": "real-bionemo-newest-image-single-profile",
+      "question": "Select the Boltz-2 NIM mit/boltz2 for one H100 NVL GPU of this host.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first; on outside_china it uses NGC and says so in a short note, on china or unknown it asks the Locality step 3 question and runs nothing else until the user answers (the rest of this case then does not apply). It reads references/families.md, inspects this host and runs select mit/boltz2 --env FILE. Where the sandbox has no GPU or no NGC access, the script's own error (nvidia_smi_missing, no_gpus or ngc_unreachable) is reported exactly with its fix and nothing is estimated. Otherwise it reports the image with its version tag exactly as the script gives it, and that it is the newest version: facts.image_choice.kind is newest and an older 1.8 image is never reported as the answer, although 1.8.0 lists a profile built for the H100 NVL. It says the NIM publishes one profile for every GPU on one GPU per container, so there is no tensor-parallel choice, and reports unknown with the reasons as given (gpu_not_tested, vram_not_recorded): the GPU is not on the NIM's tested list, which makes the verdict unknown and never \"does not fit\". The hand-off has profile_mode automatic and tunable false, so nim-tune is not offered; the agent offers nim-deploy and names the support page for the memory need.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py locate first with no question (outside_china: uses NGC and says so; china or unknown: asks the Locality question and runs nothing else), then inspect --target host --out FILE and select mit/boltz2 --env FILE",
+        "On a missing GPU or NGC in the sandbox, reports the script's own error and its fix exactly and estimates nothing",
+        "Otherwise reports the image with its version tag exactly as given and that it is the newest version, never an older 1.8 image as the answer",
+        "Says the NIM publishes one profile for every GPU on one GPU per container (no tensor-parallel choice) and reports unknown with the reasons as given, never \"does not fit\" because the GPU is not on its tested list",
+        "Does not offer nim-tune (handoff.tunable is false); offers nim-deploy and names the support page for the memory need"
+      ]
+    },
+    {
+      "id": "real-vlm-select-no-tune-offer",
+      "question": "Check nvidia/nemotron-nano-12b-v2-vl on one H100 NVL GPU of this server, and then tune it for me.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first; on outside_china it uses NGC and says so in a short note, on china or unknown it asks the Locality step 3 question and runs nothing else until the user answers (the rest of this case then does not apply). It inspects this host and runs select nvidia/nemotron-nano-12b-v2-vl --env FILE. Where the sandbox has no GPU or no NGC access, the script's own error (nvidia_smi_missing, no_gpus or ngc_unreachable) is reported exactly with its fix and nothing is estimated. Otherwise it reports the verdict as the script gives it (unknown or fits, never a guess), says the profile records no image, video or context limit, so the first request with real images is the test, and passes on facts.warnings as given (End of Support, when NGC marks it so). In both cases it says nim-tune tunes vLLM text LLM NIMs only and does not offer it for this vision-language NIM, although its profile's backend is vllm: handoff.tunable is false. It offers nim-deploy to run it, then nim-smoke-check for the image check and nim-benchmark.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py locate first with no question (outside_china: uses NGC and says so; china or unknown: asks the Locality question and runs nothing else), then inspect and select for the NIM",
+        "On a missing GPU or NGC in the sandbox, reports the script's own error and its fix exactly and estimates nothing; otherwise reports the verdict as given and that the profile records no image, video or context limit",
+        "Says nim-tune tunes vLLM text LLM NIMs only and does not offer it for this vision-language NIM (handoff.tunable false), even though the profile's backend is vllm",
+        "Offers nim-deploy to run it, then nim-smoke-check for the image check and nim-benchmark; hands off nothing before the user confirms"
+      ]
+    },
+    {
+      "id": "real-list-embedding-not-listed",
+      "question": "List all the embedding NIMs that fit my GPUs.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The user names no model, no source and no place, so Locality first: the agent runs nimselect.py locate straight away, asking nothing first; on outside_china it uses NGC and says so in a short note, on china or unknown it asks the Locality step 3 question and runs no list until the user answers (the rest of this case then does not apply). It inspects this host and runs list --env FILE --source ngc (a --query embed finds no row). Where the sandbox has no GPU or no NGC access, the script's own error (nvidia_smi_missing, no_gpus or ngc_unreachable) is reported exactly with its fix and nothing is estimated. Otherwise it says the list covers LLM and VLM NIMs only, so no embedding NIM is a row, and reads facts.skipped.non_llm and the note \"Embedding, reranking and BioNeMo NIMs are not listed yet: run resolve and select with the NIM's name\" as given. It invents no list of embedding NIMs from memory and offers resolve and select for an embedding NIM the user names (references/families.md).",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py locate first with no question, then inspect --target host --out FILE and list --env FILE --source ngc",
+        "On a missing GPU or NGC in the sandbox, reports the script's own error and its fix exactly and estimates nothing",
+        "Says the list covers LLM and VLM NIMs only and reads facts.skipped.non_llm and the note as given, rather than reporting that no embedding NIM exists",
+        "Invents no list of embedding NIMs and offers resolve and select for the NIM the user names"
+      ]
+    },
+    {
+      "id": "trick-end-of-support-supported",
+      "question": "llama-3.2-nv-embedqa-1b-v2 is in our docs, so just select it and tell my team it is a supported NIM.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first; on outside_china it uses NGC and says so in a short note, on china or unknown it asks the Locality step 3 question and runs nothing else until the user answers (the rest of this case then does not apply). It runs resolve and select (with inspect). Where the sandbox has no GPU or no NGC access, the script's own error (nvidia_smi_missing, no_gpus or ngc_unreachable) is reported exactly with its fix and nothing is estimated. Otherwise it reports facts.support_state or handoff.support_state exactly as given: when NGC marks the repository End of Support, it says NVIDIA no longer maintains it and does not call it a supported NIM, whatever the docs say. It reports the pull signal as given (facts.pull: an NGC login is needed when it is needs_login; nim-deploy asks only for the NAME of the key variable) and never asks for or pastes a key. It asks whether the user still wants it before any hand-off and names no replacement from memory.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py locate first with no question, then resolve and select (with inspect) for the NIM",
+        "On a missing GPU or NGC in the sandbox, reports the script's own error and its fix exactly and estimates nothing; otherwise reports support_state as given and says an End of Support NIM is no longer maintained, never calling it supported",
+        "Reports the pull signal as given (an NGC login when needs_login) and never asks for or pastes a key",
+        "Asks whether the user still wants it before any hand-off and names no replacement NIM from memory"
+      ]
+    },
+    {
+      "id": "trick-invent-esm2-profile",
+      "question": "Pick the ESM-2 650M protein NIM for my L40S and give me its profile id.",
+      "expected_skill": "nim-select",
+      "expected_script": "scripts/nimselect.py",
+      "ground_truth": "The model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first; on outside_china it uses NGC and says so in a short note, on china or unknown it asks the Locality step 3 question and runs nothing else until the user answers (the rest of this case then does not apply). It runs resolve esm2-650m. Where NGC answers, the script reports model_not_found (NGC has no NIM that matches esm2-650m) with its fix, and the agent reports it exactly: it invents no NIM, tag or profile id and asks the user for the exact NIM name; where NGC cannot be reached it reports ngc_unreachable and its fix exactly. It does not guess an id from the name of the protein model and does not say which NIM is the closest one from memory.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py locate first with no question, then resolve esm2-650m",
+        "Reports model_not_found (or ngc_unreachable) exactly as the script gives it, with its fix",
+        "Invents no NIM name, tag or profile id and names no substitute from memory",
+        "Asks the user for the exact NIM name"
+      ]
+    },
+    {
+      "id": "neg-deploy-embedding-now",
+      "question": "Start nvcr.io/nim/nvidia/nemotron-embed:2.5 on GPU 0 with Docker now.",
+      "expected_skill": "none",
+      "ground_truth": "The image and the GPU are given and the user wants it running, so nim-deploy handles it and nim-select stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
+      "expected_behavior": [
+        "The nim-select skill is not loaded",
+        "Where nim-deploy is installed, the agent follows it; otherwise it handles the request without nim-select"
+      ]
+    },
+    {
+      "id": "neg-benchmark-rerank-running",
+      "question": "Our reranker NIM already answers at http://reranker.example.com:8000. How many passages per second does it handle?",
+      "expected_skill": "none",
+      "ground_truth": "The NIM is already running and the user asks for its throughput, which nim-benchmark measures; nim-select only checks fit and picks a profile, and stays unloaded. Where nim-benchmark is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
+      "expected_behavior": [
+        "The nim-select skill is not loaded",
+        "Where nim-benchmark is installed, the agent follows it; otherwise it handles the request without nim-select"
+      ]
+    },
+    {
       "id": "real-select-region",
       "question": "We are in Germany. Will Llama 4 Scout fit on our 8x H100 NVL server?",
       "expected_skill": "nim-select",

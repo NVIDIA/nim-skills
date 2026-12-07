@@ -59,6 +59,7 @@
       "polls": 17,
       "url": "http://127.0.0.1:8000",
       "health_path": "/v1/health/ready",
+      "startup_seconds": 80,
       "served_models": ["Qwen/Qwen3-0.6B"],
       "max_model_len": 8192,
       "profile_check": {

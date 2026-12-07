@@ -1,0 +1,263 @@
+{
+ "alternative": null,
+ "best_unconfirmed": {
+  "backend": null,
+  "feat_lora": null,
+  "gpu": null,
+  "gpus_required": 1,
+  "min_cpu_count": null,
+  "min_vram_per_device_gb": null,
+  "pp": 1,
+  "precision": null,
+  "profile_id": "cb6b19a6d515f70d07097929ae1bf2bbeac7da5354bf549a1989dc42944d11b2",
+  "reasons": [
+   "gpu_not_tested",
+   "vram_not_recorded"
+  ],
+  "system_memory_per_device_gb": null,
+  "tier": "agnostic",
+  "tp": 1,
+  "verdict": "unknown",
+  "why": [
+   "GPU-agnostic profile not tested on this GPU (2321:10de); tested on 20b0:10de, 20b2:10de, 2330:10de, 2335:10de, 2348:10de, 26b1:10de, 26b9:10de, 2901:10de, 2941:10de, 2bb1:10de, 2bb5:10de, 2e12:10de, 3182:10de, 31c2:10de",
+   "The metadata does not record the VRAM it needs",
+   "Needs 1 GPU; 8 are available"
+  ]
+ },
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 8,
+    "idle_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "family": "bionemo",
+ "family_source": "name",
+ "geography": null,
+ "group": {
+  "available_gpus": 8,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 8,
+  "idle_indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 8,
+   "count": 8,
+   "fits": 0,
+   "name": "NVIDIA H100 NVL",
+   "pci_device_id": "2321:10de",
+   "pci_device_ids": [
+    "2321:10de"
+   ],
+   "unknown": 1
+  }
+ ],
+ "handoff": {
+  "backend": null,
+  "confirm_with": "list-model-profiles",
+  "family": "bionemo",
+  "family_source": "name",
+  "gpu_count": 1,
+  "gpu_ids": [
+   0
+  ],
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=0",
+  "image": "nvcr.io/nim/openfold/openfold2:2.7.0",
+  "model": "openfold/openfold2",
+  "model_profile": null,
+  "nim_name": "openfold/openfold2",
+  "profile_mode": "automatic",
+  "profile_scope": "single",
+  "pull": "guest",
+  "support_state": "current",
+  "tunable": false,
+  "verdict": "unknown"
+ },
+ "image": "nvcr.io/nim/openfold/openfold2:2.7.0",
+ "image_choice": {
+  "image": "nvcr.io/nim/openfold/openfold2:2.7.0",
+  "kind": "newest",
+  "reason": "newest version: no image is confirmed to fit and this one comes first"
+ },
+ "image_facts": {
+  "architectures": [
+   "amd64",
+   "arm64"
+  ],
+  "can_guest_pull": true,
+  "display_name": "OpenFold2",
+  "nvaie_supported": false,
+  "pull": "guest",
+  "size_gb": 12.09,
+  "support_state": "current"
+ },
+ "images_considered": [
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 1,
+   "image": "nvcr.io/nim/openfold/openfold2:2.7.0",
+   "kind": "newest",
+   "metadata": "published",
+   "profile_id": "cb6b19a6d515f70d07097929ae1bf2bbeac7da5354bf549a1989dc42944d11b2",
+   "reasons": [
+    "gpu_not_tested",
+    "vram_not_recorded"
+   ],
+   "rejected_counts": {},
+   "resource_id": "nim/openfold/openfold2",
+   "tag": "2.7.0",
+   "tier": "agnostic",
+   "verdict": "unknown"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": null,
+   "image": "nvcr.io/nim/openfold/openfold2:2.6.0",
+   "kind": "older",
+   "metadata": "not_published",
+   "profile_id": null,
+   "reasons": [],
+   "rejected_counts": {},
+   "resource_id": "nim/openfold/openfold2",
+   "tag": "2.6.0",
+   "tier": null,
+   "verdict": null
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": null,
+   "image": "nvcr.io/nim/openfold/openfold2:2.5.0",
+   "kind": "older",
+   "metadata": "not_published",
+   "profile_id": null,
+   "reasons": [],
+   "rejected_counts": {},
+   "resource_id": "nim/openfold/openfold2",
+   "tag": "2.5.0",
+   "tier": null,
+   "verdict": null
+  }
+ ],
+ "mapping": "exact",
+ "metadata": "published",
+ "model": "openfold/openfold2",
+ "not_recorded": [
+  "disk_space_per_device_gb",
+  "max_gpu_count",
+  "min_cpu_count",
+  "min_driver_version",
+  "min_vram_per_device_gb",
+  "release_details.architecture",
+  "system_memory_per_device_gb"
+ ],
+ "notes": [
+  "A GPU-agnostic profile that was not tested on this GPU is unknown, not a fit: the metadata screens profiles before the pull, and only the image's list-model-profiles, after the pull, can confirm it.",
+  "This NIM publishes one build for every GPU and runs on one GPU per container; there is no tensor-parallel choice. The only hardware evidence is its tested-GPU list. This GPU is not on it, which makes the verdict unknown, not 'does not fit'."
+ ],
+ "profiles_total": 1,
+ "recommended": null,
+ "region_excluded": null,
+ "rejected": {
+  "counts": {},
+  "examples": [],
+  "total": 0
+ },
+ "resource_id": "nim/openfold/openfold2",
+ "shortlist": [],
+ "source": "ngc",
+ "support_page": "https://docs.nvidia.com/nim/bionemo/openfold2/latest/support-matrix.html",
+ "tag": "2.7.0",
+ "unconfirmed": [
+  {
+   "backend": null,
+   "feat_lora": null,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": null,
+   "pp": 1,
+   "precision": null,
+   "profile_id": "cb6b19a6d515f70d07097929ae1bf2bbeac7da5354bf549a1989dc42944d11b2",
+   "reasons": [
+    "gpu_not_tested",
+    "vram_not_recorded"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "agnostic",
+   "tp": 1,
+   "verdict": "unknown",
+   "why": [
+    "GPU-agnostic profile not tested on this GPU (2321:10de); tested on 20b0:10de, 20b2:10de, 2330:10de, 2335:10de, 2348:10de, 26b1:10de, 26b9:10de, 2901:10de, 2941:10de, 2bb1:10de, 2bb5:10de, 2e12:10de, 3182:10de, 31c2:10de",
+    "The metadata does not record the VRAM it needs",
+    "Needs 1 GPU; 8 are available"
+   ]
+  }
+ ],
+ "verdict": "unknown",
+ "warnings": []
+}

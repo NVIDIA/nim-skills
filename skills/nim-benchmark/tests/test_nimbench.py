@@ -18,9 +18,11 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nb_common  # noqa: E402
 import nimbench  # noqa: E402
+from _family_fakes import FakeNim  # noqa: E402
 from test_nb_accuracy import IMAGE, FakeGym, items  # noqa: E402
 from test_nb_perf import FakeDocker, export_for  # noqa: E402
 
@@ -956,3 +958,487 @@ def test_unconfirmed_gym_stop_does_not_launch_the_baseline(
     assert any("may still run" in p["message"] for p in result["errors"])
     assert not (tmp_path / "baseline").exists()
     assert result["facts"]["verdicts"] == {}
+
+
+# --- families -----------------------------------------------------------------------------------
+
+REAL_CHECK_ENDPOINT = nb_common.check_endpoint
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+SKILL_DIR = Path(__file__).resolve().parents[1]
+EMBED_MODEL = "nvidia/Nemotron-3.5-Embed-1B-BF16"
+RERANK_MODEL = "nvidia/Nemotron-3.5-Rerank-1B-BF16"
+PLAN_URL = "http://10.0.0.5:8000/v1"
+
+# the dry-run commands whose plans are the goldens plan-FAMILY.json (the plan id is a hash of the plan)
+PLAN_CASES: dict[str, list[str]] = {
+    "embedding": ["--family", "embedding", "--model", EMBED_MODEL, "--tokenizer", EMBED_MODEL],
+    "reranking": ["--family", "reranking", "--model", RERANK_MODEL, "--tokenizer", EMBED_MODEL],
+    "bionemo": ["--family", "bionemo", "--model", "openfold2", "--gpus", "1"],
+    "vlm": ["--family", "vlm", "--model", "Qwen/Qwen2-VL-2B-Instruct", "--tokenizer", "Qwen/Qwen2-VL-2B-Instruct"],
+}
+
+
+@pytest.fixture
+def family_ready(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Both endpoints answer for any family; the calls are kept so a test can see the family probed."""
+    calls: list[dict[str, Any]] = []
+
+    def probe(base: str, model: str, key: str | None = None, **kwargs: Any) -> tuple[list[str], list[Any]]:
+        calls.append({"base": base, "model": model, **kwargs})
+        return [model], []
+
+    monkeypatch.setattr(nb_common, "check_endpoint", probe)
+    return calls
+
+
+def fam_perf(out: Path, case: str, *extra: str, endpoint: str = PLAN_URL) -> list[str]:
+    return ["perf", "--endpoint", endpoint, *PLAN_CASES[case], "--out", str(out), *extra]
+
+
+def error_codes(payload: dict[str, Any]) -> list[str]:
+    return [e["code"] for e in payload["errors"]]
+
+
+def test_perf_dry_run_plan_per_family_matches_the_plan_goldens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: list[dict[str, Any]]
+) -> None:
+    for family in PLAN_CASES:
+        code, payload = run(fam_perf(tmp_path / family, family, "--dry-run"), capsys)
+        assert code == 0, (family, payload["errors"])
+        golden = json.loads((FIXTURES / f"plan-{family}.json").read_text())
+        assert payload["facts"] == golden, family
+    assert {json.loads((FIXTURES / f"plan-{f}.json").read_text())["plan"]["family"] for f in PLAN_CASES} == set(PLAN_CASES)
+    # the plan prints the total request count and the peak concurrency
+    bio = json.loads((FIXTURES / "plan-bionemo.json").read_text())["plan"]
+    assert (bio["total_requests"], bio["peak_concurrency"]) == ((8 + 8) * 3, 2)
+
+
+def test_family_option_mismatch(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
+    cases = {
+        ("embedding", "--osl", "256"): "--osl",
+        ("embedding", "--passages", "40"): "--passages",
+        ("reranking", "--isl", "128"): "--isl",
+        ("reranking", "--batch-size", "8"): "--batch-size",
+        ("bionemo", "--tokenizer", "x/y"): "--tokenizer",
+        ("embedding", "--gpus", "2"): "--gpus",
+        ("embedding", "--images-per-request", "1"): "--images-per-request",
+        ("vlm", "--shape", "query"): "--shape",
+    }
+    for (family, *flags), flag in cases.items():
+        argv = fam_perf(tmp_path / "x", family, *flags, "--dry-run")
+        code, payload = run(argv, capsys)
+        assert code == 2 and error_codes(payload)[0] == "family_option_mismatch", (family, flags)
+        assert flag in payload["errors"][0]["message"] and "--family" in payload["errors"][0]["fix"]
+    # a llm run given a retriever option, with no --family: the family is llm, and the option is refused
+    code, payload = run(perf_args(tmp_path / "x", "--passages", "40", "--dry-run"), capsys)
+    assert code == 2 and error_codes(payload) == ["family_option_mismatch"]
+    # an explicit family contradicts images
+    code, payload = run(perf_args(tmp_path / "x", "--family", "llm", "--images-per-request", "1", "--dry-run"), capsys)
+    assert code == 2 and error_codes(payload) == ["family_option_mismatch"]
+
+
+def test_option_at_its_default_is_never_a_family_mismatch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    """A value the user did not type, or typed at the default of every family, is no mismatch."""
+    for family in PLAN_CASES:
+        argv = fam_perf(tmp_path / family, family, "--repeats", "3", "--images-per-request", "0", "--dry-run")
+        if family != "bionemo":
+            argv += ["--client", "docker", "--client-image", nb_common.DEFAULT_CLIENT_IMAGE]
+        code, payload = run(argv, capsys)
+        assert code == 0 and not payload["errors"], (family, payload["errors"])
+    # --loads typed at a family's own default is the same plan as no --loads
+    _c, plain = run(fam_perf(tmp_path / "a", "embedding", "--dry-run"), capsys)
+    _c, typed = run(fam_perf(tmp_path / "a", "embedding", "--loads", "1,4,16", "--dry-run"), capsys)
+    assert plain["facts"]["plan_id"] == typed["facts"]["plan_id"]
+
+
+def test_family_required_for_a_retriever_looking_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    for model, family in ((EMBED_MODEL, "embedding"), (RERANK_MODEL, "reranking"), ("openfold2", "bionemo")):
+        code, payload = run(perf_args(tmp_path / "a", "--model", model, "--dry-run"), capsys)
+        assert code == 2 and error_codes(payload) == ["family_required"], model
+        article = "an" if family == "embedding" else "a"
+        assert f"looks like {article} {family} NIM" in payload["errors"][0]["message"]
+        assert f"--family {family}" in payload["errors"][0]["fix"] and "--family llm" in payload["errors"][0]["fix"]
+    for argv in (
+        perf_args(tmp_path / "a", "--model", EMBED_MODEL, "--family", "llm", "--dry-run"),
+        perf_args(tmp_path / "a", "--model", "acme/scorer-v2", "--dry-run"),  # a name that tells nothing is a chat model
+    ):
+        code, payload = run(argv, capsys)
+        assert code == 0 and payload["facts"]["plan"]["family"] == "llm"
+    code, payload = run(acc_args(tmp_path / "a", "--model", RERANK_MODEL), capsys)
+    assert code == 2 and error_codes(payload) == ["family_required"]
+
+
+def test_check_reports_the_family_and_hints_at_a_retriever_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", EMBED_MODEL], capsys)
+    facts = payload["facts"]
+    assert code == 0 and facts["family"] == "llm" and facts["family_source"] == "default"
+    assert "--family embedding" in facts["family_hint"]
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", EMBED_MODEL, "--family", "embedding"], capsys)
+    assert payload["facts"]["family"] == "embedding" and payload["facts"]["family_source"] == "user"
+    assert "family_hint" not in payload["facts"] and family_ready[-1]["family"] == "embedding"
+
+
+def test_check_accepts_the_genmol_models_shape_and_probes_health(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    with FakeNim("bionemo", model="GenMol-2.0.0", models="available_models") as fake:
+        code, payload = run(["check", "--endpoint", fake.url, "--model", "genmol", "--family", "bionemo"], capsys)
+        paths = [s.path for s in fake.seen]
+    assert code == 0, payload["errors"]
+    assert payload["facts"]["served_models"] == ["GenMol-2.0.0"] and payload["facts"]["health"] is True
+    assert "/v1/health/ready" in paths and payload["facts"]["aiperf"] is True  # the shim of the fixture; no use here
+    # a NIM with no model list at all is still healthy
+    with FakeNim("bionemo", models="none") as fake:
+        code, payload = run(["check", "--endpoint", fake.url, "--model", "openfold2", "--family", "bionemo"], capsys)
+    assert code == 0 and payload["facts"]["served_models"] == [] and payload["facts"]["health"] is True
+    # a NIM whose health route says not ready is not reachable
+    with FakeNim("bionemo", health=503) as fake:
+        code, payload = run(["check", "--endpoint", fake.url, "--model", "openfold2", "--family", "bionemo"], capsys)
+    assert code == 3 and error_codes(payload) == ["endpoint_unreachable"] and payload["facts"]["health"] is False
+    # an embedding NIM still needs its model name served
+    with FakeNim("embedding", model=EMBED_MODEL) as fake:
+        code, payload = run(["check", "--endpoint", fake.url, "--model", "other/model", "--family", "embedding"], capsys)
+    assert code == 3 and error_codes(payload) == ["model_not_served"]
+
+
+def test_bionemo_default_client_is_in_process_and_docker_or_kubernetes_is_family_client_unsupported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    code, payload = run(fam_perf(tmp_path / "a", "bionemo", "--dry-run"), capsys)
+    plan = payload["facts"]["plan"]
+    assert code == 0 and plan["client_target"] == "local" and plan["client_image"] is None and plan["aiperf_version"] is None
+    first_id = payload["facts"]["plan_id"]
+    code, payload = run(fam_perf(tmp_path / "b", "bionemo", "--client", "local", "--dry-run"), capsys)
+    assert code == 0 and payload["facts"]["plan_id"] == first_id  # `local` is the same plan as no flag
+    for client in ("docker", "kubernetes"):
+        extra = ["--namespace", "ns", "--pod", "p"] if client == "kubernetes" else []
+        code, payload = run(fam_perf(tmp_path / "c", "bionemo", "--client", client, *extra, "--dry-run"), capsys)
+        assert code == 3 and error_codes(payload) == ["family_client_unsupported"], client
+        assert payload["errors"][0]["fix"] == "Omit --client"
+
+
+def test_bionemo_with_docker_or_kubernetes_client_is_family_client_unsupported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    for extra in (["--client", "docker"], ["--client", "kubernetes", "--namespace", "ns", "--pod", "p"]):
+        code, payload = run(fam_perf(tmp_path / "a", "bionemo", *extra, "--dry-run"), capsys)
+        assert code == 3 and error_codes(payload) == ["family_client_unsupported"]
+        assert "sent from this machine" in payload["errors"][0]["message"]
+
+
+def test_accuracy_has_no_client_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
+    code, payload = run(acc_args(tmp_path / "a", "--client", "docker"), capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"] and "--client" in payload["errors"][0]["message"]
+    code, payload = run(["accuracy", "--endpoint", PLAN_URL, "--model", EMBED_MODEL, "--family", "embedding", "--client", "local", "--out", str(tmp_path / "b")], capsys)
+    assert code == 2
+
+
+def test_native_accuracy_and_bionemo_perf_need_no_aiperf_on_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)  # no aiperf, no docker, no kubectl
+    argv = ["accuracy", "--endpoint", PLAN_URL, "--model", EMBED_MODEL, "--family", "embedding", "--out", str(tmp_path / "a"), "--dry-run"]
+    code, payload = run(argv, capsys)
+    assert code == 0 and payload["state"] == "planned", payload["errors"]
+    code, payload = run(fam_perf(tmp_path / "b", "bionemo", "--dry-run"), capsys)
+    assert code == 0 and not payload["errors"]
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "openfold2", "--family", "bionemo"], capsys)
+    assert code == 0 and not payload["errors"]
+    # the AIPerf families still need their client
+    code, payload = run(fam_perf(tmp_path / "c", "embedding", "--dry-run"), capsys)
+    assert code == 3 and "docker_missing" in error_codes(payload)
+    code, payload = run(acc_args(tmp_path / "d", "--dry-run"), capsys)
+    assert code == 3 and "docker_missing" in error_codes(payload)
+    # the health probe of the family is kept
+    assert all(call.get("family") in ("embedding", "bionemo", None) for call in family_ready)
+    assert any(call.get("family") == "bionemo" for call in family_ready)
+
+
+@pytest.mark.parametrize("nim_args", [{"infer_status": 500}, {"infer_status": 404}, {"infer_body": "invalid_json"}, {"fail_every": 6}])
+def test_bionemo_accuracy_against_a_nim_that_does_not_answer_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, nim_args: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    with FakeNim("bionemo", model="openfold2", **nim_args) as fake:
+        argv = ["accuracy", "--endpoint", fake.url + "/v1", "--model", "openfold2", "--family", "bionemo", "--out", str(tmp_path / "r")]
+        _c, plan = run([*argv, "--dry-run"], capsys)
+        assert plan["state"] == "planned", plan["errors"]
+        code, done = run([*argv, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 4 and "quality_gate_failed" in error_codes(done)
+    gates = json.loads((tmp_path / "r" / "accuracy" / "bio_golden" / "gates.json").read_text())["gates"]
+    assert {g["name"]: g["ok"] for g in gates}["http_ok"] is False
+
+
+def test_check_tests_the_client_perf_would_use(
+    capsys: pytest.CaptureFixture[str], family_ready: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default is docker, as for perf: no aiperf on the PATH is fine when Docker is there."""
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b"], capsys)
+    assert code == 0 and not payload["errors"] and payload["facts"]["docker"] is True
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b", "--client", "docker"], capsys)
+    assert code == 0 and not payload["errors"]
+    # local tests aiperf, with the message it always had
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b", "--client", "local"], capsys)
+    assert code == 3 and error_codes(payload) == ["client_missing"]
+    assert "pip install aiperf==" in payload["errors"][0]["fix"]
+    # no Docker: the default client is the one that is missing
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/aiperf" if name == "aiperf" else None)
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b"], capsys)
+    assert code == 3 and error_codes(payload) == ["docker_missing"]
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b", "--client", "local"], capsys)
+    assert code == 0 and not payload["errors"]
+    # BioNeMo needs no client at all
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "openfold2", "--family", "bionemo"], capsys)
+    assert code == 0 and not payload["errors"]
+
+
+def test_accuracy_embedding_needs_no_gym_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    argv = ["accuracy", "--endpoint", PLAN_URL, "--model", EMBED_MODEL, "--family", "embedding", "--out", str(tmp_path / "a"), "--dry-run"]
+    code, payload = run(argv, capsys)
+    plan = payload["facts"]["plan"]
+    assert code == 0 and plan["sets"] == ["embed_pairs", "embed_retrieval"] and plan["gym_image"] is None
+    assert plan["limits"] == {"embed_pairs": 32, "embed_retrieval": 40} and plan["endpoint_type"] == "native"
+    assert plan["suite_version"] == {"embed_pairs": "qc-data-1", "embed_retrieval": "qc-data-1"}
+    assert plan["margin"] == 5.0 and "floor" not in plan
+    for family, sets in (("reranking", ["rerank_top1"]), ("vlm", ["vlm_synthetic"])):
+        code, payload = run(["accuracy", "--endpoint", PLAN_URL, "--model", "m", "--family", family, "--out", str(tmp_path / family), "--dry-run"], capsys)
+        assert code == 0 and payload["facts"]["plan"]["sets"] == sets
+    code, payload = run(["accuracy", "--endpoint", PLAN_URL, "--model", "openfold2", "--family", "bionemo", "--out", str(tmp_path / "b"), "--dry-run"], capsys)
+    bio = payload["facts"]["plan"]
+    assert code == 0 and bio["sets"] == ["bio_golden"] and bio["limits"] == {"bio_golden": 6} and bio["nim"] == "openfold2"
+    assert len(bio["request_set_sha256"]) == 64 and bio["max_output_tokens"] == 64
+    # a Gym set still needs a pinned image, and a native-only plan refuses one
+    code, payload = run(["accuracy", "--endpoint", PLAN_URL, "--model", "qwen7b", "--out", str(tmp_path / "g"), "--dry-run"], capsys)
+    assert code == 2 and error_codes(payload) == ["image_not_pinned"]
+    argv = ["accuracy", "--endpoint", PLAN_URL, "--model", "m", "--family", "reranking", "--gym-image", IMAGE, "--out", str(tmp_path / "h"), "--dry-run"]
+    code, payload = run(argv, capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"]
+
+
+def test_accuracy_sets_must_fit_the_family(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
+    base = ["accuracy", "--endpoint", PLAN_URL, "--model", "m", "--out", str(tmp_path / "a"), "--dry-run"]
+    for flags in (
+        ["--family", "embedding", "--sets", "rerank_top1"],
+        ["--family", "embedding", "--sets", "gsm8k", "--gym-image", IMAGE],
+        ["--family", "reranking", "--vlm"],
+        ["--family", "llm", "--sets", "vlm_synthetic"],
+    ):
+        code, payload = run(base + flags, capsys)
+        assert code == 2 and "family_option_mismatch" in error_codes(payload), flags
+    mixed = ["--family", "vlm", "--sets", "vlm_synthetic,labbench2_vlm", "--gym-image", IMAGE]
+    code, payload = run(base + mixed + ["--judge-endpoint", "http://judge:8000/v1", "--judge-model", "j"], capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"] and "cannot share one plan" in payload["errors"][0]["message"]
+    # --vlm keeps its meaning: the Gym vision sets, with a judge
+    flags = ["--vlm", "--gym-image", IMAGE, "--judge-endpoint", "http://judge:8000/v1", "--judge-model", "big-judge"]
+    code, payload = run(base + flags, capsys)
+    plan = payload["facts"]["plan"]
+    assert code == 0 and plan["family"] == "vlm" and plan["sets"] == ["labbench2_vlm", "gdp_pdf"] and plan["margin"] == 1.0
+    assert plan["endpoint_type"] == "gym"
+    code, payload = run(base + ["--family", "vlm", "--sets", "vlm_synthetic", "--items", "40", "--floor", "60"], capsys)
+    plan = payload["facts"]["plan"]
+    assert code == 0 and plan["limits"] == {"vlm_synthetic": 40} and plan["floor"] == 60.0
+    for flags in (["--items", "0"], ["--items", "600"], ["--floor", "101"], ["--limit", "5"]):
+        code, payload = run(base + ["--family", "vlm"] + flags, capsys)
+        assert code == 2 and error_codes(payload) == ["bad_input"], flags
+    code, payload = run(base + ["--family", "embedding", "--items", "33", "--sets", "embed_pairs"], capsys)
+    assert code == 2 and "1 to 32" in payload["errors"][0]["message"]
+    # a rerank suite needs four queries to draw its distractors from: fewer is refused before the approval
+    for few in ("1", "2", "3"):
+        code, payload = run(base + ["--family", "reranking", "--items", few], capsys)
+        assert code == 2 and error_codes(payload) == ["bad_input"] and "4 to 40" in payload["errors"][0]["message"], few
+    code, payload = run(base + ["--family", "reranking", "--items", "4"], capsys)
+    assert code == 0 and payload["facts"]["plan"]["limits"] == {"rerank_top1": 4}
+
+
+def test_bionemo_model_is_the_short_name(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
+    for model, nim in (("openfold2", "openfold2"), ("mit/boltz2", "boltz2"), ("GenMol-2.0.0", "genmol")):
+        argv = ["perf", "--endpoint", PLAN_URL, "--family", "bionemo", "--model", model, "--out", str(tmp_path / nim), "--dry-run"]
+        code, payload = run(argv, capsys)
+        assert code == 0 and payload["facts"]["plan"]["nim"] == nim and payload["facts"]["plan"]["model"] == model
+        assert family_ready[-1]["model"] == model  # the probe takes the label; the NIM has no model id
+    argv = ["perf", "--endpoint", PLAN_URL, "--family", "bionemo", "--model", "esm2-650m", "--out", str(tmp_path / "x"), "--dry-run"]
+    code, payload = run(argv, capsys)
+    assert code == 2 and error_codes(payload) == ["family_unknown_nim"] and "--request-file" in payload["errors"][0]["fix"]
+    # a request file lets any other NIM run
+    request_file = tmp_path / "req.json"
+    request_file.write_text(json.dumps({"path": "/embedding", "requests": [{"sequences": ["CCO"], "max_tokens": 4}]}))
+    argv[argv.index("esm2-650m")] = "molmim"
+    code, payload = run(argv + ["--request-file", str(request_file)], capsys)
+    plan = payload["facts"]["plan"]
+    assert code == 0 and plan["nim"] == "custom" and len(plan["request_set_sha256"]) == 64
+    assert "CCO" not in json.dumps(payload)  # the file's content is never printed
+
+
+def test_request_file_error_never_carries_the_content(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
+    secret = "nvapi-" + "q" * 24
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"path": "/generate", "requests": [{"note": secret}]}))
+    code, payload = run(fam_perf(tmp_path / "a", "bionemo", "--request-file", str(bad), "--dry-run"), capsys)
+    assert code == 2 and error_codes(payload) == ["request_file_invalid"]
+    assert secret not in json.dumps(payload) and "never printed" in payload["errors"][0]["fix"]
+
+
+def test_tokenizer_builtin_marks_lengths_approximate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    code, payload = run(fam_perf(tmp_path / "a", "embedding", "--tokenizer", "builtin", "--dry-run"), capsys)
+    assert code == 0 and payload["facts"]["plan"]["tokenizer"] == "builtin"
+    manifest_text = nb_compare_report_for(payload["facts"]["plan"])
+    assert "tokenizer builtin (lengths are approximate)" in manifest_text
+    # a retriever or a VLM plan with no tokenizer is refused; bionemo needs none
+    argv = ["perf", "--endpoint", PLAN_URL, "--family", "embedding", "--model", EMBED_MODEL, "--out", str(tmp_path / "b"), "--dry-run"]
+    code, payload = run(argv, capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"] and "builtin" in payload["errors"][0]["fix"]
+    code, payload = run(fam_perf(tmp_path / "c", "embedding", "--tokenizer", "hf://nvidia/x", "--dry-run"), capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"]  # a scheme is still no tokenizer id
+
+
+def nb_compare_report_for(plan: dict[str, Any]) -> str:
+    import nb_compare
+
+    return nb_compare.workload_line(plan["family"], plan)
+
+
+def test_caps_refuse_loads_requests_items_passages_timeout_and_image_size(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    cases = [
+        ("embedding", ["--loads", "1,257"], "--loads"),
+        ("embedding", ["--requests", "20001"], "--requests"),
+        ("bionemo", ["--repeats", "21"], "--repeats"),
+        ("reranking", ["--repeats", "3000000"], "--repeats"),
+        ("embedding", ["--batch-size", "513"], "--batch-size"),
+        ("reranking", ["--passages", "513"], "--passages"),
+        ("bionemo", ["--request-timeout", "901"], "--request-timeout"),
+        ("vlm", ["--images-per-request", "1", "--image-width", "2049", "--image-height", "256"], "--image-width"),
+    ]
+    for family, flags, flag in cases:
+        code, payload = run(fam_perf(tmp_path / "a", family, *flags, "--dry-run"), capsys)
+        assert code == 2 and error_codes(payload) == ["bad_input"], (family, flags, payload["errors"])
+        assert flag in payload["errors"][0]["message"] and "at most" in payload["errors"][0]["fix"]
+    # values at the caps are accepted
+    for family, flags in (("embedding", ["--loads", "256", "--requests", "20000", "--batch-size", "512"]), ("reranking", ["--passages", "512"]), ("bionemo", ["--request-timeout", "900", "--repeats", "20"])):
+        code, payload = run(fam_perf(tmp_path / "b", family, *flags, "--dry-run"), capsys)
+        assert code == 0, (family, payload["errors"])
+
+
+def test_hosted_url_with_a_non_chat_family_is_bad_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    hosted = "https://integrate.api.nvidia.com/v1"
+    for family in ("embedding", "reranking", "bionemo"):
+        code, payload = run(fam_perf(tmp_path / "a", family, "--dry-run", endpoint=hosted), capsys)
+        assert code == 2 and error_codes(payload) == ["bad_input"] and "hosted" in payload["errors"][0]["message"], family
+    code, payload = run(["accuracy", "--endpoint", hosted, "--model", "m", "--family", "embedding", "--out", str(tmp_path / "b")], capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"]
+    code, payload = run(["check", "--endpoint", hosted, "--model", "m", "--family", "embedding"], capsys)
+    assert code == 2 and error_codes(payload) == ["bad_input"]
+    # a chat run against the hosted API is as before
+    code, payload = run(perf_args(tmp_path / "c", "--endpoint", hosted, "--dry-run"), capsys)
+    assert code == 0
+
+
+def test_vlm_perf_defaults_come_from_the_family(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
+    code, payload = run(fam_perf(tmp_path / "a", "vlm", "--dry-run"), capsys)
+    plan = payload["facts"]["plan"]
+    assert code == 0 and (plan["loads"], plan["isl"], plan["osl"], plan["images_per_request"]) == ([2, 8, 32], 256, 128, 1)
+    assert plan["image_width"] == plan["image_height"] == 512 and plan["image_source"] == "noise"
+    code, payload = run(fam_perf(tmp_path / "b", "vlm", "--images-per-request", "3", "--loads", "4", "--dry-run"), capsys)
+    assert payload["facts"]["plan"]["images_per_request"] == 3 and payload["facts"]["plan"]["loads"] == [4]
+    # images alone make a vision run, as before
+    code, payload = run(perf_args(tmp_path / "c", "--images-per-request", "2", "--dry-run"), capsys)
+    assert payload["facts"]["plan"]["family"] == "vlm"
+
+
+def test_a_bionemo_run_end_to_end_with_no_aiperf_and_a_baseline_endpoint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(nb_common, "run_command", lambda *a, **k: pytest.fail("no client program may start"))
+    with FakeNim("bionemo", model="openfold2") as cand, FakeNim("bionemo", model="openfold2", shed_every=4) as base:
+        argv = ["perf", "--endpoint", cand.url, "--model", "openfold2", "--family", "bionemo", "--gpus", "1", "--loads", "1", "--requests", "4", "--baseline", base.url, "--out", str(tmp_path / "r")]
+        code, planned = run([*argv, "--dry-run"], capsys)
+        assert code == 0 and planned["facts"]["plan"]["total_requests"] == 4 * 3 * 2 and cand.posts == 0
+        pid = planned["facts"]["plan_id"]
+        code, done = run([*argv, "--approved", pid], capsys)
+        assert code == 0, done["errors"]
+        assert cand.posts == 3 * (4 + 1) and base.posts == 3 * (4 + 1)  # three repeats, each with one warm-up
+    manifest = json.loads((tmp_path / "r" / "manifest.json").read_text())
+    assert manifest["family"] == "bionemo" and manifest["perf"]["nim"] == "openfold2"
+    assert "MKEELL" not in json.dumps(manifest) and len(manifest["perf"]["request_set_sha256"]) == 64
+    report = (tmp_path / "r" / "report.md").read_text()
+    assert "| load | p50 | max | requests/s | shed | verdict |" in report and "Workload: family bionemo" in report
+    assert (tmp_path / "r" / "baseline" / "perf" / "summary.json").exists()
+    assert done["facts"]["loads"]["1"]["repeats"] == 3 and done["facts"]["cache_salt"] == "not_applicable"
+
+
+def test_a_native_accuracy_run_end_to_end_against_a_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with FakeNim("embedding", model=EMBED_MODEL, embed="random") as cand, FakeNim("embedding", model=EMBED_MODEL) as base:
+        argv = ["accuracy", "--endpoint", cand.url + "/v1", "--model", EMBED_MODEL, "--family", "embedding", "--sets", "embed_retrieval", "--baseline", base.url + "/v1", "--out", str(tmp_path / "r")]
+        code, planned = run([*argv, "--dry-run"], capsys)
+        assert code == 0 and not planned["errors"] and cand.posts == 0 and base.posts == 0
+        code, done = run([*argv, "--approved", planned["facts"]["plan_id"]], capsys)
+    assert code == 0, done["errors"]
+    verdicts = done["facts"]["verdicts"]["accuracy"]["sets"]["embed_retrieval"]
+    assert verdicts["verdict"] == "fail" and verdicts["margin"] == 5.0
+    report = (tmp_path / "r" / "report.md").read_text()
+    assert "### embed_retrieval (suite qc-data-1)" in report and "chance level 1.25" in report
+    assert "| embed_retrieval | 40 |" in report and "gross breaks only" in report
+    assert (tmp_path / "r" / "accuracy" / "embed_retrieval" / "gates.json").exists()
+
+
+def test_a_wrong_approved_id_sends_no_native_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    with FakeNim("embedding", model=EMBED_MODEL) as fake:
+        argv = ["accuracy", "--endpoint", fake.url + "/v1", "--model", EMBED_MODEL, "--family", "embedding", "--out", str(tmp_path / "r")]
+        code, payload = run([*argv, "--approved", "000000000000"], capsys)
+        assert code == 5 and payload["state"] == "not_approved" and fake.posts == 0
+
+
+def all_flags() -> set[str]:
+    parser = nimbench.build_parser()
+    found: set[str] = set()
+    stack = [parser]
+    while stack:
+        current = stack.pop()
+        for action in current._actions:  # noqa: SLF001
+            found.update(o for o in action.option_strings if o.startswith("--"))
+            if hasattr(action, "choices") and isinstance(action.choices, dict):
+                stack.extend(action.choices.values())
+    return found
+
+
+def test_skill_names_every_flag_the_steps_use() -> None:
+    text = (SKILL_DIR / "SKILL.md").read_text()
+    flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", text))
+    known = all_flags() | {"--api-key"}  # `--api-key` appears only as what the script refuses
+    assert flags <= known, sorted(flags - known)
+    # and the new flags the steps rely on are all there
+    assert {"--family", "--shape", "--batch-size", "--passages", "--gpus", "--items", "--floor"} <= all_flags()
+
+
+def test_description_is_at_most_300_characters() -> None:
+    head = (SKILL_DIR / "SKILL.md").read_text().split("---")[1]
+    description = re.search(r"^description:\s*(.*)$", head, re.M)
+    assert description is not None
+    assert len(description.group(1).strip().strip('"')) <= 300
+    for family in ("embedding", "reranking", "BioNeMo"):
+        assert family.lower() in description.group(1).lower()

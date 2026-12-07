@@ -59,6 +59,8 @@ model-free image also needs `model_path` and `gpus`. Values the user did not giv
 | `run_as_host_user` | add `-u "$(id -u):0"` | true |
 | `runner` | which runner starts the container | `NIM_DEPLOY_RUNNER`, else docker |
 
+A NeMo Retriever, BioNeMo or other non-LLM NIM renders differently (its user, mounts, keys, restart policy and published address come from the family table): read `references/families.md`.
+
 ## Facts to rely on
 - Readiness is `GET /v1/health/ready`: 503 while the model loads, 200 when it is ready. Liveness is
   `GET /v1/health/live`. Both are served by the nginx proxy on `NIM_SERVER_PORT` (documented

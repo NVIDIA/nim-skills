@@ -24,6 +24,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineargs
+import families
 import handoff
 import modelsource
 import nd_common as nd
@@ -130,6 +131,10 @@ def docs_summary(state: dict[str, Any]) -> dict[str, Any]:
     if is_model_free(state) and not any("model-free" in str(url) for url in check.get("urls", [])):
         missed = "the docs check did not read the model-free page (deployment/model-free-nim.html)"
         warning = f"{warning}; {missed}" if warning else missed
+    page = families.spec(family_of(state), nd.run_inputs(state))["docs"]
+    if page and not is_model_free(state) and not any(page in str(url) for url in check.get("urls", [])):
+        missed = f"the docs check did not read the {page} page (references/docs-sources.md)"
+        warning = f"{warning}; {missed}" if warning else missed
     urls = ", ".join(check.get("urls", []))
     read = f"{check.get('doc_version')} read {check.get('fetched_at')}"
     basis = f"NIM docs {read} from {urls}: {check.get('note')}"
@@ -221,6 +226,10 @@ def triage_command(state: dict[str, Any]) -> str:
 def is_model_free(state: dict[str, Any]) -> bool:
     inputs = nd.run_inputs(state)
     return modelsource.is_model_free(inputs.get("image"), inputs)
+
+
+def family_of(state: dict[str, Any]) -> str:
+    return nd_contract.family_of(nd.run_inputs(state))
 
 
 def served_name(state: dict[str, Any]) -> str | None:
@@ -375,6 +384,13 @@ def instruction(state: dict[str, Any], rolling_back: bool = False) -> str:
             " For a model-free run show model_source, mounts, engine_args, pin, fit, warnings, "
             "env_unreviewed and the credentials by name."
         )
+    if families.ignored_inputs(nd.run_inputs(state)):
+        text += " Show `warnings`: an input the user set is not used by this run."
+    if family_of(state) != "llm":
+        text += (
+            " For a non-LLM NIM show family_spec and every warnings line; a health_only smoke "
+            "is not tested."
+        )
     if state.get("handoff"):
         text += (
             " Show `handoff`: the profile id and name, chosen in nim-select, and how it is "
@@ -418,17 +434,33 @@ def placement_summary(state: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+FAMILY_NOT_DETECTED = (
+    "Family not detected from the name; tell me if it reads images, or is an embedding, "
+    "reranking or BioNeMo NIM."
+)
+
+
 def family_summary(state: dict[str, Any]) -> dict[str, str]:
-    """{value, source}: the family and where it came from (user, select, default, ...)."""
+    """{value, source}: the family and where it came from (user, select, checkpoint, label, name,
+    default). The detection is `families.detect`; a family given as an input is `user` or, from a
+    select file, the source that file reported. A run whose source is `default` (and which is not
+    model-free) also carries `note`: the NIM was not recognised, so the agent says so."""
     inputs = nd.run_inputs(state)
-    entry = state.get("inputs", {}).get("family") or {}
-    origin = entry.get("source")
-    if origin == "select":
-        reported = (state.get("handoff") or {}).get("family_source")
-        source = reported if reported in FAMILY_SOURCES else "select"
+    value, how = families.detect(inputs)
+    if how == "input":
+        entry = state.get("inputs", {}).get("family") or {}
+        origin = entry.get("source")
+        if origin == "select":
+            reported = (state.get("handoff") or {}).get("family_source")
+            source = reported if reported in FAMILY_SOURCES else "select"
+        else:
+            source = "user" if origin == "user" else "default"
     else:
-        source = "user" if origin == "user" else "default"
-    return {"value": nd_contract.family_of(inputs), "source": source}
+        source = how
+    found = {"value": value, "source": source}
+    if source == "default" and not is_model_free(state):
+        found["note"] = FAMILY_NOT_DETECTED
+    return found
 
 
 FAMILY_SOURCES = (
@@ -449,6 +481,8 @@ def mounts_summary(state: dict[str, Any]) -> list[dict[str, Any]]:
             item["host_path"] = str(Path(entry["host"]).expanduser())
         elif entry["role"] == "model":
             item["note"] = modelsource.folder_note(entry["host"])
+        elif entry["role"] == "weights":
+            item["note"] = "the NIM reads its model files here"
         shown.append(item)
     return shown
 
@@ -466,6 +500,122 @@ def startup_summary(state: dict[str, Any]) -> dict[str, Any]:
     minutes, source = nd_contract.startup_minutes(nd.run_inputs(state))
     chunk = nd_contract.CHUNK_SECONDS if minutes is not None else None
     return {"timeout_min": minutes, "source": source, "chunk_s": chunk}
+
+
+USER_TEXT = {
+    "host_uid_gid0": 'your user and group 0 (-u "$(id -u):0")',
+    "host_uid": 'your user id only (-u "$(id -u)")',
+    "image": "the image's own user (no -u)",
+}
+PUBLIC_PAGE_WARNING = "taken from the NIM's public page, not run by the skill authors"
+
+
+def restart_summary(state: dict[str, Any], inputs: dict[str, Any], plan: Any, row: dict[str, Any]) -> str:
+    """The restart policy of the run. On Docker it comes from the function that renders the
+    script (a model-free run has its own default), so it equals the script's `--restart`."""
+    make = getattr(runners.runner_of(state), "restart_for", None) if state["target"] == "docker" else None
+    if make is not None:
+        try:
+            return make(inputs)
+        except ValueError:  # RenderError: the render step refuses this input before approval
+            pass
+    return inputs.get("restart") or (plan["restart"] if plan else row["restart"])
+
+
+def family_spec(state: dict[str, Any]) -> dict[str, Any]:
+    """The `family_spec` block of the approval summary for a NIM that is not a catalog LLM: what
+    this family needs, so the user sees every flag that differs from an LLM start before the
+    token. Names only for credentials; every warning line must be shown to the user."""
+    inputs = nd.run_inputs(state)
+    summary = family_summary(state)
+    family, how = families.detect(inputs)
+    row = families.spec(family, inputs)
+    plan = families.docker_plan(inputs) if state["target"] == "docker" else None
+    port = inputs.get("port") or inputs.get("container_port") or 8000
+    bind = plan["bind"] if plan else None
+    legacy = state["target"] == "docker" and not plan  # a catalog VLM or model-free run: the script's own start
+    if legacy:
+        try:
+            bind = families.legacy_bind(inputs)  # None: every interface, unless the user set bind_address
+        except ValueError:  # RenderError: the render step refuses this input before approval
+            bind = None
+    publish = f"{bind}:{port} (this machine only)" if bind == "127.0.0.1" else (
+        f"every interface, port {port}" if bind or legacy else f"port {port}")  # fmt: skip
+    native = family in ("embedding", "reranking") and row["protocol"] == families.NATIVE_PROTOCOL
+    model = inputs.get("engine_model_name") or (
+        "NIM default (not pinned): it may download a larger model" if native else "not applicable")  # fmt: skip
+    folder = str(inputs.get("weights_dir") or "").strip()
+    mount = next((role for role in (plan or {}).get("roles", []) if role["role"] == "weights"), None)
+    if folder and mount:  # only the weights mount of the plan is real
+        weights = f"folder {folder}, {'read-write' if mount['mode'] == 'rw' else 'read-only'}"
+    elif folder:
+        weights = f"weights_dir {folder} is ignored: this run does not mount it"
+    elif native:
+        weights = "download inside the container with HF_TOKEN or NGC_API_KEY (by name)"
+    else:
+        weights = "not applicable"
+    keys = credentials_summary(state)
+    names = [name for group in keys["any_of"] for name in group]
+    credentials = {**keys, "passed": (
+        f"the first of {', '.join(names)} that is set when the script runs" if names else "by name only")}  # fmt: skip
+    warnings = list(plan["warnings"]) if plan else []
+    if legacy and bind != "127.0.0.1":
+        warnings.append("published on every interface: this API has no authentication")
+    if plan:
+        warnings += families.cache_warnings(inputs, plan)
+        if folder and row["profile"] == "none":
+            warnings += families.weights_problem(folder, row["weights_subdir"])[1]
+    guess = families.guess_warning(family, how)
+    if guess:
+        warnings.append(guess)
+    if row["verified"] == "docs" and family == "bionemo":
+        warnings.append(f"the start flags and the request of this NIM are {PUBLIC_PAGE_WARNING}")
+    elif row.get("request_verified") == "docs":
+        warnings.append(f"the smoke request is {PUBLIC_PAGE_WARNING}")
+    elif row["verified"] == "docs" and family in ("embedding", "reranking"):
+        warnings.append(f"this protocol's start flags are {PUBLIC_PAGE_WARNING}")
+    if family in ("embedding", "reranking") and row["protocol"] and row["protocol_how"] == "default":
+        warnings.append("the protocol (native or Triton) was guessed from the image name")
+    if family in ("embedding", "reranking") and native and not inputs.get("engine_model_name"):
+        warnings.append("no model chosen: the NIM default runs and may download a larger model")
+    if summary["source"] == "default" and not is_model_free(state):
+        warnings.append(FAMILY_NOT_DETECTED)
+    smoke_note = row["smoke_text"]
+    if row["level_expected"] == "health_only":
+        smoke_note += (
+            "; after ready the result asks whether to record it as ready but not tested "
+            "(give --request-file to test a request)"
+        )
+    minutes, source = nd_contract.startup_minutes(inputs)
+    startup = {"timeout_min": minutes, "source": source, "text": f"up to {minutes} minutes" if minutes else "900 s"}
+    if row.get("row") == "openfold/openfold2":
+        startup["note"] = "provisional: the first start was not measured on an idle GPU"
+    return {
+        "family": family,
+        "family_source": summary["source"],
+        "protocol": row["protocol"],
+        "protocol_source": row["protocol_how"] if row["protocol"] else None,
+        "api": row["api"],
+        "ready": "GET /v1/health/ready (HTTP 200 decides)"
+        + (", then /v1/models" if row["models"] == "required" else ""),
+        "smoke": {"request": smoke_note, "level_expected": row["level_expected"]},
+        "model": model,
+        "profile": "none to pin: this NIM chooses its own build" if row["profile"] == "none" else row["profile"],
+        "user": USER_TEXT[plan["user"]] if plan else USER_TEXT[row["user"]],
+        "cache": f"{mounts_summary(state)[0].get('host_path', '')} -> {mounts_summary(state)[0]['container']}"
+        if plan and mounts_summary(state) else None,
+        "mounts": mounts_summary(state),
+        "credentials": credentials,
+        "startup": startup,
+        "target": row["target"],
+        "shm": plan["shm"] if plan else row["shm"],
+        "ulimits": plan["ulimits"] if plan else [],
+        "restart": restart_summary(state, inputs, plan, row),
+        "publish": publish,
+        "weights_source": weights,
+        "verified": row["verified"],
+        "warnings": warnings,
+    }
 
 
 def pin_summary(state: dict[str, Any]) -> dict[str, Any]:
@@ -627,6 +777,8 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         "credentials": credentials_summary(state),
         "startup": startup_summary(state),
         **({"model_free": model_free_summary(state)} if is_model_free(state) else {}),
+        **({"family_spec": family_spec(state)} if family_of(state) != "llm" else {}),
+        **({"warnings": ignored} if (ignored := families.ignored_inputs(nd.run_inputs(state))) else {}),
         "handoff": handoff.summary(state),
         "objects": describe_objects(state, artifacts),
         "artifacts": [

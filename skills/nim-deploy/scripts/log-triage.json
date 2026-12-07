@@ -19,7 +19,7 @@
   },
   {
     "id": "profile-not-found",
-    "pattern": "[Nn]o compatible profile|Could not find a profile|[Pp]rofile .* (not found|is not compatible|not supported)|No matching profile|NIM_MODEL_PROFILE.*(invalid|not (found|valid|compatible))",
+    "pattern": "^(?!.*\"level\"\\s*:\\s*\"INFO\"|\\s*\\[?INFO\\b).*([Nn]o compatible profile|Could not find a profile|[Pp]rofile .* (not found|is not compatible|not supported)|No matching profile|NIM_MODEL_PROFILE.*(invalid|not (found|valid|compatible)))",
     "meaning": "No model profile matches the GPUs, or NIM_MODEL_PROFILE names a profile this image does not have.",
     "fix": "Stop and ask the user; never unset the profile so that NIM picks one. List profiles (read-only; the guard allows exactly this form, with no -d, -p or extra mounts) with: docker run --rm --gpus all -e NGC_API_KEY IMAGE list-model-profiles. A profile chosen in nim-select (approval summary handoff.profile) that is missing means the image or GPUs differ from what was selected: run nim-select again. Otherwise, with the user, set a profile marked compatible or change the GPU count; then re-render. A model-free NIM generates its profile names per start (vllm-tp1-pp1): pin a name that the profiles.py listing printed, or check that the image tag is the one the listing ran on."
   },
@@ -73,7 +73,7 @@
   },
   {
     "id": "cache-permission",
-    "pattern": "PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache)",
+    "pattern": "^(?!.*(?:PermissionError: \\[Errno 13\\] Permission denied: \\x27/opt/nim/workspace|ManifestDownloadError.*Permission denied)).*(PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache))",
     "meaning": "The NIM cannot write its cache folder.",
     "fix": "Keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume."
   },
@@ -118,5 +118,30 @@
     "pattern": "Not falling back to the cached manifest|generated for another model or backend",
     "meaning": "The cache folder holds files that were made for another model or engine, and the NIM refuses to reuse them.",
     "fix": "Use an empty cache folder that no other model shares (nimdeploy.py set RUN cache_dir=NEW_FOLDER, owned by the user), or ask the user to clear this run's own cache folder; never clear a folder another run uses. Then render again."
+  },
+  {
+    "id": "retriever-weights-credential",
+    "pattern": "is not populated and downloading .* requires (HF_TOKEN|NGC_API_KEY)",
+    "meaning": "The model folder of this NeMo Retriever NIM is empty and no credential reached the container, so it cannot download the weights.",
+    "fix": "Export HF_TOKEN or NGC_API_KEY in the shell that runs the script (by name only, never a value in the chat), or mount a folder that already holds the model files with weights_dir (the embedding NIM reads DIR/embed, the reranking NIM reads DIR). Then re-render and approve again."
+  },
+  {
+    "id": "bio-workspace-permission",
+    "pattern": "PermissionError: \\[Errno 13\\] Permission denied: '/opt/nim/workspace[^']*'|ManifestDownloadError.*Permission denied",
+    "meaning": "The container user cannot write the NIM's own workspace folder: a BioNeMo or other image that runs as its own user was started as another one, or a chat NIM could not write its folders.",
+    "fix": "Choose by family. For a BioNeMo NIM whose image runs as its own user: leave run_as_host_user unset so the image user runs. For an other-family NIM: set run_as_host_user=false (unset keeps its -u default). Then re-render and approve again. For a chat NIM (llm or vlm): keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume. Do not change the permissions of the image's folders; a host cache folder is only needed if the NIM asks for one."
+  },
+  {
+    "id": "ngc-weights-auth",
+    "pattern": "Error downloading manifest: (Authentication Error|The requested operation requires an API key)|requires an API key, but none was found",
+    "meaning": "NGC refused the weight download because no valid NGC key reached the container. Seen on a BioNeMo NIM: image 2.7.0 downloaded its weights without a key, image 2.5.0 did not (it exited after a few seconds with an empty cache folder, with 'Authentication Error' on one start and 'requires an API key, but none was found' on another).",
+    "fix": "Ask the user to export NGC_API_KEY in the shell that runs the script (by name only, never a value in the chat, a file or a command), then re-render and approve again. Or mount a cache folder that already holds the weights (cache_dir)."
+  },
+  {
+    "id": "first-start-still-building",
+    "pattern": "registered [0-9]+ alphafold2 pTM models",
+    "meaning": "The first start is still preparing its per-model kernels: slow, not a failure. This rule only counts when no error rule matched.",
+    "only_if_no_other_match": true,
+    "fix": "No error yet. Check that no other job shares this GPU (nvidia-smi), then keep waiting inside the startup budget (facts.startup_budget_left_min); a cold start that also downloads the weights was not timed, and image 2.5.0 with the weights in the cache folder was ready in 83 seconds. If the log stops after the 'processor built' lines and the GPU stays busy with flat memory for about 15 minutes on an idle GPU, it is not a slow start: check the host driver against the minimum on the NIM's Prerequisites page first."
   }
 ]

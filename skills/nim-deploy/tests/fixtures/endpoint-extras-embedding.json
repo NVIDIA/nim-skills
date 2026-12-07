@@ -1,0 +1,25 @@
+{
+  "family": "embedding",
+  "family_source": "name",
+  "profile_mode": "automatic",
+  "verified": true,
+  "gpus": 1,
+  "api": "openai-embeddings",
+  "request_path": "/v1/embeddings",
+  "health_path": "/v1/health/ready",
+  "smoke_level": "request",
+  "smoke_checks": {
+    "embedding": "pass"
+  },
+  "startup_seconds": 73,
+  "nim_name": "nvidia/nemotron-embed",
+  "modalities": [
+    "text"
+  ],
+  "runtime_env": {
+    "NIM_ENGINE_PRECISION": "fp16",
+    "NIM_ENGINE_MODEL_NAME": "nvidia/Nemotron-3.5-Embed-1B-BF16"
+  },
+  "dimension": 2048,
+  "input_type_required": true
+}

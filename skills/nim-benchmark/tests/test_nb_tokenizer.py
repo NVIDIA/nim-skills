@@ -160,3 +160,23 @@ def test_every_error_has_code_message_and_fix(tmp_path: Path) -> None:
         for err in nb_tokenizer.tokenizer_errors(value, client):
             assert set(err) == {"code", "message", "fix"}
             assert all(isinstance(v, str) and v for v in err.values())
+
+
+def test_builtin_needs_no_id_and_marks_lengths_approximate() -> None:
+    for client in ("docker", "local", "kubernetes"):
+        assert nb_tokenizer.tokenizer_errors("builtin", client) == []
+    assert nb_tokenizer.is_builtin("builtin") and not nb_tokenizer.is_builtin("org/model")
+    assert not nb_tokenizer.is_builtin(None)
+
+
+def test_a_bionemo_run_has_no_tokenizer_to_check() -> None:
+    for value in ("", "-x", "hf://org/model", "/no/such/folder", "org/model"):
+        assert nb_tokenizer.tokenizer_errors(value, "docker", family="bionemo") == []
+
+
+@pytest.mark.parametrize("family", ["llm", "vlm", "embedding", "reranking"])
+def test_the_other_families_keep_the_rules(family: str) -> None:
+    assert codes(nb_tokenizer.tokenizer_errors("hf://org/model", "docker", family=family)) == ["bad_input"]
+    assert codes(nb_tokenizer.tokenizer_errors("/some/folder", "docker", family=family)) == ["tokenizer_not_reachable"]
+    assert nb_tokenizer.tokenizer_errors("org/model", "docker", family=family) == []
+    assert codes(nb_tokenizer.tokenizer_errors("", "local", family=family)) == ["bad_input"]

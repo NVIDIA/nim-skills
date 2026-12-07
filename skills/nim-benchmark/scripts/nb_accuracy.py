@@ -2,7 +2,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""nb_accuracy: accuracy mode. Plans, runs and checks NeMo Gym test sets against one endpoint.
+"""nb_accuracy: accuracy mode. Plans, runs and checks test sets against one endpoint.
+
+Two kinds of test set. The Gym sets (text, and vision with a judge) run in a NeMo Gym container.
+The native suites (an embedding or reranking NIM, a vision-language NIM with no judge, a BioNeMo
+NIM) are authored by this skill and run from this machine by nb_native.py: no Docker, no Gym image.
 
 NeMo Gym needs Python 3.13.14 or newer, so it runs in its own pinned container (Docker only).
 For each test set the script runs `gym eval run`, then reads the rollout lines and the aggregate
@@ -26,7 +30,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nb_common
+import nb_native
 import nb_stats
+import nb_suites
 from nb_common import ContractParser, emit, error
 
 # test set name -> default item limit (None runs every item)
@@ -36,8 +42,30 @@ SETS: dict[str, int | None] = {
     "mmlu_pro": 2000,
     "labbench2_vlm": None,
     "gdp_pdf": None,
+    # native suites: the value is the number of items (bio_golden: the number of requests)
+    "embed_pairs": 32,
+    "embed_retrieval": 40,
+    "rerank_top1": 40,
+    "vlm_synthetic": 100,
+    "bio_golden": 6,
 }
 TEXT_SETS = ("gsm8k", "ifeval", "mmlu_pro")
+GYM_SETS = ("gsm8k", "ifeval", "mmlu_pro", "labbench2_vlm", "gdp_pdf")
+NATIVE_SETS = ("embed_pairs", "embed_retrieval", "rerank_top1", "vlm_synthetic", "bio_golden")
+# the native suites a family may run, and the ones it runs when none is named
+FAMILY_SETS = {
+    "embedding": ("embed_pairs", "embed_retrieval"),
+    "reranking": ("rerank_top1",),
+    "vlm": ("vlm_synthetic",),
+    "bionemo": ("bio_golden",),
+}
+# at most this many generated items for the vision suite; the authored suites have a fixed size
+# the smallest suite that can be built: a rerank query needs the right passage, a hard negative
+# and three other countries' passages, so four queries at least
+MIN_ITEMS = {"embed_pairs": 1, "embed_retrieval": 1, "rerank_top1": 4, "vlm_synthetic": 1, "bio_golden": 1}
+MAX_ITEMS = {"embed_pairs": 32, "embed_retrieval": 40, "rerank_top1": 40, "vlm_synthetic": 512, "bio_golden": 100}
+NATIVE_MARGIN_POINTS = 5.0
+NATIVE_MIN_PASS_ITEMS = 100  # a pass needs this many paired items: a perfect run at 40 cannot rule out 7.5 points
 # Test sets that read images. Gym grades both with a separate LLM judge: a second model that
 # sees the prompts, the images and the answers, so the user must name it. hle_diamond is left
 # out on purpose: Gym lets the model under test judge itself, which is unfair between endpoints.
@@ -59,6 +87,12 @@ MATCH_FIELDS = (
     "temperature",
     "max_output_tokens",
     "judge",
+    "family",
+    "endpoint_type",
+    "suite_version",
+    "nim",
+    "request_set_sha256",
+    "request_timeout_s",
 )
 
 
@@ -78,19 +112,32 @@ def build_plan(
     temperature: float,
     max_tokens: int,
     key_env: str | None,
-    image: str,
+    image: str | None,
     judge: dict[str, str] | None = None,
     judge_key_env: str | None = None,
+    family: str = "llm",
+    items: int | None = None,
+    nim: str | None = None,
+    request_set_sha256: str | None = None,
+    request_timeout_s: int | None = None,
 ) -> dict[str, Any]:
     """Everything an accuracy run will do. Its hash is the plan id the user approves.
 
     `judge` is {"endpoint": the /v1 URL, "model": name} for the sets that need an LLM judge.
+    A native suite has no Gym image: `image` is None when every set is native. `items` is the
+    size of the native suites (the number of requests for bio_golden).
     """
     limits: dict[str, int | None] = {}
     for name in sets:
-        limits[name] = None if full else (limit if limit is not None else SETS[name])
-    return {
+        if name in NATIVE_SETS:
+            limits[name] = items if items is not None else SETS[name]
+        else:
+            limits[name] = None if full else (limit if limit is not None else SETS[name])
+    native = [name for name in sets if name in NATIVE_SETS]
+    plan: dict[str, Any] = {
         "mode": "accuracy",
+        "family": family,
+        "endpoint_type": "native" if len(native) == len(sets) else "gym",
         "endpoint": endpoint_v1,
         "model": model,
         "sets": sets,
@@ -104,6 +151,13 @@ def build_plan(
         "judge": judge,
         "judge_key_env": judge_key_env,
     }
+    if native:
+        plan["suite_version"] = {name: nb_suites.SUITE_VERSIONS[name] for name in native}
+    if "bio_golden" in sets:
+        plan.update(
+            {"nim": nim, "request_set_sha256": request_set_sha256, "request_timeout_s": request_timeout_s}
+        )
+    return plan
 
 
 def gym_argv(plan: dict[str, Any], name: str, set_dir: Path, container: str) -> list[str]:
@@ -267,19 +321,11 @@ def _execute_set(
     return summary, []
 
 
-def run_set(
-    plan: dict[str, Any], out: Path, name: str
-) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
-    """Resume or run a set, publishing scores only after privacy cleanup succeeds."""
-    set_dir = out / "accuracy" / name
-    scores = set_dir / "scores.json"
-    fix = f"Restore write/delete access to {set_dir}, remove leftover raw files, and retry {name}."
-    summary: dict[str, Any] | None = None
-    problems: list[dict[str, str]] = []
-    try:
-        set_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None, [error("tool_failed", f"{name}: cannot create the output folder", fix)]
+def cached_scores(scores: Path, plan: dict[str, Any]) -> dict[str, Any] | None:
+    """The scores of a set that already finished under this plan id, or None.
+
+    A file that is unreadable, from another plan or malformed is not reused.
+    """
     try:
         done = nb_common.read_json(scores) if scores.exists() else None
         if (
@@ -295,9 +341,53 @@ def run_set(
             and done["items"] == len(done["rewards"])
             and 0 <= done["truncated_share"] <= 1
         ):
-            summary = done
+            return done
     except (OSError, ValueError):
-        pass  # unreadable or malformed cached output must be cleared before a new attempt
+        pass  # unreadable or malformed cached output is not reused
+    return None
+
+
+def run_native(
+    plan: dict[str, Any],
+    scores: Path,
+    set_dir: Path,
+    name: str,
+    cached: dict[str, Any] | None,
+    fix: str,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Resume or run a native suite from this machine. It never touches Docker or Gym."""
+    if cached is not None:
+        return cached, []
+    try:
+        scores.unlink(missing_ok=True)
+    except OSError:
+        return None, [error("tool_failed", f"{name}: initial cleanup failed for scores.json", fix)]
+    summary, problems = nb_native.run_native_set(plan, plan.get("plan_id"), set_dir, name)
+    if problems or summary is None:
+        return None, problems
+    try:
+        nb_common.write_json(scores, summary)
+    except OSError:
+        return None, [error("tool_failed", f"{name}: cannot write scores.json", fix)]
+    return summary, []
+
+
+def run_set(
+    plan: dict[str, Any], out: Path, name: str
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Resume or run a set, publishing scores only after privacy cleanup succeeds."""
+    set_dir = out / "accuracy" / name
+    scores = set_dir / "scores.json"
+    fix = f"Restore write/delete access to {set_dir}, remove leftover raw files, and retry {name}."
+    summary: dict[str, Any] | None = None
+    problems: list[dict[str, str]] = []
+    try:
+        set_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None, [error("tool_failed", f"{name}: cannot create the output folder", fix)]
+    summary = cached_scores(scores, plan)
+    if name in NATIVE_SETS:
+        return run_native(plan, scores, set_dir, name, summary, fix)
     cached = summary is not None
     if not cached:
         for filename in (ROLLOUTS, AGGREGATE, "scores.json", "gym.log"):

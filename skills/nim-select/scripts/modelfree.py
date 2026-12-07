@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import families
 import fit
 import mf_estimate as est
 import mf_source as src_mod
@@ -154,24 +155,9 @@ def family_of_config(config: dict[str, Any] | None) -> tuple[str, str]:
 
 def image_facts(resolved: dict[str, Any], repo: dict[str, Any]) -> dict[str, Any]:
     """The image's facts for the hand-off: CPU architectures, size, whether NGC lists it as
-    guest-pullable (`pull`: guest, needs_login, unknown), and the support state."""
-    name = f"{repo.get('displayName') or ''} {repo.get('name') or ''}".lower()
-    if "end of support" in name:
-        support = "end_of_support"
-    elif resolved.get("experimental") or "experimental" in name:
-        support = "experimental"
-    else:
-        support = "current"
-    guest = repo.get("canGuestPull")
-    return {
-        "architectures": resolved.get("architectures"),
-        "size_gb": resolved.get("image_size_gb"),
-        "can_guest_pull": guest,
-        "pull": "guest" if guest is True else "needs_login",
-        "support_state": support,
-        "nvaie_supported": resolved.get("nvaie_supported"),
-        "display_name": repo.get("displayName") or repo.get("name"),
-    }
+    guest-pullable (`pull`: guest, needs_login, unknown), and the support state (families holds
+    the two rules, which every hand-off shares)."""
+    return families.image_facts(resolved, repo)
 
 
 def specific_tags(repo: dict[str, Any]) -> list[str]:

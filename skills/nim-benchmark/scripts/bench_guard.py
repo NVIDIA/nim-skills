@@ -6,6 +6,7 @@
 
 It denies a shell command that starts AIPerf, GenAI-Perf or NeMo Gym directly: `aiperf`,
 `gym`, `python -m aiperf`, and a `docker run`, `kubectl exec` or `ssh` that starts them, also
+a Python that runs or imports this skill's own load modules (`nb_loadgen`, `nb_native`), also
 behind `sudo`, `env`, `xargs`, `uvx`, `uv run` or `pipx run`, inside `sh -c`, `eval`, `$(...)` or
 backticks, and a shell that reads a line naming a tool on stdin (`echo aiperf | sh`,
 `bash <<<'aiperf'`). `command -v aiperf` passes. It also denies a credential on a command line:
@@ -31,8 +32,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nb_common import SECRET_FLAG, SECRET_NAME, TOKEN_SHAPES, ContractParser, emit, error
 
 TOOLS = {"aiperf", "genai-perf", "gym", "ng", "nemo-gym", "nemo_gym"}
-TOOL_MODULES = {"aiperf", "genai_perf", "nemo_gym"}
+TOOL_MODULES = {"aiperf", "genai_perf", "nemo_gym", "nb_loadgen", "nb_native"}
 TOOL_WORD = re.compile(r"(?:^|[/:_-])(?:aiperf|genai-perf|nemo-gym|nemo_gym)(?:[:@/_-]|$)", re.I)
+# The skill's own load modules send requests with no plan id when run by hand. The name must not
+# sit inside another word, so `tests/test_nb_loadgen.py` is not a match.
+LOAD_WORD = re.compile(r"(?<![A-Za-z0-9_])nb_(?:loadgen|native)(?:\.py|[.:]|(?![A-Za-z0-9_]))")
 WRAPPERS = {
     "sudo",
     "env",
@@ -144,7 +148,7 @@ def ssh_remote_command(words: list[str]) -> list[str]:
 def mentions_tool(command: str) -> bool:
     """Whether any word of the text names a benchmark tool."""
     words = re.split(r"[\s;&|()<>'\"`$]+", command)
-    return any(w in TOOLS or TOOL_WORD.search(w) for w in words if w)
+    return any(w in TOOLS or TOOL_WORD.search(w) or LOAD_WORD.search(w) for w in words if w)
 
 
 def reads_stdin(words: list[str]) -> bool:
@@ -163,7 +167,11 @@ def deny_reason_for_tool(words: list[str]) -> str | None:
         module = words[words.index("-m") + 1] if words.index("-m") + 1 < len(words) else ""
         if module.split(".")[0] in TOOL_MODULES:
             return f"python -m {module} must run through scripts/nimbench.py"
-    if prog in RUNNERS and any(w in TOOLS or TOOL_WORD.search(w) for w in words[1:]):
+    if (PYTHONS.match(prog) and any(LOAD_WORD.search(w) for w in words[1:])) or LOAD_WORD.fullmatch(prog):
+        return f"{prog} must not run a load module directly; use scripts/nimbench.py"
+    if prog in RUNNERS and any(
+        w in TOOLS or TOOL_WORD.search(w) or LOAD_WORD.search(w) for w in words[1:]
+    ):
         return f"{prog} must not start a benchmark tool; use scripts/nimbench.py"
     return None
 

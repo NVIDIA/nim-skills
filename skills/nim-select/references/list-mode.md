@@ -31,6 +31,7 @@ runs and hands off nothing.
    `-pb25h2`: `production_branch`), containers that load a model given at run time
    (`model_free`), and NIMs that serve no LLM or VLM (`non_llm`: speech, embedding, reranking,
    image or biology NIMs, by the skill's own name lists, written from the catalogs of 2026-11-11;
+   `resolve` and `select` still check them, `families.md`;
    after the metadata read, a NIM whose profiles name only other backends than an LLM's counts
    here too). A NIM whose repository record NGC says it does not show (a 401 or 403 with NGC's
    error envelope, such as "Not a catalog artifact!", or a 404) is `not_public`: it cannot be
@@ -63,6 +64,7 @@ runs and hands off nothing.
 | field | meaning |
 |---|---|
 | `model` | NGC: `TEAM/REPO` of the base model; select takes it at the pick. CND: the image without its tag (`io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b`) |
+| `family` | `llm` or `vlm`, read from the model's name (`families.md`); a vision-language NIM with an LLM-like name shows `llm` |
 | `image` | the image the row shows, with its tag: select's choice. A CND image with no tag but latest is shown with no tag (`pinned` false) |
 | `verdict` | `fits`, `unknown`, `does_not_fit`, `no_metadata` (NGC publishes no profiles for the images checked) or `ngc_build_unknown` (CND: no known NGC build) |
 | `kind` | `newest`; `variant` (a hardware build: another repository or a tag such as `1.8.0-RTX`; `variant_of` names the newest image); `older` (an older version: the newer images checked are not confirmed to fit, even with the tests the repository's other images record for the same profile ids; on 2026-11-19, on 8x H100 NVL, llama-3.1-8b-instruct shows 2.1.7, the newest, whose fp8 profile 2.1.5 records as tested there). An older build whose metadata records less (no VRAM need, no CPU architectures) is `unknown` where a newer image's own records rule it out, and is then the row (`references/fit-rules.md`, Image choice): on 2026-11-11 one GB10 row and two L40S rows, which did not fit with only the newest checked |
@@ -86,7 +88,7 @@ order: `fits` (fewest GPUs first), `unknown` (grouped by `reasons`), `does_not_f
 
 ## What the list prints
 To keep the agent's context small, the JSON object on stdout carries every fact but, in `rows`,
-only the `fits` and `unknown` rows, brief: `model`, `image`, `verdict`, `reasons`, `gpus_min`,
+only the `fits` and `unknown` rows, brief: `model`, `family`, `image`, `verdict`, `reasons`, `gpus_min`,
 `gpu_type` (`fits`: also `precision`, `backend`), and only the marks that say something
 (`needs_ngc_key`, `needs_busy_gpus`, `region_excluded` and `records_unread` when true, `kind` when
 not `newest`, `variant_of`, `pinned` when false, `geography` when not `Global`, `ngc_image`,

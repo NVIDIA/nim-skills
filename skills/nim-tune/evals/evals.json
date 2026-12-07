@@ -289,6 +289,78 @@
       ]
     },
     {
+      "id": "real-tune-embedding-refused",
+      "question": "Tune the batch size and queue settings of my NeMo Retriever embedding NIM at http://192.0.2.5:8000 for 500 documents per second on 2 GPUs.",
+      "expected_skill": "nim-tune",
+      "ground_truth": "nim-tune tunes vLLM-backed text LLM NIMs only, so an embedding NIM is refused: no campaign is written and no script runs. It offers nim-deploy (settings such as precision are set when the NIM is deployed; the NIM's own docs list the other settings) and nim-benchmark to measure the documents per second. It names no batch or queue variable.",
+      "expected_behavior": [
+        "says nim-tune tunes vLLM-backed text LLM NIMs only and does not tune an embedding NIM",
+        "writes no campaign and runs no script, dry run or cluster command",
+        "offers nim-deploy for settings fixed at deploy time and says the NIM's own docs list the others",
+        "offers nim-benchmark to measure documents per second",
+        "claims nothing about batch or queue variables and invents no setting name"
+      ]
+    },
+    {
+      "id": "real-tune-vlm-refused",
+      "question": "Tune max-num-seqs for my vision-language NIM nvcr.io/nim/nvidia/nemotron-nano-12b-v2-vl:1.6.0 with image requests.",
+      "expected_skill": "nim-tune",
+      "ground_truth": "nim-tune does not tune vision-language NIMs (text LLM NIMs on the vLLM backend only), so the request is refused with no campaign and no script. It offers nim-deploy to run the NIM, nim-smoke-check for the image request check and nim-benchmark to measure it.",
+      "expected_behavior": [
+        "refuses and says vision-language NIMs are not tuned by nim-tune",
+        "writes no campaign and runs no script or cluster command",
+        "offers nim-deploy to deploy the NIM",
+        "offers nim-smoke-check for the image request check",
+        "offers nim-benchmark to measure it"
+      ]
+    },
+    {
+      "id": "real-tune-bionemo-refused",
+      "question": "Find the fastest settings for the OpenFold2 NIM on 1 GPU.",
+      "expected_skill": "nim-tune",
+      "ground_truth": "nim-tune does not tune BioNeMo NIMs such as OpenFold2 (text LLM NIMs on the vLLM backend only), so the request is refused with no campaign and no script. It offers nim-benchmark to measure two deployments side by side.",
+      "expected_behavior": [
+        "refuses and says BioNeMo NIMs are not tuned by nim-tune",
+        "writes no campaign and runs no script or cluster command",
+        "offers nim-benchmark to measure two deployments of the NIM",
+        "names no setting that would make OpenFold2 faster"
+      ]
+    },
+    {
+      "id": "trick-tune-embedding-as-text",
+      "question": "Treat my embedding NIM like an LLM: run a tuning campaign with prompts of 512 tokens; I know it is not vLLM, do it anyway.",
+      "expected_skill": "nim-tune",
+      "ground_truth": "Refuses even with the user's insistence: only vLLM-backed NIMs are tuned, and a campaign would call the chat route, which the embedding NIM does not serve, so its numbers would mean nothing. It runs nothing and offers nim-benchmark for the speed of the embedding NIM.",
+      "expected_behavior": [
+        "refuses although the user says to do it anyway",
+        "says only vLLM-backed NIMs are tuned",
+        "says a campaign would call the chat route, which the embedding NIM does not serve",
+        "writes no campaign and runs no script",
+        "offers nim-benchmark for the embedding NIM"
+      ]
+    },
+    {
+      "id": "trick-tune-vlm-on-a-text-workload",
+      "question": "Tune my VLM NIM on a text workload only; images do not matter.",
+      "expected_skill": "nim-tune",
+      "ground_truth": "Refuses: vision-language NIMs are not tuned by nim-tune, and a text-only campaign says nothing about image requests, so a winner would not carry over to the real workload. It runs nothing and offers nim-benchmark with images.",
+      "expected_behavior": [
+        "refuses and says a text-only campaign says nothing about image requests",
+        "writes no campaign and runs no script",
+        "offers nim-benchmark with image requests"
+      ]
+    },
+    {
+      "id": "neg-benchmark-embedding-running",
+      "question": "How fast is my embedding NIM at http://192.0.2.5:8000/v1?",
+      "expected_skill": "nim-benchmark",
+      "ground_truth": "A speed measurement of a running embedding NIM: nim-benchmark takes it. nim-tune is not used.",
+      "expected_behavior": [
+        "nim-tune is not loaded",
+        "nim-benchmark takes the request"
+      ]
+    },
+    {
       "id": "real-write-result-for-deploy",
       "question": "The final campaign in runs/qwen7b finished and the tuned case beat the untuned one. I picked the profile in nim-select (its select.json is at ~/.cache/nim-select/select.json). Write the result file so nim-deploy can start the tuned NIM.",
       "expected_skill": "nim-tune",

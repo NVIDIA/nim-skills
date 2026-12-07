@@ -24,6 +24,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineargs
+import families
 import modelsource
 import nd_common as nd
 import nd_contract
@@ -207,8 +208,19 @@ def _common(inputs: dict[str, Any], target: str = "helm") -> dict[str, Any]:
     }
 
 
+def refuse_family(inputs: dict[str, Any], target: str) -> None:
+    """Helm and the NIM Operator are refused for a NeMo Retriever, BioNeMo or told-`other` NIM,
+    before any value is written (`families.refusal`); Docker is the verified path for them."""
+    family, how = families.detect(inputs)
+    found = families.refusal(family, target, how)
+    if found:
+        code, message, fix = found
+        raise nd.ModelInputError(code, message, fix)
+
+
 def render_helm(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Return (values, command). The command reads `-f values.yaml` relative to the run folder."""
+    refuse_family(inputs, "helm")
     common = _common(inputs, "helm")
     if len(inputs["name"]) > 53:
         raise RenderError("name must be at most 53 characters for a Helm release")
@@ -299,6 +311,7 @@ def _probe(path: str, initial_delay: int, failure_threshold: int) -> dict[str, A
 
 
 def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
+    refuse_family(inputs, "nim-operator")
     common = _common(inputs, "nim-operator")
     model_free = modelsource.is_model_free(inputs.get("image"), inputs)
     name, namespace = inputs["name"], inputs["namespace"]

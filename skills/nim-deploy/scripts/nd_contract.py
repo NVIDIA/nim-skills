@@ -18,11 +18,12 @@ from datetime import datetime
 from typing import Any
 
 import engineargs
+import families
 import modelsource
 from nd_render import ModelInputError, parse_extra_args
 
 PROFILE_MODES = ("pinned", "args", "automatic")
-FAMILIES = ("llm", "vlm", "embedding", "reranking", "bionemo", "other")
+FAMILIES = families.FAMILIES
 LONG_START_VISITS_MIN = 30  # the base of visit_cap
 CHUNK_SECONDS = 480  # one printed `ready` command waits at most this long
 DEFAULT_MINUTES_REMOTE, DEFAULT_MINUTES_LOCAL = 60, 20
@@ -91,28 +92,27 @@ def _source_kind(inputs: dict[str, Any]) -> str:
         return "hf"
 
 
-def _hf_token_wanted(inputs: dict[str, Any]) -> bool:
-    import nd_state as ns
-
-    try:
-        return ns.flag(inputs.get("pass_hf_token", False))
-    except ValueError:
-        return False
-
-
 def required_keys(inputs: dict[str, Any]) -> dict[str, list]:
     """Credential NAMES a Docker run needs: {required, any_of, optional}; never values.
 
-    A catalog run needs NGC_API_KEY. A model-free `hf://` or local start needs none (an anonymous
-    image pull works); an `ngc://` source needs NGC_API_KEY. HF_TOKEN follows `pass_hf_token`."""
+    A catalog LLM or VLM run needs NGC_API_KEY. A model-free `hf://` or local start needs none (an
+    anonymous image pull works); an `ngc://` source needs NGC_API_KEY. HF_TOKEN follows
+    `pass_hf_token`. A NeMo Retriever, BioNeMo or other NIM takes its names from the family table
+    (`families.keys`: a native retriever needs one of HF_TOKEN or NGC_API_KEY unless `weights_dir`
+    is set; an `any_of` group passes only the first name that is set)."""
+    import nd_state as ns
+
     required: list[str] = []
     optional: list[str] = []
-    if modelsource.is_model_free(inputs.get("image"), inputs):
+    model_free = modelsource.is_model_free(inputs.get("image"), inputs)
+    if not model_free and families.detect(inputs)[0] not in ("llm", "vlm"):
+        return families.keys(inputs)
+    if model_free:
         if _source_kind(inputs) == "ngc":
             required.append("NGC_API_KEY")
     else:
         required.append("NGC_API_KEY")
-    if _hf_token_wanted(inputs):
+    if ns.hf_token_wanted(inputs):
         optional.append("HF_TOKEN")
     return {"required": required, "any_of": [], "optional": optional}
 
@@ -133,15 +133,16 @@ def startup_minutes(inputs: dict[str, Any]) -> tuple[int | None, str]:
     """(minutes, source) of the startup budget; source is `user` or `default`.
 
     A model-free `hf`, `ngc` or other remote source defaults to 60 minutes (a first start
-    downloads the weights), a local folder to 20. A catalog run has no default (None: it keeps
-    the 900 s `ready` default and 3 visits) unless the user set `startup_timeout_min`."""
+    downloads the weights), a local folder to 20. A catalog LLM has no default (None: it keeps the
+    900 s `ready` default and 3 visits) unless the user set `startup_timeout_min`; any other
+    family has the budget of its row (a retriever 30, a VLM 30, BioNeMo 60 or its row's own)."""
     given = user_minutes(inputs)
     if given is not None:
         return given, "user"
     if modelsource.is_model_free(inputs.get("image"), inputs):
         local = _source_kind(inputs) == "local"
         return (DEFAULT_MINUTES_LOCAL if local else DEFAULT_MINUTES_REMOTE), "default"
-    return None, "default"
+    return families.startup_minutes(inputs), "default"
 
 
 def budget_run(inputs: dict[str, Any]) -> bool:
@@ -197,10 +198,10 @@ def chunk_seconds(left: int) -> int:
 
 
 def family_of(inputs: dict[str, Any]) -> str:
-    """The family of a run: the input `family` when it is one of the six values, else `llm`
-    (a reader never crashes on an unknown value)."""
-    value = str(inputs.get("family") or "").strip().lower()
-    return value if value in FAMILIES else "llm"
+    """The family of a run (`families.detect`): the input `family`, else the image label, else the
+    image or served name, else `llm`. A value outside the six reads as `other`, never `llm` (an
+    unknown NIM must not get chat requests) and never an error."""
+    return families.detect(inputs)[0]
 
 
 # --- input checks ---------------------------------------------------------------------------

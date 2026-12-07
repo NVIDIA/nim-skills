@@ -1,0 +1,41 @@
+{
+  "plan": {
+    "aiperf_version": null,
+    "baseline": null,
+    "client_image": null,
+    "client_target": "local",
+    "endpoint": "http://10.0.0.5:8000",
+    "endpoint_type": "loadgen",
+    "family": "bionemo",
+    "gpus": 1,
+    "key_env": null,
+    "loads": [
+      1,
+      2
+    ],
+    "mode": "perf",
+    "model": "openfold2",
+    "namespace": null,
+    "nim": "openfold2",
+    "peak_concurrency": 2,
+    "pod": null,
+    "repeats": 3,
+    "request_set_sha256": "a8d4dca4fd2f28405e7c24cf342270745ef61fb5fe9c181d6f88a5f73d02f9bd",
+    "request_timeout_s": 600,
+    "requests_per_load": {
+      "1": 8,
+      "2": 8
+    },
+    "seeds": [
+      101,
+      102,
+      103,
+      201,
+      202,
+      203
+    ],
+    "total_requests": 48,
+    "warmup_requests": 1
+  },
+  "plan_id": "95244ae5f597"
+}

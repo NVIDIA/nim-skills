@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import families
 import modelsource
 import nd_common as nd
 import nd_contract
@@ -63,6 +64,11 @@ USER_ERRORS = {
     "local_model_symlink_escape",
     "local_model_not_regular",
     "local_model_too_large",
+    # non-LLM families: inputs the user fixes
+    "family_unknown",
+    "profile_not_supported",
+    "retriever_weights_missing",
+    "retriever_weights_empty",
 }
 # Stops without leaving validate: the listing step runs next and no render visit is spent.
 STAY_ERRORS = {"fit_listing_required"}
@@ -274,6 +280,51 @@ def model_free_errors(state: dict[str, Any], inputs: dict[str, Any]) -> Errors:
     return []
 
 
+WEIGHTS_FIX = (
+    "Give the folder that holds the model files (the embedding NIM reads DIR/embed, the reranking "
+    "NIM reads DIR), or drop weights_dir and export HF_TOKEN or NGC_API_KEY by name"
+)
+
+
+def family_checks(state: dict[str, Any], inputs: dict[str, Any]) -> tuple[Errors, list[str]]:
+    """The checks of a non-LLM family (errors, warnings), the ONE home of `profile_not_supported`:
+    a `family` outside the six, a `model_profile` on a NIM that has no profile list, the weights
+    folder of a native retriever (read-only walk) and the cache-folder warnings of a NIM that runs
+    as its own user (warnings only: nothing proves that such a NIM needs a world-writable folder)."""
+    errors: Errors = []
+    warnings: list[str] = []
+    given = str(inputs.get("family") or "").strip().lower()
+    if given and given not in families.FAMILIES:
+        message = f"family {given[:30]!r} is not one of {', '.join(families.FAMILIES)}"
+        fix = f"Set family to one of the six values (nimdeploy.py set {state['run_id']} family=embedding), then render again"
+        errors.append(nd.error("family_unknown", message, fix))
+    family, _ = families.detect(inputs)
+    warnings += families.ignored_inputs(inputs)  # an input the plan of this run does not use
+    if modelsource.is_model_free(inputs.get("image"), inputs):
+        return errors, warnings
+    row = families.spec(family, inputs)
+    if inputs.get("model_profile") and row["profile"] == "none":
+        message = "this NIM selects its own build and cannot be pinned (NIM_MODEL_PROFILE has no effect)"
+        fix = (
+            "Remove model_profile, or choose an image version that lists profiles (ask the user); "
+            "never drop it silently"
+        )
+        errors.append(nd.error("profile_not_supported", message, fix))
+    if state["target"] != "docker":
+        return errors, warnings
+    folder = str(inputs.get("weights_dir") or "").strip()
+    if folder and row["profile"] == "none":
+        problem = modelsource.mount_problem(folder, must_exist=False)
+        found, notes, _ = families.weights_problem(folder, row["weights_subdir"])
+        if problem:
+            errors.append(nd.error("model_source_invalid", f"weights_dir {folder!r} cannot be mounted: {problem}", WEIGHTS_FIX))
+        elif found is not None:
+            errors.append(nd.error(found[0], found[1], WEIGHTS_FIX))
+        warnings += notes
+    warnings += families.cache_warnings(inputs)
+    return errors, warnings
+
+
 def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str, str], list[Path]]:
     folder, target = nd.run_dir(state["run_id"]), state["target"]
     inputs, checks = nd.run_inputs(state), {"live": "skipped"}
@@ -281,6 +332,9 @@ def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str
         message = "this run came from nim-select or nim-tune results but has no pinned model_profile"
         fix = "Never drop model_profile. Set it with set RUN model_profile=ID, then render again"
         return [nd.error("profile_not_pinned", message, fix)], checks, []
+    family_errors, _ = family_checks(state, inputs)
+    if family_errors:
+        return family_errors, checks, []
     if modelsource.is_model_free(inputs.get("image"), inputs):
         found = model_free_errors(state, inputs)
         if found:
@@ -346,6 +400,9 @@ def main(argv: list[str] | None = None) -> None:
         "checks": checks,
         "files": [str(p) for p in files],
     }
+    warned = family_checks(state, nd.run_inputs(state))[1]
+    if warned:  # cache and weights notes: never errors, shown again in the approval summary
+        facts["warnings"] = warned
     if errors and all(error["code"] in STAY_ERRORS for error in errors):
         run = state["run_id"]
         facts = {**facts, **nextstep.status_facts(state)}

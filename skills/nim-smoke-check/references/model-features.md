@@ -196,9 +196,14 @@ holds the gaps the last review found, not every NIM.
 | Mistral Large 4 (Model-Free NIM) | `mistralai/Mistral-Large-4-1T-A52B` | not reviewed yet |
 | Llama 4 Scout 17B 16E Instruct (VLM NIM) | `meta/llama-4-scout-17b-16e-instruct` | tool calling came with a later VLM release ("Tool calling is now supported"), so it depends on the tag; not reviewed yet |
 | StarCoder2 7B (2.1.5 LLM) | `bigcode/starcoder2-7b` | a code model; not reviewed yet |
+| DiffDock 2.3 (BioNeMo NIM) | `mit/diffdock` | its predict request needs a protein and a ligand file, and no short example of one is documented; see `references/families.md` |
+| MolMIM 1.0 (BioNeMo NIM) | `nvidia/molmim` | End of Support; its embedding request is documented, but no record was written for it yet |
+| Evo 2 40B (BioNeMo NIM) | `arc/evo2-40b` | needs more than one GPU on its default variant, and its request was not run |
+| OpenFold3 1.7 (BioNeMo NIM) | `openfold/openfold3` | not reviewed yet |
 
 When one of them gets a record, remove its row: `tests/test_nsc_features.py` checks that every
-id listed here matches no record.
+id listed here matches no record. The BioNeMo, embedding and reranking NIMs that have a record are
+in `scripts/family_features.json` (`references/families.md`), not here.
 
 ## Model-free NIMs
 

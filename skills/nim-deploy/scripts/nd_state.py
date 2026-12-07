@@ -166,6 +166,15 @@ def flag(value: Any) -> bool:
     raise ValueError(f"expected true or false, got {value!r}")
 
 
+def hf_token_wanted(inputs: dict[str, Any]) -> bool:
+    """True when the run asked to pass HF_TOKEN by name (`pass_hf_token` is yes); any value that is
+    not a clear yes (also a malformed one, which `accept_inputs` refuses) reads as no."""
+    try:
+        return flag(inputs.get("pass_hf_token", False))
+    except ValueError:
+        return False
+
+
 def looks_secret(key: str, value: Any) -> bool:
     """A secret-shaped value, or a secret-named key whose value is not a Secret NAME or a switch."""
     if isinstance(value, str) and SECRET_VALUE.search(value):

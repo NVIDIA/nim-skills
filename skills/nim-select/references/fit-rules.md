@@ -306,7 +306,7 @@ qwen3.8-27b:2.1.4-variant need more GPUs, and 2.1.1-variant, whose 1-GPU profile
 VRAM, is `unknown`; on GB10 (arm64), llama-3.1-nemotron-nano-vl-8b-v1:1.3.1 is amd64 only, and
 1.3.0, whose CPU architectures NGC does not show, is `unknown`.
 `image_choice.reason` says why in one sentence, with the checks each unknown image left open
-(`images_considered[].reasons`). No candidate with published metadata: exit 3 `no_metadata`. Every
+(`images_considered[].reasons`). No candidate with published metadata: exit 3 `no_metadata` (except for an embedding, reranking or BioNeMo NIM: the no-profile state, see `families.md`). Every
 candidate's metadata failed: exit 4 with that error. `ngc_unreachable` stops the command (exit 4)
 and keeps the images already checked in `images_considered`, but not while other images are read
 only for their records (GPU match).

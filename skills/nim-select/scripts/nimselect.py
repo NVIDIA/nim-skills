@@ -14,7 +14,8 @@
   fit MODEL       match the NIM Metadata API profiles of that tag against a saved environment
   select MODEL    check the newest image, hardware variants and older versions; pick the image
                   and profile that fit a saved environment (on a China NIM distributor: the image
-                  named or found)
+                  named or found). A NeMo Retriever or BioNeMo NIM whose metadata NGC does not
+                  publish ends `unknown`, not as an error: the hand-off pins no profile
   list            list the LLM and VLM NIMs of the source with select's verdict on a saved
                   environment; only its fits rows are compatible (schema nim-select/list/v1; it
                   hands nothing off: a pick goes through select)
@@ -47,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import choose
 import cnd
 import env_inspect
+import families
 import fit
 import listing
 import locality
@@ -1118,8 +1120,14 @@ def cmd_country(args: argparse.Namespace) -> NoReturn:
 def cmd_resolve(args: argparse.Namespace) -> NoReturn:
     try:
         source = cnd.choose_source(args.model, args.source)
-        facts, _, _ = resolve_model(args.model, args.tag, source, args.nim_version)
+        facts, repo, _ = resolve_model(args.model, args.tag, source, args.nim_version)
         facts["warnings"].extend(image_warnings(facts, facts["resource_id"], facts["tag"]))
+        info = families.family_info(facts, repo)
+        keys = ("family", "family_source", "nim_name", "support_state", "pull")
+        facts.update({key: info[key] for key in keys})
+        facts["warnings"].extend(
+            families.signal_warnings(info["support_state"], info["pull"], info["family"])
+        )
         save(args.out, facts)
     except ns.ScriptError as exc:
         fail("resolve", exc)
@@ -1270,10 +1278,149 @@ def ensure_not_model_free(resolved: dict[str, Any], source: str) -> None:
         raise modelfree.model_free_error(resource_id)
 
 
+def engine_options(args: argparse.Namespace) -> dict[str, str | None]:
+    """--engine-model-name and --precision as given (None when not)."""
+    return {
+        "engine_model_name": getattr(args, "engine_model_name", None),
+        "precision": getattr(args, "precision", None),
+    }
+
+
+def family_facts(
+    facts: dict[str, Any], info: dict[str, Any], repo: dict[str, Any] | None, image: dict[str, Any]
+) -> None:
+    """Add what the family and the repository record say to select's or fit's facts: the family
+    and where it came from, the image's facts (`image`: its CPU architectures and size where
+    known; the support state and pull signal come from the record), End of Support and login
+    warnings, and the NIM's public support page (a NIM that is not an LLM)."""
+    for key in ("family", "family_source"):  # select sets them early, for an error result
+        facts.pop(key, None)
+    facts.update(family=info["family"], family_source=info["family_source"])
+    facts["image_facts"] = families.image_facts(
+        {**image, "experimental": info["support_state"] == "experimental"}, repo
+    )
+    page = families.support_page(info.get("nim_name"), str(info["family"]))
+    if info["family"] != "llm":
+        facts["support_page"] = page
+    facts["warnings"] = [
+        *facts.get("warnings", []),
+        *families.signal_warnings(info["support_state"], info["pull"], str(info["family"])),
+    ]
+
+
+def seen_image(resolved: dict[str, Any], chosen: choose.Candidate) -> dict[str, Any]:
+    """The resolve facts of an image select chose: its own CPU architectures, and the size only
+    when it is the image resolve read."""
+    same = chosen.tag == resolved.get("tag") and chosen.resource_id == resolved.get("resource_id")
+    return {
+        "architectures": list(chosen.architectures) if chosen.architectures else None,
+        "image_size_gb": resolved.get("image_size_gb") if same else None,
+        "nvaie_supported": resolved.get("nvaie_supported"),
+    }
+
+
+def no_profile_state(
+    facts: dict[str, Any],
+    env: dict[str, Any],
+    info: dict[str, Any],
+    notes: list[str],
+    engine: dict[str, str | None],
+    unapplied: dict[str, Any] | None = None,
+) -> None:
+    """A NIM whose metadata NGC does not publish (native NeMo Retriever 2.x images, some BioNeMo
+    NIMs) is not a failure: the verdict stays `unknown` (select has no memory figure for it,
+    and never invents one), nothing is pinned (`profile_mode` automatic: the NIM chooses its own
+    build), and the hand-off names the image and one GPU, the first idle GPU of the group with the
+    most memory (on Kubernetes the count). `facts` already holds the image; `engine` the user's
+    --engine-model-name and --precision, handed on; `unapplied` the select options given that
+    have no profile to act on (a warning each). A CPU architecture the image does not list is
+    `image_arch_mismatch`, as for a model-free image."""
+    families.refuse_engine_options(engine, str(info["family"]))
+    group = families.usable_group(env)
+    assert group is not None  # evaluate() stopped on an environment with no GPU group
+    listed = families.arch_clash(
+        fit._host_value(group, env, "arch"), (facts.get("image_facts") or {}).get("architectures")
+    )
+    if listed:
+        raise ns.ScriptError(
+            "image_arch_mismatch",
+            f"{facts['image']} lists {listed}, not this environment's "
+            f"{fit._host_value(group, env, 'arch')}",
+            "Use a tag that lists this CPU architecture, or inspect the right host",
+            ns.EXIT_PRECONDITION,
+        )
+    gpu = handoff_gpus(group, 1, env)
+    one = {"gpus_required": 1, "min_cpu_count": None, "system_memory_per_device_gb": None}
+    available = fit.gpus_available(group, env, fit.FitOptions())[0]
+    facts.update(
+        metadata="not_published",
+        verdict="unknown",
+        environment_summary=environment_summary(env),
+        group={**group, "available_gpus": available},
+        recommended=None,
+        best_unconfirmed=None,
+        shortlist=[],
+        unconfirmed=[],
+        alternative=None,
+        profiles_total=0,
+    )
+    facts["notes"] = [*families.NO_PROFILE_NOTES, *notes]
+    facts["handoff"] = {
+        "model": facts["model"],
+        "image": facts["image"],
+        "model_profile": None,
+        "verdict": "unknown",
+        "backend": None,
+        **gpu,
+        "gpu_name": group.get("name"),
+        **handoff_resources(one, env),
+        "confirm_with": None,
+        "family": info["family"],
+        "family_source": info["family_source"],
+        "tunable": False,
+        "profile_mode": "automatic",
+        "profile_scope": None,
+        "nim_name": info.get("nim_name"),
+        "support_state": info["support_state"],
+        "pull": info["pull"],
+        "engine_model_name": engine.get("engine_model_name"),
+        "precision": engine.get("precision"),
+    }
+    facts["warnings"] = [
+        *facts.get("warnings", []),
+        *families.ignored_option_warnings(unapplied or {}),
+    ]
+    if gpu["gpus"] is None:
+        facts["warnings"] = [
+            *facts.get("warnings", []),
+            "Which GPUs are idle is not recorded, or none is idle; ask the user which GPU of "
+            f"{group.get('name')} to use before the hand-off.",
+        ]
+
+
+def unapplied_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The select and fit options the no-profile state cannot apply, as given (--prefer only when
+    it is not its default)."""
+    return {
+        "--backend": args.backend,
+        "--need-lora": args.need_lora,
+        "--max-gpus": args.max_gpus,
+        "--prefer": None if args.prefer == "throughput" else args.prefer,
+    }
+
+
+def finish_no_profile(facts: dict[str, Any]) -> NoReturn:
+    """Report the no-profile state: ok, verdict unknown, and the user confirms the hand-off when
+    it names a GPU, else is asked which GPU to use."""
+    ready = facts["handoff"]["gpus"] is not None
+    ns.emit(True, "unknown", "confirm_with_user" if ready else "ask_user", facts)
+
+
 def cmd_fit(args: argparse.Namespace) -> NoReturn:
     facts: dict[str, Any] = {}
     try:
         check_limits(args)
+        families.check_engine_options(engine_options(args))
         source_of = cnd.choose_source(args.model, args.source)
         env = load_env(args.env)
         # As in select: env problems (MIG, no GPUs) stop here, before any NGC call.
@@ -1297,6 +1444,7 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
             ns.log(f"NGC unreachable ({exc.message}); using --metadata-file as given")
             resolved = offline
         ensure_not_model_free(resolved, source_of)
+        info = families.family_info(resolved, repo, user=args.family)
         # The tag's own architectures (image list), else the record's when it is this image.
         architectures = resolved.get("architectures")
         # Offline (repo None) the tag was not checked against the repository: no image warnings.
@@ -1313,12 +1461,26 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
             **cnd_keys(resolved),
             "warnings": [*resolved["warnings"], *image_warned],
         }
+        family_facts(facts, info, repo, resolved)
         source = "file"
         if metadata is None:
             metadata = ngc_api.get_metadata(resolved["resource_id"], resolved["tag"])
             source = "published"
         # A 404, or an answer that lists no profile: nothing can be checked before the pull.
         if metadata is None or not fit.usable_profiles(metadata):
+            if (
+                source == "published"
+                and not on_cnd
+                and families.no_published_profiles(
+                    [{"metadata": "not_published"}], str(info["family"])
+                )
+            ):
+                notes = list(resolved.get("notes", []))
+                no_profile_state(
+                    facts, env, info, notes, engine_options(args), unapplied_options(args)
+                )
+                save(args.out, facts)
+                finish_no_profile(facts)
             if not on_cnd:  # NGC tags are no tags of a CND image
                 facts["tags_to_try"] = tags_to_try(repo, resolved["tag"], digests)
             where = (
@@ -1370,7 +1532,10 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
                 f"The profiles come from --metadata-file but the tag {resolved['tag']} was picked "
                 "from the repository; check that the file belongs to that tag, or pass --tag"
             )
-        add_fit_result(facts, result, env, source, notes)
+        families.refuse_engine_options(engine_options(args))
+        published = len(fit.usable_profiles(metadata))
+        notes.extend(families.notes_for(info, result, published))
+        add_fit_result(facts, result, env, source, notes, info=info, published=published)
         save(args.out, facts)
     except ns.ScriptError as exc:
         fail("fit", exc, facts)
@@ -1466,14 +1631,24 @@ def add_fit_result(
     source: str,
     notes: list[str],
     kind: str | None = None,
+    *,
+    info: dict[str, Any] | None = None,
+    published: int | None = None,
+    pinned_by_user: bool = False,
 ) -> None:
     """Add what fit found for facts["image"] to facts, and the hand-off for the profile that fits
     (or, for an unknown verdict, the best unconfirmed one), naming the GPUs to use and, on
-    Kubernetes, the CPU cores and memory it needs (handoff_resources). `backend` tells whether
-    nim-tune can take it for tuning: it tunes vLLM NIMs only. An alternative of this image gets its
-    `image` (null for a CND image listed only as latest) and `kind`, the image's kind in
-    facts.images_considered (select; None for fit)."""
+    Kubernetes, the CPU cores and memory it needs (handoff_resources). `info` is the family facts
+    (families.family_info; an LLM by default): the hand-off carries the family, whether the profile
+    is pinned (an embedding, reranking or BioNeMo NIM with one profile is not: `model_profile` is
+    then null, unless the user named the profile, `pinned_by_user`; `published` is how many profiles
+    the image's metadata lists), the profile scope, and `tunable`: nim-tune takes
+    vLLM text LLM NIMs only. An alternative of this image gets its `image` (null for a CND image
+    listed only as latest) and `kind`, the image's kind in facts.images_considered (select; None
+    for fit)."""
+    info = info or families.family_info({}, None)
     facts.update({"metadata": source, "environment_summary": environment_summary(env), **result})
+    facts.update(family=info["family"], family_source=info["family_source"])
     alternative = facts.get("alternative")
     if alternative and not PROFILE_ID.fullmatch(str(alternative.get("profile_id") or "")):
         alternative = None  # select --profile could not take its id: never offered
@@ -1488,11 +1663,15 @@ def add_fit_result(
     if not chosen:
         return
     group = result["group"]
+    total = published if published is not None else result.get("profiles_total")
+    extra = families.handoff_keys(info, chosen, total)
+    if pinned_by_user:
+        extra["profile_mode"] = "pinned"
     facts["handoff"] = {
         "model": facts["model"],
         # Never a CND image tagged `latest`: facts.pinned is false when no other tag is known.
         "image": facts["image"] if facts.get("pinned", True) else None,
-        "model_profile": chosen["profile_id"],
+        "model_profile": chosen["profile_id"] if extra["profile_mode"] == "pinned" else None,
         "verdict": chosen["verdict"],
         "backend": chosen["backend"],
         **handoff_gpus(group, int(chosen["gpus_required"]), env),
@@ -1500,6 +1679,7 @@ def add_fit_result(
         **handoff_resources(chosen, env),
         # The metadata screens profiles before the pull; the image confirms one after it.
         "confirm_with": "list-model-profiles",
+        **extra,
     }
     if facts["handoff"]["gpus"] is None:
         why = (
@@ -2257,6 +2437,7 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
     considered: list[dict[str, Any]] = []
     try:
         check_limits(args)
+        families.check_engine_options(engine_options(args))
         source = cnd.choose_source(args.model, args.source)
         env = load_env(args.env)
         options = fit_options(args, None)
@@ -2268,6 +2449,7 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
         ensure_not_model_free(resolved, source)
         on_cnd = source in cnd.CNDS
         base_id = str(resolved["resource_id"])
+        info = families.family_info(resolved, repo, user=args.family)
         facts = {
             "source": source,
             "resource_id": base_id,
@@ -2275,6 +2457,8 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             "mapping": resolved["mapping"],
             **cnd_keys(resolved),
             "warnings": list(resolved["warnings"]),
+            "family": info["family"],  # so an error after this point still names the family
+            "family_source": info["family_source"],
         }
         if on_cnd:
             candidates, search_notes = cnd_candidate(resolved)
@@ -2325,12 +2509,47 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
                 notes.append(unread_note)
             if unlisted:
                 notes.append(unlisted)
-        index = choose.pick(considered)
+        if info["family_source"] == "default":  # the profiles' backends may say it is not an LLM
+            info = families.family_info(
+                resolved, repo, listing.backend_names(documents.values()), args.family
+            )
+        index = choose.pick(
+            considered, prefer_newest=info["family"] in families.SINGLE_PROFILE_FAMILIES
+        )
         if index is None:
             # --profile names an id no image checked has: an input error, and --out keeps the
             # earlier result, whose hand-off still stands
             if any(i["error_code"] == choose.PROFILE_NOT_FOUND for i in considered):
                 raise profile_not_found(str(args.profile), considered)
+            if not on_cnd and families.no_published_profiles(considered, str(info["family"])):
+                if args.profile is not None:
+                    raise ns.ScriptError(
+                        "bad_input",
+                        "--profile names a profile, but NGC publishes no profile list for "
+                        f"{considered[0]['image']}",
+                        "Drop --profile: this NIM has nothing to pin",
+                    )
+                chosen = candidates[0]
+                facts.update(
+                    resource_id=chosen.resource_id,
+                    model=chosen.resource_id.removeprefix("nim/"),
+                    tag=chosen.tag,
+                    image=chosen.image,
+                )
+                family_facts(facts, info, repo, seen_image(resolved, chosen))
+                facts["warnings"].extend(image_warnings(resolved, chosen.resource_id, chosen.tag))
+                no_profile_state(
+                    facts, env, info, notes, engine_options(args), unapplied_options(args)
+                )
+                facts["image_choice"] = {
+                    "image": chosen.image,
+                    "kind": chosen.kind,
+                    "reason": families.NO_PROFILE_REASON_REQUESTED
+                    if chosen.kind == "requested"
+                    else families.NO_PROFILE_REASON,
+                }
+                save(args.out, facts)
+                finish_no_profile(facts)
             if on_cnd:
                 save(args.out, facts)
                 no_image_evaluated(facts, considered, CND_NO_METADATA_FIX)
@@ -2370,8 +2589,14 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             image=resolved["image"] if on_cnd else chosen.image,
         )
         facts["warnings"].extend(image_warnings(resolved, chosen.resource_id, chosen.tag))
-        all_notes = [*notes, *result.get("notes", [])]
-        add_fit_result(facts, result, env, "published", all_notes, chosen.kind)
+        families.refuse_engine_options(engine_options(args))
+        published = len(fit.usable_profiles(documents.get(chosen.image) or {}))
+        family_facts(facts, info, repo, seen_image(resolved, chosen))
+        all_notes = [*notes, *result.get("notes", []), *families.notes_for(info, result, published)]
+        add_fit_result(
+            facts, result, env, "published", all_notes, chosen.kind,
+            info=info, published=published, pinned_by_user=args.profile is not None,
+        )  # fmt: skip
         if on_cnd:
             reason = cnd_reason(
                 considered[index], cnd.CATALOGS[source], bool(resolved.get("pinned", True))
@@ -2844,6 +3069,7 @@ def list_row(
     idle = listing.idle_of(run.env, group)
     return {
         "model": model,
+        "family": listing.family([model])[0],
         "image": entry["image"],
         "verdict": verdict,
         "kind": "newest",
@@ -3008,7 +3234,12 @@ def list_ngc_model(model: ListModel, run: ListRun) -> dict[str, Any]:
                 raise
             stopped = exc
     checked = [checks[candidate.image] for candidate in plan if candidate.image in checks]
-    index = choose.pick([check[1] for check in checked])
+    backends = listing.backend_names(documents.values())
+    nim_family = listing.family([rid.removeprefix("nim/")], backends)
+    index = choose.pick(
+        [check[1] for check in checked],
+        prefer_newest=nim_family[0] in families.SINGLE_PROFILE_FAMILIES,
+    )
     # The newest image's metadata could not be read: only an image that fits makes a row; any
     # other verdict would be given without the newest image's.
     fits = index is not None and checked[index][1].get("verdict") == "fits"
@@ -3503,6 +3734,11 @@ def list_notes(facts: dict[str, Any], run: ListRun, scan: ListScan, on_cnd: bool
             "quota, as select does; GPU usage on the nodes is unknown, so say so."
         )
     notes.extend(region_notes(shown, facts["options"]["region"]))
+    if facts["skipped"].get("non_llm", 0) > 0:
+        notes.append(
+            "Embedding, reranking and BioNeMo NIMs are not listed yet: run resolve and select "
+            "with the NIM's name."
+        )
     if facts["skipped"].get("model_free", 0) > 0:
         notes.append(
             "Model-free NIMs serve a model you supply, so no list can say which models fit; for "
@@ -3574,6 +3810,28 @@ MAX_GPUS_HELP = (
     "use at most N GPUs (default: the idle GPUs on a host; on Kubernetes, the GPUs of one node "
     "within the namespace quota)"
 )
+
+
+def add_family_options(command: argparse.ArgumentParser) -> None:
+    """--family, --engine-model-name and --precision of select and fit."""
+    command.add_argument(
+        "--family",
+        choices=listing.FAMILIES,
+        help="the kind of NIM, when the user says it (default: read from the NIM's names; a "
+        "vision-language NIM with an LLM-like name is told by the user or its model card)",
+    )
+    command.add_argument(
+        "--engine-model-name",
+        metavar="ORG/NAME",
+        help="the model a NeMo Retriever NIM that publishes no profiles should serve (the image "
+        "holds none), handed to nim-deploy as NIM_ENGINE_MODEL_NAME; only for such a NIM",
+    )
+    command.add_argument(
+        "--precision",
+        metavar="P",
+        help="the precision a NeMo Retriever NIM that publishes no profiles should run at (fp16), "
+        "handed to nim-deploy as NIM_ENGINE_PRECISION; only for such a NIM",
+    )
 
 
 def add_source_options(command: argparse.ArgumentParser) -> None:
@@ -3690,6 +3948,7 @@ def build_parser() -> argparse.ArgumentParser:
     fit_.add_argument("--tag", help="image tag (default: the newest version tag)")
     add_source_options(fit_)
     fit_.add_argument("--env", required=True, metavar="FILE", help="file from inspect --out")
+    add_family_options(fit_)
     fit_.add_argument("--max-gpus", type=int, metavar="N", help=MAX_GPUS_HELP)
     fit_.add_argument("--need-lora", action="store_true", help="only profiles that support LoRA")
     fit_.add_argument("--backend", metavar="NAME", help="inference backend, e.g. vllm")
@@ -3722,7 +3981,10 @@ def build_parser() -> argparse.ArgumentParser:
         "and leaves fewer checks open. A tag in MODEL or --tag checks only that image, and reads "
         "the others a select without it checks for the tests they record alone; --profile checks "
         "only that profile. On a China NIM distributor, it "
-        "checks one image: the one named, or the newest with a known NGC build.",
+        "checks one image: the one named, or the newest with a known NGC build. An embedding, "
+        "reranking or BioNeMo NIM whose metadata NGC does not publish is not an error: the "
+        "verdict is unknown (metadata not published) and the hand-off names the image and one GPU "
+        "with no profile; one that publishes a single profile is handed off unpinned too.",
         epilog='Example: python3 -I "<SKILL_DIR>/scripts/nimselect.py" select '
         "meta/llama-3.1-8b-instruct --env ~/.cache/nim-select/env.json --max-gpus 2 "
         "--out ~/.cache/nim-select/select.json",
@@ -3742,6 +4004,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_source_options(select)
     select.add_argument("--env", required=True, metavar="FILE", help="file from inspect --out")
+    add_family_options(select)
     select.add_argument("--max-gpus", type=int, metavar="N", help=MAX_GPUS_HELP)
     select.add_argument("--need-lora", action="store_true", help="only profiles that support LoRA")
     select.add_argument("--backend", metavar="NAME", help="inference backend, e.g. vllm")

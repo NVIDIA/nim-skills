@@ -18,9 +18,12 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nb_common  # noqa: E402
+import nb_families  # noqa: E402
 import nb_perf  # noqa: E402
+from _family_fakes import FakeNim, family_export  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "aiperf_export_1_4.json"
 # what the fake AIPerf does for one run: (load, repeat, attempt, has_salt) -> export, or None
@@ -856,3 +859,253 @@ def test_pod_export_read_failure_preserves_status_and_access_recovery(
         assert "aiperf.log" not in problem["fix"]
         assert "private diagnostic" not in json.dumps(problem)
     assert any(call[6:8] == ["rm", "-f"] for call in calls)
+
+
+# --- families -----------------------------------------------------------------------------------
+
+
+def family_plan(family: str, **changes: Any) -> dict[str, Any]:
+    """A plan of a retriever family, built the way nimbench builds it."""
+    plan = nb_perf.build_plan(
+        endpoint="http://gpu-01:8000",
+        model="nvidia/embed-1b" if family == "embedding" else "nvidia/rerank-1b",
+        tokenizer="nvidia/embed-1b",
+        loads=[1, 4],
+        repeats=3,
+        isl=512 if family == "embedding" else None,
+        osl=None,
+        key_env=None,
+        target="docker",
+        image="python:3.12-slim",
+        namespace=None,
+        pod=None,
+        family=family,
+        shape="passage" if family == "embedding" else None,
+        items_per_request=32 if family == "embedding" else None,
+        input_type="passage" if family == "embedding" else None,
+        truncate="END",
+        passages=40 if family == "reranking" else None,
+        passage_tokens=256 if family == "reranking" else None,
+        query_tokens=32 if family == "reranking" else None,
+    )
+    plan.update(changes)
+    plan["plan_id"] = "abc123"
+    return plan
+
+
+def family_good(kind: str) -> Behavior:
+    def behavior(load: int, _r: int, _a: int, _s: bool) -> dict[str, Any]:
+        return family_export(kind, max(40, 10 * load))
+
+    return behavior
+
+
+def pairs_of(args: list[str]) -> dict[str, list[str]]:
+    """Every option and the values that follow it (an option may repeat, like --extra-inputs)."""
+    found: dict[str, list[str]] = {}
+    for i, arg in enumerate(args[:-1]):
+        if arg.startswith("--") and not args[i + 1].startswith("--"):
+            found.setdefault(arg, []).append(args[i + 1])
+    return found
+
+
+def test_embedding_command_uses_nim_embeddings_and_no_chat_flags() -> None:
+    plan = family_plan("embedding")
+    args = nb_perf.aiperf_args(plan, 4, 2, "/out/perf/c4-r2", "salt1")
+    found = pairs_of(args)
+    assert found["--endpoint-type"] == ["nim_embeddings"] and found["--tokenizer"] == ["nvidia/embed-1b"]
+    assert found["--batch-size-text"] == ["32"] and found["--isl"] == ["512"] and found["--isl-stddev"] == ["0"]
+    assert sorted(found["--extra-inputs"]) == ["input_type:passage", "truncate:END"]
+    assert found["--concurrency"] == ["4"] and found["--random-seed"] == ["402"]
+    assert found["--request-count"] == ["40"]
+    joined = " ".join(args)
+    for chat_only in ("--streaming", "--osl", "ignore_eos", "cache_salt", "--image"):
+        assert chat_only not in joined, chat_only
+    assert plan["endpoint_type"] == "nim_embeddings" and plan["extra_inputs"] == {"input_type": "passage", "truncate": "END"}
+    assert plan["family"] == "embedding" and "osl" not in plan and "images_per_request" not in plan
+
+
+def test_rerank_command_sets_every_rankings_flag() -> None:
+    args = nb_perf.aiperf_args(family_plan("reranking"), 1, 1, "/o", "salt")
+    found = pairs_of(args)
+    assert found["--endpoint-type"] == ["nim_rankings"]
+    expected = {
+        "--rankings-passages-mean": "40",
+        "--rankings-passages-stddev": "0",
+        "--rankings-passages-prompt-token-mean": "256",
+        "--rankings-passages-prompt-token-stddev": "0",
+        "--rankings-query-prompt-token-mean": "32",
+        "--rankings-query-prompt-token-stddev": "0",
+    }
+    for flag, value in expected.items():
+        assert found[flag] == [value], flag
+    assert found["--extra-inputs"] == ["truncate:END"] and found["--tokenizer"] == ["nvidia/embed-1b"]
+    joined = " ".join(args)
+    for absent in ("--isl", "--osl", "--streaming", "ignore_eos", "cache_salt"):
+        assert absent not in joined, absent
+
+
+def test_rerank_refuses_over_512_passages() -> None:
+    assert nb_families.cap_errors(passages=512) == []
+    assert nb_families.cap_errors(passages=513)[0]["code"] == "bad_input"
+
+
+def test_embedding_export_counts_without_ttft() -> None:
+    doc = family_export("embeddings", 40)
+    assert not any(key in doc for key in ("time_to_first_token", "inter_token_latency", "output_token_throughput"))
+    assert nb_perf.check_export(doc, 40, "embedding") == ("ok", "")
+    assert nb_perf.check_export(family_export("rankings", 40), 40, "reranking") == ("ok", "")
+    status, why = nb_perf.check_export(doc, 41, "embedding")
+    assert status == "tool_failed" and "40.0 of 41" in why
+    assert nb_perf.check_export({**doc, "request_error_rate": {"avg": 0.1}}, 40, "embedding")[0] == "request_errors"
+    assert nb_perf.check_export({**doc, "request_latency": {"avg": 1.0}}, 40, "embedding")[0] == "tool_failed"
+    without = {k: v for k, v in doc.items() if k != "request_throughput"}
+    assert "request_throughput" in nb_perf.check_export(without, 40, "embedding")[1]
+    # the token throughput is optional until a real non-streaming export shows it
+    optional = {k: v for k, v in doc.items() if k != "input_token_throughput"}
+    assert nb_perf.check_export(optional, 40, "embedding") == ("ok", "")
+
+
+def test_chat_export_is_refused_for_an_embedding_plan() -> None:
+    chat = export_for(40)
+    status, why = nb_perf.check_export(chat, 40, "embedding")
+    assert status == "tool_failed" and "not from the embedding family" in why and "chat" in why
+    # an embeddings export counted as a reranking plan is refused on its endpoint type alone
+    status, why = nb_perf.check_export(family_export("embeddings", 40), 40, "reranking")
+    assert status == "tool_failed" and "nim_embeddings" in why
+    status, why = nb_perf.check_export(family_export("rankings", 40), 40, "embedding")
+    assert status == "tool_failed" and "nim_rankings" in why
+    # and an embeddings export is no chat run either
+    assert nb_perf.check_export(family_export("embeddings", 40), 40, "llm")[0] == "tool_failed"
+    # an export of the right type that carries chat-only fields was not sent by this plan
+    sent_chat_fields = family_export("embeddings", 40)
+    sent_chat_fields["input_config"]["endpoint"]["extra"]["cache_salt"] = "x"
+    assert "chat-only" in nb_perf.check_export(sent_chat_fields, 40, "embedding")[1]
+    # an export that does not say what it ran is not trusted for a retriever
+    nameless = family_export("embeddings", 40)
+    del nameless["input_config"]["endpoint"]["type"]
+    assert nb_perf.check_export(nameless, 40, "embedding")[0] == "tool_failed"
+    # a chat export without that field is still read as before
+    chat_nameless = export_for(40)
+    del chat_nameless["input_config"]["endpoint"]["type"]
+    assert nb_perf.check_export(chat_nameless, 40) == ("ok", "")
+
+
+def test_embedding_summary_has_ips_itps_and_no_ttft() -> None:
+    plan = family_plan("embedding")
+    summary = nb_perf.summarize_run(family_export("embeddings", 40), plan)
+    assert set(summary) == {"e2e_avg", "e2e_p99", "rps_avg", "itps_avg", "ips_avg"}
+    assert summary["ips_avg"] == pytest.approx(summary["rps_avg"] * 32)  # inputs per second
+    rerank = nb_perf.summarize_run(family_export("rankings", 40), family_plan("reranking"))
+    assert rerank["ips_avg"] == pytest.approx(rerank["rps_avg"] * 40)  # passages per second
+    # a missing optional metric is left out, never invented
+    bare = {k: v for k, v in family_export("embeddings", 40).items() if k != "input_token_throughput"}
+    assert "itps_avg" not in nb_perf.summarize_run(bare, plan)
+    # the chat summary is what it was
+    assert set(nb_perf.summarize_run(export_for(40))) >= {"ttft_avg", "ttft_p99", "itl_p99", "otps_avg"}
+
+
+def test_plan_ids_differ_by_family_and_shape() -> None:
+    ids = {
+        nb_common.plan_id(family_plan("embedding")),
+        nb_common.plan_id(family_plan("embedding", shape="query", input_type="query")),
+        nb_common.plan_id(family_plan("embedding", items_per_request=64)),
+        nb_common.plan_id(family_plan("reranking")),
+        nb_common.plan_id(make_plan()),
+    }
+    assert len(ids) == 5
+
+
+def test_match_fields_cover_family_and_workload() -> None:
+    wanted = {
+        "family", "endpoint_type", "shape", "items_per_request", "input_type", "truncate", "passages",
+        "passage_tokens", "query_tokens", "nim", "request_set_sha256", "request_timeout_s", "gpus",
+        "warmup_requests", "isl", "osl", "tokenizer", "extra_inputs",
+    }  # fmt: skip
+    assert wanted <= set(nb_perf.MATCH_FIELDS)
+
+
+def test_salt_is_not_used_for_embedding_and_the_manifest_says_not_applicable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install(monkeypatch, FakeDocker(family_good("embeddings")))
+    result = nb_perf.run_plan(family_plan("embedding", loads=[1], seeds=[101, 102, 103]), tmp_path)
+    assert result["problems"] == [] and result["loads"]["1"]["repeats"] == 3
+    assert result["cache_salt"] == "not_applicable"
+    assert all("cache_salt" not in c[-1] and "--streaming" not in c[-1] for c in fake.calls)
+    assert "ips_avg" in result["loads"]["1"]["metrics"] and "ttft_avg" not in result["loads"]["1"]["metrics"]
+    chat = nb_perf.run_plan(make_plan(loads=[2], seeds=[201, 202, 203]), tmp_path / "chat")
+    assert chat["cache_salt"] == "used"
+
+
+def test_a_chat_export_for_an_embedding_run_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(monkeypatch, FakeDocker(lambda load, _r, _a, _s: export_for(max(40, 10 * load))))
+    result = nb_perf.run_plan(family_plan("embedding", loads=[1], seeds=[101, 102, 103]), tmp_path)
+    assert result["loads"] == {} and result["problems"][0]["code"] == "tool_failed"
+    assert "not from the embedding family" in result["problems"][0]["message"]
+
+
+def test_vlm_defaults_and_server_prompt_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    defaults = nb_families.defaults_for("vlm")
+    plan = nb_perf.build_plan(
+        endpoint="http://x", model="m", tokenizer="t", loads=defaults["loads"], repeats=3,
+        isl=defaults["isl"], osl=defaults["osl"], key_env=None, target="local", image=None,
+        namespace=None, pod=None, images=defaults["images_per_request"],
+    )  # fmt: skip
+    assert plan["family"] == "vlm" and plan["endpoint_type"] == "chat"
+    assert (plan["loads"], plan["isl"], plan["osl"], plan["images_per_request"]) == ([2, 8, 32], 256, 128, 1)
+    assert plan["image_width"] == plan["image_height"] == 512
+    doc = export_for(40)
+    summary = nb_perf.summarize_run(doc, plan)
+    assert summary["prompt_tokens_server_avg"] == pytest.approx(doc["usage_prompt_tokens"]["avg"])
+    # only a vision-language run reports it, and only when the export has it
+    assert "prompt_tokens_server_avg" not in nb_perf.summarize_run(doc, make_plan())
+    without = {k: v for k, v in doc.items() if k != "usage_prompt_tokens"}
+    assert "prompt_tokens_server_avg" not in nb_perf.summarize_run(without, plan)
+
+
+def bionemo_plan(url: str, **changes: Any) -> dict[str, Any]:
+    from test_nb_loadgen import bio_plan
+
+    return bio_plan(url, load=1, requests=4, **changes)
+
+
+def test_bionemo_run_once_uses_the_loadgen_export(tmp_path: Path) -> None:
+    with FakeNim("bionemo") as fake:
+        plan = bionemo_plan(fake.url)
+        assert plan["endpoint_type"] == "loadgen" and plan["client_target"] == "local" and plan["aiperf_version"] is None
+        verdict, why, doc = nb_perf.run_once(plan, tmp_path, 1, 1, None)
+    assert (verdict, why) == ("ok", "") and doc is not None
+    assert doc["schema"] == "nim-benchmark/loadgen-v1" and doc["request_count"]["avg"] == 4
+    folder = tmp_path / "perf" / "c1-r1"
+    assert (folder / nb_perf.LOADGEN_EXPORT).exists() and (folder / "loadgen.log").read_text().startswith("answers by status")
+    assert not list(folder.glob("profile_export*")) and not list(folder.glob("inputs.json"))
+
+
+def test_bionemo_whole_run_counts_three_repeats_and_has_no_salt(tmp_path: Path) -> None:
+    with FakeNim("bionemo", shed_every=3) as fake:
+        result = nb_perf.run_plan(bionemo_plan(fake.url), tmp_path)
+    assert result["problems"] == [] and result["cache_salt"] == "not_applicable"
+    metrics = result["loads"]["1"]["metrics"]
+    assert result["loads"]["1"]["repeats"] == 3 and set(metrics) == {"e2e_avg", "e2e_p50", "e2e_max", "rps_avg", "shed_avg"}
+    assert metrics["shed_avg"]["mean"] > 0  # shed requests are counted, not retried and not an error
+
+
+def test_bionemo_payload_rejection_is_reported_under_its_own_code(tmp_path: Path) -> None:
+    with FakeNim("bionemo", infer_status=422) as fake:
+        result = nb_perf.run_plan(bionemo_plan(fake.url), tmp_path)
+        sent = fake.posts
+    assert result["loads"] == {} and {p["code"] for p in result["problems"]} == {"loadgen_payload_rejected"}
+    # the first refusal ends the run: one problem, and not a warm-up and four bad requests per repeat
+    assert len(result["problems"]) == 1 and sent <= 5
+    assert "bogus_field" in result["problems"][0]["message"] and "secret-text" not in json.dumps(result)
+
+
+def test_a_wrong_plan_id_sends_no_load_in_run_plan(tmp_path: Path) -> None:
+    with FakeNim("bionemo") as fake:
+        plan = {**bionemo_plan(fake.url), "plan_id": "000000000000"}
+        result = nb_perf.run_plan(plan, tmp_path)
+        assert fake.seen == []
+    assert result["loads"] == {} and result["problems"][0]["code"] == "not_approved"

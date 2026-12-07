@@ -252,15 +252,18 @@ def test_a_model_free_select_file_is_hostile_input(tmp_path: Path) -> None:
 
 
 def test_unknown_enum_values_fall_back(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert nd_contract.family_of({"family": "quantum"}) == "llm"
+    # a value outside the six reads as `other`, so an unknown NIM never gets chat requests
+    assert nd_contract.family_of({"family": "quantum"}) == "other"
     assert nd_contract.family_of({}) == "llm" and nd_contract.family_of({"family": None}) == "llm"
     assert nd_contract.family_of({"family": "EMBEDDING"}) == "embedding"
     data = golden("select-model-free-hf.json")
     data["handoff"].update(family="quantum", family_source="telepathy", support_state="odd", pull="odd")
     plan = build([write(tmp_path, "s.json", data)])
-    assert "family" not in values(plan) and "family_source" not in plan.record
+    # a value outside the six becomes `other` with a plan warning
+    assert values(plan)["family"] == "other" and plan.record["family_source"] == "telepathy"
+    assert any("family this skill does not know" in item for item in plan.record["warnings"])
     state = make_run({"image": FREE, "model_free": "true", "family": "quantum"}, target="docker")
-    assert nextstep.family_summary(state) == {"value": "llm", "source": "user"}
+    assert nextstep.family_summary(state) == {"value": "other", "source": "user"}
     state["inputs"]["family"] = {"value": "vlm", "source": "select"}
     state["handoff"] = {"family_source": "telepathy"}
     assert nextstep.family_summary(state) == {"value": "vlm", "source": "select"}
@@ -277,10 +280,9 @@ def test_unknown_enum_values_fall_back(tmp_path: Path, capsys: pytest.CaptureFix
 def test_unknown_handoff_keys_are_ignored(tmp_path: Path) -> None:
     plain = build([str(FIXTURES / "select-model-free-hf.json")])
     data = golden("select-model-free-hf.json")
-    data["handoff"].update(
-        nim_name="mit/boltz2", engine_model_name="org/m", precision="fp16", profile_scope="single",
-        future_key={"a": [1, 2]},
-    )  # fmt: skip
+    # nim_name, engine_model_name and precision are read since the non-LLM families (see
+    # test_family_handoff.py); profile_scope is text only and stays ignored
+    data["handoff"].update(profile_scope="single", future_key={"a": [1, 2]})
     data["future_top_level"] = [1]
     extended = build([write(tmp_path, "s.json", data)])
     assert values(extended) == values(plain)
@@ -492,7 +494,8 @@ def test_endpoint_extras_never_hold_a_host_path_a_credential_or_an_environment_v
     flat = json.dumps(extras)
     for forbidden in ("/data", "HF_TOKEN", "NIM_LOG_LEVEL", "DEBUG"):
         assert forbidden not in flat
-    assert not any(isinstance(v, str) and v.startswith("/") for v in extras.values())
+    routes = ("request_path", "health_path")  # routes of the NIM's API, not host paths
+    assert not any(isinstance(v, str) and v.startswith("/") for k, v in extras.items() if k not in routes)
 
 
 def test_endpoint_extras_validate_what_they_read_back() -> None:
@@ -511,7 +514,8 @@ def test_endpoint_extras_validate_what_they_read_back() -> None:
     assert endpoint_extras.fields_for(state)["model_revision"] == "abc123"
     state["inputs"]["image"] = {"value": CATALOG, "source": "user"}
     state["inputs"].pop("model_free")
-    assert endpoint_extras.fields_for(state) == {}  # only a model-free run gets these keys
+    extras = endpoint_extras.fields_for(state)  # a catalog run gets the family keys only
+    assert extras["family"] == "llm" and "model_free" not in extras and "model_source" not in extras
 
 
 # --- the startup clock, the visit cap, the edge back to wait_ready ----------------------------

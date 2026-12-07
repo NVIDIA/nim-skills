@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import families
 import modelsource
 import nd_common as nd
 import nd_contract
@@ -57,9 +58,27 @@ docker run inputs (required: image; a model-free image also needs model_path and
   env                extra non-secret environment, {NAME: value} (default: none)
   extra_args         engine arguments after the image, e.g. "--max-num-seqs 64" (default: none)
   confirm_remote_code  yes only after the user agreed to --trust-remote-code (model-free)
-  run_as_host_user   add -u "$(id -u):0" so the cache stays writable (default true)
-  restart            docker restart policy (default unless-stopped; model-free on-failure:3);
-                     on-failure:N takes N from 1 to 10
+  run_as_host_user   add -u "$(id -u):0" so the cache stays writable (default true; a NeMo
+                     Retriever gets -u "$(id -u)" and a BioNeMo NIM none: its image user runs)
+  restart            docker restart policy (default unless-stopped; model-free and non-LLM
+                     NIMs on-failure:3); on-failure:N takes N from 1 to 10
+  family             llm | vlm | embedding | reranking | bionemo | other (default: the select
+                     file, the image labels and name; shown in the approval summary)
+  weights_dir        host folder that holds the model files of a NeMo Retriever NIM, mounted
+                     read-only at /model (embedding: files under DIR/embed, reranking: DIR);
+                     with it no credential is asked
+  output_dir         host folder a BioNeMo NIM writes results to (Boltz-2 only), mounted at
+                     /opt/nim/output
+  engine_model_name  NIM_ENGINE_MODEL_NAME: the model a native NeMo Retriever serves, e.g.
+                     nvidia/Nemotron-3.5-Embed-1B-BF16 (the image holds none)
+  precision          NIM_ENGINE_PRECISION of a native NeMo Retriever, e.g. fp16
+  bind_address       127.0.0.1 (default for a non-LLM NIM: its API has no authentication) or
+                     0.0.0.0 (every interface; the summary says so); a chat NIM publishes on
+                     every interface unless you set 127.0.0.1
+  cache_mode         private (default) | world_writable: only a BioNeMo NIM that cannot write to
+                     a private cache folder needs the second; the summary says so
+  download_provider  hf | ngc: NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER of a native NeMo Retriever
+                     (nothing sets it by default)
 Credential values are never read from the run or written to the script; export them first.
 """
 _CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -142,8 +161,8 @@ def default_inputs(
     container = inputs.get("container_port")
     if image:
         recorded = (previous or {}).get("image_ports") or {}
-        if recorded.get("for_image") == image:  # reuse the earlier lookup
-            for key in ("container_port", "image_ports"):
+        if recorded.get("for_image") == image:  # reuse the earlier lookup (the family hints too)
+            for key in ("container_port", "image_ports", *HINT_KEYS):
                 entry = (previous or {}).get(key)
                 if entry and entry.get("source") not in (None, "user", "docs"):
                     found[key] = {
@@ -151,6 +170,7 @@ def default_inputs(
                     }
         else:
             res = resolve_container_port(image)
+            found.update(image_hints(image))
             found["image_ports"] = {
                 "value": ",".join(res["ports"]),
                 "source": "image-metadata",
@@ -170,6 +190,27 @@ def default_inputs(
     if resolved:
         found["port"] = {"value": str(resolved), "source": "default"}
     return found
+
+
+HINT_KEYS = ("image_type", "image_protocol", "image_user")
+
+
+def image_hints(image: str) -> dict[str, dict[str, str]]:
+    """The family hints of an image, read with its other metadata (never pulls): the label
+    `com.nvidia.nim.type`, the download protocol label and the image `User`, each as an
+    `image-metadata` entry bound to this image. A hint the image does not carry is absent."""
+    info = inspect_image(image)
+    labels = info.get("labels") or {}
+    values = {
+        "image_type": labels.get("com.nvidia.nim.type"),
+        "image_protocol": labels.get("com.nvidia.nim.model_download_protocol"),
+        "image_user": info.get("user"),
+    }
+    return {
+        key: {"value": str(value), "source": "image-metadata", "for_image": image}
+        for key, value in values.items()
+        if value
+    }
 
 
 def container_name(inputs: dict[str, Any]) -> str:
@@ -228,16 +269,16 @@ def _gpus(value: Any) -> str:
     return shlex.quote('"device=' + ",".join(device.strip() for device in devices) + '"')
 
 
-def _cache_expression(path: str) -> dict[str, str]:
+def _cache_expression(path: str, container: str = CONTAINER_CACHE) -> dict[str, str]:
     """Shell text for the cache dir; `~/` becomes "$HOME/..." so the shell expands it."""
     if path.startswith("~/"):
         rest = path[2:]
         if not _HOME_SAFE.fullmatch(rest):
             raise RenderError('cache_dir must not contain ", $, ` or \\')
-        return {"dir": f'"$HOME/{rest}"', "volume": f'"$HOME/{rest}:{CONTAINER_CACHE}"'}
+        return {"dir": f'"$HOME/{rest}"', "volume": f'"$HOME/{rest}:{container}"'}
     if not path.startswith("/") or ":" in path or any(ord(char) < 32 for char in path):
         raise RenderError("cache_dir must be an absolute path (or start with ~/) without ':'")
-    return {"dir": shlex.quote(path), "volume": shlex.quote(f"{path}:{CONTAINER_CACHE}")}
+    return {"dir": shlex.quote(path), "volume": shlex.quote(f"{path}:{container}")}
 
 
 def _env_pair(variable: str, value: Any) -> str:
@@ -258,12 +299,15 @@ def mounts(inputs: dict[str, Any]) -> list[dict[str, str]]:
 
     The cache entry is first; its `host` is the input string as the user wrote it (`~/...` stays),
     so the catalog goldens do not change. A model-free local source adds the `model` entry: the
-    REAL path of the folder (links resolved), mounted read-only at the same path. The renderer,
-    the validation, the listing step and the approval summary all read this one function."""
+    REAL path of the folder (links resolved), mounted read-only at the same path. A NeMo
+    Retriever, BioNeMo or other NIM takes the container path and default folder of the cache and
+    the roles `weights`, `output` and the row's own from the family plan (real paths). The
+    renderer, the validation, the listing step and the approval summary all read this function."""
+    plan = families.docker_plan(inputs)
     found = [
         {
-            "host": str(inputs.get("cache_dir") or "~/.cache/nim"),
-            "container": CONTAINER_CACHE,
+            "host": str(inputs.get("cache_dir") or (plan["cache_default"] if plan else "~/.cache/nim")),
+            "container": plan["cache_container"] if plan else CONTAINER_CACHE,
             "mode": "rw",
             "role": "cache",
         }
@@ -275,17 +319,36 @@ def mounts(inputs: dict[str, Any]) -> list[dict[str, str]]:
             entry = None
         if entry:
             found.append({**entry, "host": modelsource.real_path(entry["host"])})
+    for role in plan["roles"] if plan else ():
+        host = modelsource.real_path(str(inputs[role["input"]]))
+        found.append({"host": host, "container": role["container"], "mode": role["mode"], "role": role["role"]})
     return found
 
 
-def _restart(inputs: dict[str, Any], model_free: bool) -> str:
+def _restart(inputs: dict[str, Any], model_free: bool, plan: dict[str, Any] | None = None) -> str:
     default = nd_contract.MODEL_FREE_RESTART if model_free else "unless-stopped"
+    if plan:
+        default = plan["restart"]
     restart = str(inputs.get("restart", default))
     if not _RESTART.fullmatch(restart):
         raise RenderError(
             f"restart must be one of {', '.join(RESTART_POLICIES)} (on-failure:N takes N from 1 to 10)"
         )
     return restart
+
+
+def restart_for(inputs: dict[str, Any]) -> str:
+    """The `--restart` policy `render_text` puts in the script for these inputs (the approval
+    summary reads this, so the user approves the policy that runs). Raises RenderError."""
+    plan = families.docker_plan(inputs)
+    return _restart(inputs, is_model_free(inputs.get("image"), inputs), plan)
+
+
+def _guard(mount: dict[str, str]) -> str:
+    """The script line that stops before `docker run` when a mounted folder is gone."""
+    what = {"model": "model folder", "weights": "weights folder", "output": "output folder"}
+    shown = shlex.quote(f"{what.get(mount['role'], 'folder')} missing: {mount['host']}")
+    return f"[ -d {shlex.quote(mount['host'])} ] || {{ echo {shown} >&2; exit 1; }}"
 
 
 def render_text(inputs: dict[str, Any]) -> str:
@@ -297,14 +360,16 @@ def render_text(inputs: dict[str, Any]) -> str:
     port, container_port = whole_number(inputs, "port"), whole_number(inputs, "container_port")
     if port > 65535 or container_port > 65535:
         raise RenderError("port and container_port must be between 1 and 65535")
-    shm = str(inputs.get("shm_size", "16g"))
+    plan = families.docker_plan(inputs)  # None: a catalog LLM or VLM and every model-free run
+    shm = str(inputs.get("shm_size", plan["shm"] if plan else "16g"))
     if not _SHM.fullmatch(shm):
         raise RenderError("shm_size must look like 16g")
     model_free = is_model_free(image, inputs)
-    restart = _restart(inputs, model_free)
+    restart = _restart(inputs, model_free, plan)
     nd_contract.check_inputs(inputs, "docker")  # model-free runs only: source, arguments, env
-    cache_path = str(inputs.get("cache_dir", "~/.cache/nim"))
-    cache = _cache_expression(cache_path)
+    entries = mounts(inputs)
+    cache_path = entries[0]["host"]
+    cache = _cache_expression(cache_path, entries[0]["container"])
     problem = modelsource.mount_problem(cache_path, must_exist=False)
     if problem:
         raise RenderError(f"cache_dir {cache_path!r} cannot be mounted: {problem}")
@@ -312,13 +377,18 @@ def render_text(inputs: dict[str, Any]) -> str:
     pass_hf_token = nd.flag_input(inputs, "pass_hf_token")
     env = [*keys["required"], *keys["optional"]]
     served = inputs.get("served_model_name") or (default_served_name(inputs) if model_free else None)
+    profile = inputs.get("model_profile")
+    if plan and plan["spec"]["profile"] == "none":
+        profile = None  # a NIM that selects its own build has no NIM_MODEL_PROFILE
     for key, variable, value in (
-        ("model_profile", "NIM_MODEL_PROFILE", inputs.get("model_profile")),
+        ("model_profile", "NIM_MODEL_PROFILE", profile),
         ("model_path", "NIM_MODEL_PATH", inputs.get("model_path")),
         ("served_model_name", "NIM_SERVED_MODEL_NAME", served),
     ):
         if value:
             env.append(_env_pair(variable, value))
+    if plan:
+        env += [_env_pair(variable, value) for variable, value in plan["env"]]
     extra_env = (nd_contract.merged_env(inputs) if model_free else inputs.get("env")) or {}
     if not isinstance(extra_env, dict):
         raise RenderError("env must be a mapping of NAME to value")
@@ -329,34 +399,49 @@ def render_text(inputs: dict[str, Any]) -> str:
         f"--gpus {_gpus(inputs.get('gpus'))}",
         f"--shm-size={shm}",
     ]
-    if nd.flag_input(inputs, "run_as_host_user", True):
+    if plan:
+        flags += [f"--ulimit {limit}" for limit in plan["ulimits"]]
+        if plan["user_flag"]:
+            flags.append(f"-u {plan['user_flag']}")
+    elif nd.flag_input(inputs, "run_as_host_user", True):
         flags.append('-u "$(id -u):0"')
     flags += [f"-e {item}" for item in env]
     if keys["any_of"]:
         flags.append('"${KEY_ARGS[@]}"')  # the one name per group that is set, chosen at run time
     flags.append(f"-v {cache['volume']}")
     guards: list[str] = []
-    for mount in mounts(inputs)[1:]:  # the cache is the first entry
+    for mount in entries[1:]:  # the cache is the first entry
         problem = modelsource.mount_problem(mount["host"], must_exist=False)
+        if problem is None and (":" in mount["host"] or any(ord(c) < 32 for c in mount["host"])):
+            problem = "a folder path cannot hold a colon or a control character (it would change the -v spec)"
         if problem:
             raise nd.ModelInputError(
                 "model_source_invalid",
-                f"model_path {mount['container']!r} cannot be mounted: {problem}",
+                f"{mount['container']!r} cannot be mounted: {problem}"
+                if plan
+                else f"model_path {mount['container']!r} cannot be mounted: {problem}",
                 modelsource.SOURCE_FIX,
             )
         spec = shlex.quote(f"{mount['host']}:{mount['container']}:{mount['mode']}")
         flags.append(f"-v {spec}")
-        shown = shlex.quote("model folder missing: " + mount["host"])
-        guards.append(f"[ -d {shlex.quote(mount['host'])} ] || {{ echo {shown} >&2; exit 1; }}")
-    flags += [f"-p {port}:{container_port}", f"--restart {restart}"]
+        guards.append(_guard(mount))
+    chosen = plan["bind"] if plan else families.legacy_bind(inputs)
+    bind = f"{chosen}:" if chosen else ""
+    flags += [f"-p {bind}{port}:{container_port}", f"--restart {restart}"]
     flags.append(shlex.quote(image))
     flags += [shlex.quote(arg) for arg in nd.parse_extra_args(inputs.get("extra_args"))]
+    provider_set = any(f"{families.PROVIDER_ENV}=" in item for item in env)  # the user chose one: it stays
     names = keys["required"] or keys["optional"] or [n for group in keys["any_of"] for n in group][:1]
     note = (
         f"# {names[0]} is read from your environment; its value is never written to this file."
         if names
         else "# This run passes no credential."
     )
+    if keys["any_of"] and not (keys["required"] or keys["optional"]):
+        listed = " or ".join(keys["any_of"][0])
+        note = f"# {listed} is read from your environment (the first one set is passed); no value is written here."
+        if "NGC_API_KEY" in keys["any_of"][0] and not provider_set:
+            note += f"\n# NGC_API_KEY alone also sets {families.PROVIDER_ENV}=ngc, so the weights come from NGC."
     lines = [
         "#!/usr/bin/env bash",
         f"# Rendered by nim-deploy for run {inputs.get('run_id', '')}. Starts one NIM container.",
@@ -369,15 +454,22 @@ def render_text(inputs: dict[str, Any]) -> str:
         lines.append("KEY_ARGS=()")
         for group in keys["any_of"]:
             listed = " ".join(group)
+            # the NIM downloads from Hugging Face unless told otherwise: an NGC key alone selects NGC
+            ngc = (
+                f' [ "$key" != NGC_API_KEY ] || KEY_ARGS+=(-e {families.PROVIDER_ENV}=ngc);'
+                if "NGC_API_KEY" in group and not provider_set
+                else ""
+            )
             lines.append('found=""')
             lines.append(
-                f'for key in {listed}; do if [ -n "${{!key:-}}" ]; then KEY_ARGS+=(-e "$key"); '
+                f'for key in {listed}; do if [ -n "${{!key:-}}" ]; then KEY_ARGS+=(-e "$key");{ngc} '
                 'found=1; break; fi; done'
             )
             lines.append(f'[ -n "$found" ] || {{ echo "export one of: {listed}" >&2; exit 1; }}')
-    if pass_hf_token:
+    if pass_hf_token and "HF_TOKEN" in env:  # a family that names HF_TOKEN in an any_of group picks it there
         lines.append(': "${HF_TOKEN:?export HF_TOKEN before running this script}"')
-    lines += [f"mkdir -p {cache['dir']}", *guards, "docker run -d \\"]
+    make = f"mkdir -m {plan['mkdir_mode']} -p" if plan and plan["mkdir_mode"] else "mkdir -p"
+    lines += [f"{make} {cache['dir']}", *guards, "docker run -d \\"]
     lines += [f"  {flag} \\" for flag in flags[:-1]]
     lines.append(f"  {flags[-1]}")
     return "\n".join(lines) + "\n"

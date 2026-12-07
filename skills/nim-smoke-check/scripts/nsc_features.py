@@ -13,7 +13,11 @@ module:
     case is ignored and ".", "-" and "_" count as the same character;
   - reads the parser flags of the image default and of the deployment (tier_b), never keeping
     the raw NIM_PASSTHROUGH_ARGS text;
-  - decides, per check, "test" or "not_applicable" with a reason code and the sources (decide).
+  - decides, per check, "test" or "not_applicable" with a reason code and the sources (decide);
+  - tells the kind of a NIM (kind_of: llm, vlm, embedding, reranking, bionemo or other) and loads
+    the second table, family_features.json, with the documented request of each non-chat kind
+    (load_family_table, validate_family_table, match_family). A NIM that does not serve chat
+    never gets a chat check: those entries are not_applicable (not_chat_nim).
 
 A plan (decide) is {"record", "name", "status", "kind", "override", "generation", "backend",
 "model_free", "reviewed", "checks": [entry, ...] in CHECKS order, "warnings"}. An entry is
@@ -47,8 +51,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nsc_common as nsc
+import nsc_families as nfam
 
 TABLE = Path(__file__).resolve().with_name("model_features.json")
+FAMILY_TABLE = Path(__file__).resolve().with_name("family_features.json")
 SCHEMA_VERSION = 1
 MAX_TABLE_BYTES = 4_000_000
 
@@ -58,26 +64,45 @@ CHECKS = (
 )
 EXTENDED_CHECKS = ("tools_stream", "tools_parallel", "tools_none")
 DEFAULT_CHECKS = tuple(check for check in CHECKS if check not in EXTENDED_CHECKS)
+# The checks of the kinds that do not serve chat: each sends the documented request of its kind
+# (references/families.md). They are a separate tuple so CHECKS, DEFAULT_CHECKS and
+# EXTENDED_CHECKS, the chat checks, stay as they are; ALL_CHECKS is what a --checks id is
+# validated against.
+FAMILY_CHECKS = ("embed_query", "embed_passage", "embed_dimension", "embed_batch", "rank_order",
+                 "rank_batch", "bio_predict")
+ALL_CHECKS = CHECKS + FAMILY_CHECKS
+KIND_CHECKS = {
+    "embedding": ("embed_query", "embed_passage", "embed_dimension", "embed_batch"),
+    "reranking": ("rank_order", "rank_batch"),
+    "bionemo": ("bio_predict",),
+}
+# What a non-chat kind shows as not_applicable (not_chat_nim) in its plan: the default chat set
+# without the checks every kind has.
+CHAT_ONLY_CHECKS = tuple(check for check in DEFAULT_CHECKS
+                         if check not in ("health", "models", "concurrency"))
 TOOL_CHECKS = ("tools", "tools_stream", "tools_parallel", "tools_none")
 REASONING_CHECKS = ("reasoning_on", "reasoning_off", "reasoning_off_stream")
 FEATURES = ("tools", "tools_parallel", "reasoning", "image")  # what --documented FEATURE=URL names
 
 # The reason codes of a plan entry (references/checks.md lists them with the check reasons).
 TEST_REASONS = ("core_check", "engine_feature", "documented", "documented_conflict",
-                "documented_by_agent")
+                "documented_by_agent", "family_check")
 NOT_APPLICABLE_REASONS = (
     "hosted_no_health_route", "out_of_scope", "no_capability_record", "not_documented",
     "not_documented_for_model", "not_a_reasoning_model", "always_on", "no_documented_switch",
     "no_prefilled_think_block", "reasoning_not_detectable", "text_only_model",
     "text_only_profile", "information_only", "pipeline_parallel_unsupported",
-    "not_enabled_in_deployment",
+    "not_enabled_in_deployment", "not_chat_nim", "not_this_kind", "no_family_record",
+    "bio_long_running",
 )
 # What the tools checks report on vLLM's 400 "no tool parser" answer.
 PARSER_MISSING_REASONS = ("parser_not_enabled", "parser_dropped_by_override",
                           "not_enabled_in_deployment")
 
 STATUSES = ("supported", "eos", "out_of_scope")
-KINDS = ("llm", "vlm")
+CHAT_KINDS = ("llm", "vlm")  # the kinds of model_features.json
+FAMILY_KINDS = ("embedding", "reranking", "bionemo")  # the kinds of family_features.json
+KINDS = (*CHAT_KINDS, *FAMILY_KINDS, "other")
 BACKENDS = ("vllm", "sglang", "either", None)
 REASONING_DEFAULTS = ("none", "on", "off", "always", "prompt", "unknown")
 DOCUMENTED = ("yes", "no", "unknown", "conflict")
@@ -265,6 +290,453 @@ def generation_of(version: str | None) -> str | None:
         return None
     major = int(match.group(1))
     return f"{major}.x" if major in (1, 2) else None
+
+
+# --- the kind of a NIM ----------------------------------------------------------------------
+
+# Name markers by kind; the first group with a hit wins (references/families.md). A marker is a
+# name part, or several joined by "-"; a marker made of letters also matches the same word
+# followed only by digits (embed1, evo2). A model-free image is never named.
+NAME_MARKERS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("nvclip", "cosmos-embed"), "other"),
+    (("rerank", "rerankqa", "reranker"), "reranking"),
+    (("embed", "embedqa", "embedding", "bge"), "embedding"),
+    (("evo", "alphafold", "openfold", "proteinmpnn", "proteina", "rfdiffusion", "rfd4", "boltz",
+      "diffdock", "msa-search", "genmol", "molmim", "esm"), "bionemo"),
+    (("vl", "vision", "cosmos-reason", "omni", "multimodal"), "vlm"),
+    (("asr", "tts", "nmt", "parakeet", "canary", "whisper", "magpie", "fastpitch", "hifigan",
+      "chatterbox", "transcribe", "voicechat", "bnr", "audio2face", "studio-voice",
+      "active-speaker", "eye-contact", "riva-translate-1", "gliner", "semantic-split",
+      "jailbreak", "ocr", "paddleocr", "yolox", "tesseract", "detection", "detect",
+      "page-elements", "graphic-elements", "table-structure", "body-pose", "relighting",
+      "harmonizer", "vsr", "vista3d", "maisi", "flux", "image", "stable-diffusion", "trellis",
+      "wan", "generator", "predict", "transfer", "alchemi", "fourcastnet", "corrdiff", "domino",
+      "kumo", "cuopt", "mace", "genos", "rdt"), "other"),
+)
+
+
+NAME_MAX_CHARS = 256
+
+
+def _name_parts(text: str) -> list[str]:
+    return [part for part in re.split(r"[-_./\s]+", text.lower()) if part]
+
+
+def _same_word(word: str, part: str) -> bool:
+    return part == word or (word.isalpha() and part.startswith(word) and part[len(word):].isdigit())
+
+
+def name_kind(text: object) -> str | None:
+    """The kind a repository path or a served id names (NAME_MARKERS), or None. Only the first
+    NAME_MAX_CHARS characters are read: a served id comes from the endpoint, and a very long
+    one would otherwise cost the scan of every marker over every part."""
+    if not isinstance(text, str):
+        return None
+    parts = _name_parts(text[:NAME_MAX_CHARS])
+    for markers, kind in NAME_MARKERS:
+        for marker in markers:
+            words = marker.split("-")
+            for start in range(len(parts) - len(words) + 1):
+                if all(_same_word(word, parts[start + offset])
+                       for offset, word in enumerate(words)):
+                    return kind
+    return None
+
+
+def image_path(image: str | None) -> str | None:
+    """`registry/nim/TEAM/REPO:TAG@digest` -> `nim/TEAM/REPO`: no registry host, tag or digest
+    (a first segment with a dot or a colon, or localhost, is a host). None for no image."""
+    if not isinstance(image, str) or not image.strip():
+        return None
+    text = image.strip().split("@", 1)[0]
+    first, _, rest = text.partition("/")
+    if rest and ("." in first or ":" in first or first == "localhost"):
+        text = rest
+    head, _, last = text.rpartition("/")
+    leaf = last.split(":", 1)[0]
+    return f"{head}/{leaf}" if head else leaf
+
+
+def image_name_text(image: str | None) -> str | None:
+    """The text of an image that names its kind: `nim/TEAM/REPO` for an NGC image (the path
+    starts with nim/), the repository leaf for any other path. A mirror's own folders
+    (`myorg/image-tools/llama-3.1-8b`) are not the NIM's name, so a word in them (image) does
+    not give a chat NIM the kind of a vision NIM."""
+    path = image_path(image)
+    if path is None or path.startswith("nim/"):
+        return path
+    return path.rsplit("/", 1)[-1]
+
+
+PROBE_ROUTES = ("/v1/chat/completions", "/v1/embeddings", "/v1/ranking")  # decide a kind
+PROBE_PREFIX = "/biology/"  # any route under it shows BioNeMo
+
+
+def probe_routes(paths: Iterable[Any], limit: int) -> list[str]:
+    """The routes of a GET /openapi.json document to keep as probe evidence: those that
+    kind_from_probes decides on (PROBE_ROUTES, and the first route under /biology/) are looked
+    up in the whole document first, then the others fill the list up to `limit` in document
+    order. A long document cannot hide the chat route behind the first `limit` keys."""
+    every = [path for path in paths if isinstance(path, str)]
+    decisive = [path for path in PROBE_ROUTES if path in every]
+    decisive += [path for path in every if path.startswith(PROBE_PREFIX)][:1]
+    rest = [path for path in every if path not in decisive]
+    return [*decisive, *rest][:max(limit, len(decisive))]
+
+
+HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+
+
+def probe_operations(paths: Mapping[Any, Any]) -> dict[str, list[str]]:
+    """The HTTP methods (lower case) that a GET /openapi.json document gives each of the
+    PROBE_ROUTES: {route: methods}, with no methods for an empty path item (OpenAPI allows
+    one). Only the routes the document lists are in the result."""
+    found: dict[str, list[str]] = {}
+    for path in PROBE_ROUTES:
+        if path in paths:
+            item = paths[path]
+            found[path] = sorted(key.lower() for key in item
+                                 if isinstance(key, str) and key.lower() in HTTP_METHODS
+                                 ) if isinstance(item, Mapping) else []
+    return found
+
+
+def kind_from_probes(probes: Mapping[str, Any] | None) -> str | None:
+    """The kind two read-only probes show, or None: the routes of GET /openapi.json
+    (/v1/embeddings, /v1/ranking, a /biology/ route), or a /v1/models answer in the
+    available_models shape, which no chat NIM gives. A probe only keeps chat checks from being
+    sent to a NIM that has no chat route; it never makes a check apply (the run plans only
+    health and models, and --kind confirms the kind). A NIM whose routes include
+    /v1/chat/completions is not named by the other routes it lists (an OpenAI-compatible
+    server lists /v1/embeddings too): the kind stays unknown and the route guard applies.
+    `openapi_ops` (probe_operations) tells which of those routes the document gives a POST: an
+    advertised chat POST decides first, but a chat path item with no POST (GET only, or empty)
+    does not hide an advertised POST of /v1/embeddings or /v1/ranking. Without operations, or
+    when no route has a POST, the route names decide as they did."""
+    if not isinstance(probes, Mapping):
+        return None
+    paths = [path for path in probes.get("openapi_paths") or [] if isinstance(path, str)]
+    ops = probes.get("openapi_ops")
+    ops = ops if isinstance(ops, Mapping) else {}
+
+    def posted(path: str) -> bool:
+        methods = ops.get(path)
+        return path in paths and isinstance(methods, (list, tuple)) and "post" in methods
+
+    if posted("/v1/chat/completions"):
+        return None
+    if posted("/v1/embeddings"):
+        return "embedding"
+    if posted("/v1/ranking"):
+        return "reranking"
+    if "/v1/chat/completions" in paths:
+        return None
+    if "/v1/embeddings" in paths:
+        return "embedding"
+    if "/v1/ranking" in paths:
+        return "reranking"
+    if any(path.startswith("/biology/") for path in paths):
+        return "bionemo"
+    if probes.get("models_shape") == "available_models":
+        return "other"
+    return None
+
+
+def kind_of(
+    image: str | None = None,
+    served_id: str | None = None,
+    record_kind: str | None = None,
+    user: str | None = None,
+    probes: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    """(kind, how) of a target: the first hit of --kind (`user`; a value that is not a kind is
+    `other`), the kind of the matched record (`record`), the name of the image's repository and
+    then the served id (`name`), what the probes show (`probe`), else llm (`default`). A
+    model-free image is decided first and is never named: llm, or vlm when the record of its
+    served model says so."""
+    if user is not None:
+        return (user if user in KINDS else "other"), "user"
+    if model_free_image(image):
+        return ("vlm", "record") if record_kind == "vlm" else ("llm", "default")
+    if record_kind in KINDS:
+        return str(record_kind), "record"
+    for text in (image_name_text(image), served_id):
+        found = name_kind(text)
+        if found:
+            return found, "name"
+    found = kind_from_probes(probes)
+    if found:
+        return found, "probe"
+    return "llm", "default"
+
+
+def kinds_conflict(user: str | None, record_kind: str | None) -> bool:
+    """Whether --kind contradicts the kind of the matched record: another kind, unless both
+    kinds chat (a user who says vlm of a text record gets the record's text-only answer)."""
+    if user is None or record_kind is None or user == record_kind:
+        return False
+    return not (user in CHAT_KINDS and record_kind in CHAT_KINDS)
+
+
+def default_checks(kind: str | None = None) -> tuple[str, ...]:
+    """The checks a run plans for `kind`: the chat set for llm, vlm and an unknown kind (it is
+    DEFAULT_CHECKS, byte for byte), health, models, the kind's own checks and concurrency for
+    embedding, reranking and bionemo, health and models for other."""
+    if kind in FAMILY_KINDS:
+        return ("health", "models", *KIND_CHECKS[kind], "concurrency")
+    if kind == "other":
+        return ("health", "models")
+    return DEFAULT_CHECKS
+
+
+def plan_checks(kind: str | None = None) -> tuple[str, ...]:
+    """Every check a plan can show for `kind`, in plan order: the chat checks for llm, vlm and
+    an unknown kind (CHECKS); for embedding, reranking and bionemo health, models, the kind's
+    checks, concurrency, then the chat checks, which are not_applicable there (not_chat_nim)."""
+    if kind in FAMILY_KINDS:
+        return (*default_checks(kind), *CHAT_ONLY_CHECKS, *EXTENDED_CHECKS)
+    return CHECKS
+
+
+# --- the family table -----------------------------------------------------------------------
+
+FAMILY_SCHEMA_VERSION = 1
+FAMILY_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+FAMILY_ROUTE = re.compile(r"/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+FAMILY_PATH_STEP = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*")
+FAMILY_VERIFIED = ("run", "docs")
+FAMILY_EXPECT_KEYS = ("ok_field", "required", "numbers")
+FAMILY_PATHS = {"embedding": nfam.EMBED_PATH, "reranking": nfam.RANK_PATH}
+MAX_FAMILY_TIMEOUT = 420
+
+
+def _check_route(where: str, path: object, kind: str) -> None:
+    if not isinstance(path, str) or not FAMILY_ROUTE.fullmatch(path) or any(
+            step in (".", "..") for step in path.split("/")):
+        raise _invalid(where, "path must be a plain route such as /v1/embeddings: letters, "
+                       "digits, . _ - and /, no // and no . or .. step, no scheme or host")
+    if kind in FAMILY_PATHS and path != FAMILY_PATHS[kind]:
+        raise _invalid(where, f"the path of a {kind} record is {FAMILY_PATHS[kind]}")
+    if kind == "bionemo" and path in (nfam.EMBED_PATH, nfam.RANK_PATH, "/v1/chat/completions"):
+        raise _invalid(where, "a bionemo record names the route of its own NIM")
+
+
+def _check_request_body(where: str, body: object, kind: str, path: str) -> None:
+    if not isinstance(body, dict) or not body:
+        raise _invalid(where, "request must be the documented JSON body")
+    for key in body:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key):
+            raise _invalid(where, f"request key {key!r} is not a plain name")
+        if key in nfam.NEVER_SEND:
+            raise _invalid(where, f"request key {key!r} is never sent")
+        if kind in FAMILY_PATHS and key not in nfam.FAMILY_FIELDS[path]:
+            raise _invalid(where, f"request key {key!r} is not a field of {path}")
+    if kind in FAMILY_PATHS and body.get("model") != nfam.MODEL_PLACEHOLDER:
+        raise _invalid(where, f"request.model must be {nfam.MODEL_PLACEHOLDER!r}: the served id "
+                       "is put there at run time")
+    if kind == "bionemo" and "model" in body:
+        raise _invalid(where, "a BioNeMo request has no model field")
+
+
+def _check_expect(where: str, expect: object) -> None:
+    if not isinstance(expect, dict) or any(key not in FAMILY_EXPECT_KEYS for key in expect):
+        raise _invalid(where, f"expect holds {', '.join(FAMILY_EXPECT_KEYS)}")
+    marks = expect.get("ok_field", {})
+    if not isinstance(marks, dict) or any(
+            not isinstance(name, str) or not isinstance(value, (str, bool, int))
+            for name, value in marks.items()):
+        raise _invalid(where, "ok_field maps a key to the value it has on success")
+    for key in ("required", "numbers"):
+        paths = expect.get(key, [])
+        if not isinstance(paths, list) or any(
+                not isinstance(item, str) or not FAMILY_PATH_STEP.fullmatch(item)
+                for item in paths):
+            raise _invalid(where, f"{key} is a list of dotted paths such as structures.0.format")
+    if not (expect.get("required") or expect.get("numbers") or marks):
+        raise _invalid(where, "expect must name at least one thing the answer holds")
+
+
+def _check_family_record(index: int, record: object) -> str:
+    if not isinstance(record, dict):
+        raise _invalid(f"records[{index}]", "a record must be an object")
+    rid = record.get("id")
+    if not isinstance(rid, str) or not FAMILY_ID.fullmatch(rid):
+        raise _invalid(f"records[{index}]", "id must be lower-case letters, digits, . and -")
+    where = f"family record {rid}"
+    kind = record.get("kind")
+    if kind not in FAMILY_KINDS:
+        raise _invalid(where, f"kind must be one of {', '.join(FAMILY_KINDS)}")
+    if not isinstance(record.get("name"), str) or not record["name"].strip():
+        raise _invalid(where, "name is missing")
+    if record.get("verified") not in FAMILY_VERIFIED:
+        raise _invalid(where, f"verified must be one of {', '.join(FAMILY_VERIFIED)}")
+    generic = record.get("generic", False)
+    if not isinstance(generic, bool):
+        raise _invalid(where, "generic must be true or false")
+    match = record.get("match")
+    if generic:
+        if match is not None or kind == "bionemo":
+            raise _invalid(where, "a generic record is for embedding or reranking and has no match")
+    else:
+        if not isinstance(match, dict):
+            raise _invalid(where, "match must be an object")
+        for key in ("repos", "served_ids"):
+            values = match.get(key, [])
+            if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
+                raise _invalid(where, f"match.{key} must be a list of ids")
+        if any(not repo.startswith("nim/") or repo.count("/") != 2
+               for repo in match.get("repos", [])):
+            raise _invalid(where, "match.repos entries look like nim/TEAM/REPO")
+        _check_patterns(f"{where}.match.patterns", match.get("patterns", []))
+        if not (match.get("repos") or match.get("served_ids") or match.get("patterns")):
+            raise _invalid(where, "match needs a repo, a served id or a pattern")
+    path = record.get("path")
+    if generic or kind == "bionemo" or path is not None:
+        _check_route(f"{where}.path", path, kind)
+    if generic or kind == "bionemo" or "request" in record:
+        _check_request_body(f"{where}.request", record.get("request"),
+                            kind, str(path or FAMILY_PATHS.get(kind)))
+    timeout = record.get("timeout_s")
+    if (generic or kind == "bionemo" or timeout is not None) and (
+            not isinstance(timeout, int) or isinstance(timeout, bool)
+            or not 1 <= timeout <= MAX_FAMILY_TIMEOUT):
+        raise _invalid(where, f"timeout_s must be an integer from 1 to {MAX_FAMILY_TIMEOUT}")
+    if kind == "bionemo":
+        _check_expect(f"{where}.expect", record.get("expect"))
+    elif "expect" in record:
+        raise _invalid(where, "only a bionemo record has expect")
+    dims = record.get("dimensions", {})
+    if not isinstance(dims, dict) or (dims and kind != "embedding") or any(
+            not isinstance(key, str) or key != normalize_id(key) or not isinstance(value, int)
+            or isinstance(value, bool) or value < 1 for key, value in dims.items()):
+        raise _invalid(where, "dimensions maps a lower-case served id to its documented "
+                       "dimension (embedding records only)")
+    relevant = record.get("relevant_index")
+    if relevant is not None and (kind != "reranking" or not isinstance(relevant, int)
+                                 or isinstance(relevant, bool) or relevant < 0):
+        raise _invalid(where, "relevant_index is the index of the passage that answers the "
+                       "request's query (reranking records only)")
+    sources = record.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise _invalid(where, "a record needs at least one quoted source")
+    _check_sources(f"{where}.sources", sources)
+    return rid
+
+
+def validate_family_table(table: object) -> dict[str, Any]:
+    """The family table when it is valid; else ScriptError features_table_invalid (exit 3).
+    Its records have another shape than model_features.json (a documented request, the answer
+    to expect, a timeout, a route), so it has its own validator, which reuses the source and
+    pattern rules."""
+    if not isinstance(table, dict):
+        raise _invalid("family table", "the top level must be an object")
+    if table.get("schema_version") != FAMILY_SCHEMA_VERSION:
+        raise _invalid("family table", f"schema_version must be {FAMILY_SCHEMA_VERSION}")
+    if not isinstance(table.get("reviewed"), str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}", table["reviewed"]):
+        raise _invalid("family table", "reviewed must be a date, YYYY-MM-DD")
+    records = table.get("records")
+    if not isinstance(records, list) or not records:
+        raise _invalid("family table", "records must be a non-empty list")
+    seen: set[str] = set()
+    generic: set[str] = set()
+    owners: dict[str, str] = {}
+    for index, record in enumerate(records):
+        rid = _check_family_record(index, record)
+        if rid in seen:
+            raise _invalid(f"family record {rid}", "the id is used twice")
+        seen.add(rid)
+        if record.get("generic"):
+            if record["kind"] in generic:
+                raise _invalid(f"family record {rid}", "a kind has one generic record")
+            generic.add(record["kind"])
+        for exact in _exact_ids(record):
+            if owners.setdefault(exact, rid) != rid:
+                raise _invalid(f"family record {rid}", f"{exact} also belongs to {owners[exact]}")
+    for kind in ("embedding", "reranking"):
+        if kind not in generic:
+            raise _invalid("family table", f"the {kind} kind needs a generic record")
+    return table
+
+
+def load_family_table(path: Path = FAMILY_TABLE) -> dict[str, Any]:
+    """Read and validate family_features.json; ScriptError features_table_invalid (exit 3) when
+    it cannot be read or is not valid."""
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(MAX_TABLE_BYTES + 1)
+    except OSError as exc:
+        raise _invalid(str(path), f"cannot read it: {exc.strerror}") from exc
+    if len(raw) > MAX_TABLE_BYTES:
+        raise _invalid(str(path), f"larger than {MAX_TABLE_BYTES:,} bytes")
+    try:
+        table = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise _invalid(str(path), f"not valid JSON ({exc})") from exc
+    return validate_family_table(table)
+
+
+_DEFAULT_FAMILY_TABLE: dict[str, Any] | None = None
+
+
+def default_family_table() -> dict[str, Any]:
+    """The shipped family table, loaded and validated once per process."""
+    global _DEFAULT_FAMILY_TABLE
+    if _DEFAULT_FAMILY_TABLE is None:
+        _DEFAULT_FAMILY_TABLE = load_family_table(FAMILY_TABLE)
+    return _DEFAULT_FAMILY_TABLE
+
+
+def _resolved_family(table: Mapping[str, Any], record: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of a record with what it leaves out (the request, the route, the timeout) taken
+    from the generic record of its kind."""
+    out = copy.deepcopy(dict(record))
+    base = next((item for item in table["records"]
+                 if item.get("generic") and item["kind"] == record["kind"]), None)
+    for key in ("path", "request", "timeout_s", "relevant_index"):
+        if key not in out and base is not None and key in base:
+            out[key] = copy.deepcopy(base[key])
+    return out
+
+
+def match_family(
+    table: Mapping[str, Any],
+    *,
+    kind: str | None = None,
+    image: str | None = None,
+    served_id: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """(record, how) of a NIM of a non-chat kind. how: "image", "image_pattern", "served_id",
+    "served_id_pattern", "generic" (no NIM record matches; the generic record of an embedding
+    or reranking `kind`) or "none" (record None: a bionemo NIM without a record, or another
+    kind). The NIM records are tried by the image's NGC repository, then by the served id,
+    whatever `kind` is; the record comes back with the request, route and timeout of its
+    kind's generic record when it has none of its own."""
+    rid = resource_id(image)
+    records = [dict(item) for item in table["records"] if not item.get("generic")]
+    if rid:
+        found, how = _find(records, normalize_id(rid)[4:])
+        if found is not None:
+            return _resolved_family(table, found), "image" if how == "exact" else "image_pattern"
+    if isinstance(served_id, str) and served_id.strip():
+        found, how = _find(records, normalize_id(served_id))
+        if found is not None:
+            label = "served_id" if how == "exact" else "served_id_pattern"
+            return _resolved_family(table, found), label
+    if kind in ("embedding", "reranking"):
+        base = next(item for item in table["records"]
+                    if item.get("generic") and item["kind"] == kind)
+        return _resolved_family(table, base), "generic"
+    return None, "none"
+
+
+def documented_dimension(record: Mapping[str, Any] | None, served_id: str | None) -> int | None:
+    """The embedding dimension the record documents for the served id, or None."""
+    if record is None or not isinstance(served_id, str):
+        return None
+    value = (record.get("dimensions") or {}).get(normalize_id(served_id))
+    return value if isinstance(value, int) else None
+
 
 
 # --- loading and validation ---------------------------------------------------------------
@@ -518,8 +990,8 @@ def _check_feature_objects(where: str, record: Mapping[str, Any], partial: bool)
         _check_issues(f"{where}.known_issues", record["known_issues"])
     if record.get("status") not in (*STATUSES, None) or (not partial and "status" not in record):
         raise _invalid(where, f"status must be one of {', '.join(STATUSES)}")
-    if record.get("kind") not in (*KINDS, None) or (not partial and "kind" not in record):
-        raise _invalid(where, f"kind must be one of {', '.join(KINDS)}")
+    if record.get("kind") not in (*CHAT_KINDS, None) or (not partial and "kind" not in record):
+        raise _invalid(where, f"kind must be one of {', '.join(CHAT_KINDS)}")
     if record.get("backend") not in BACKENDS:
         raise _invalid(where, "backend must be vllm, sglang, either or null")
 
@@ -1195,8 +1667,12 @@ class _Context:
         hosted: bool,
         image: str | None = None,
         model_free: bool = False,
+        kind: str | None = None,
+        family_record: Mapping[str, Any] | None = None,
     ) -> None:
         self.record = record
+        self.kind = kind
+        self.family_record = family_record
         self.model_free = bool(model_free)
         self.target_image = image if isinstance(image, str) and image.strip() else None
         self.own_image = own_image(record, self.target_image)
@@ -1716,28 +2192,129 @@ def _decide_core(ctx: _Context, check: str) -> dict[str, Any]:
                   known_issues=issues)
 
 
+DOCS_RECORD_WARNING = ("The request of this record is taken from the NIM's public page, not "
+                       "run by the authors of this skill.")
+NO_FAMILY_RECORD_WARNING = (
+    "No record of the family table matches this {kind} NIM, so its own checks do not run (only "
+    "health and models). Ask the user for the page that documents one prediction request of "
+    "this NIM; this skill sends no request that no source documents."
+)
+BIONEMO_IMAGE_HINT = " or pass --image IMAGE (the nim-deploy run records it)"
+BIONEMO_NO_IMAGE_MESSAGE = (
+    "No record documents a request for this NIM, so none is sent. Ask the user for the page "
+    "that documents one request of this NIM" + BIONEMO_IMAGE_HINT + "."
+)
+OTHER_KIND_WARNING = (
+    "This NIM is of kind other (speech, vision or another API this skill has no documented "
+    "request for): only health and models run, and no chat request is sent."
+)
+FAMILY_KIND_WARNING = {
+    "probe": "The kind of this NIM comes from a probe, not from its image or a record, so only "
+             "health and models run and no request of its own API is sent: pass --kind to "
+             "confirm the kind and run its checks.",
+}
+
+
+def _family_sources(record: Mapping[str, Any] | None) -> list[str]:
+    return _urls((record or {}).get("sources"))
+
+
+def _decide_family(ctx: _Context, check: str) -> dict[str, Any]:
+    """The plan entry of one check for a NIM that does not serve chat. A chat check is
+    not_applicable (not_chat_nim); a check of another kind not_this_kind; a check of this kind
+    is tested from the record's documented request, or not_applicable without one."""
+    kind, record = ctx.kind, ctx.family_record
+    sources = _family_sources(record)
+    if check in ("health", "models"):
+        return _entry(check, "test", "core_check", sources=sources or ctx.engine_sources(check))
+    if kind == "other":
+        return _entry(check, "not_applicable", "not_this_kind", sources=sources)
+    if check in CHAT_ONLY_CHECKS or check in EXTENDED_CHECKS:
+        return _entry(check, "not_applicable", "not_chat_nim", sources=sources)
+    if check not in FAMILY_CHECKS and check != "concurrency":
+        return _entry(check, "not_applicable", "not_this_kind", sources=sources)
+    if check in FAMILY_CHECKS and check not in KIND_CHECKS.get(kind, ()):
+        return _entry(check, "not_applicable", "not_this_kind", sources=sources)
+    if check == "concurrency" and kind == "bionemo":
+        return _entry(check, "not_applicable", "bio_long_running", sources=sources)
+    if record is None:
+        if kind == "bionemo" and not ctx.target_image:
+            return _entry(check, "not_applicable", "no_family_record",
+                          message=BIONEMO_NO_IMAGE_MESSAGE)
+        return _entry(check, "not_applicable", "no_family_record")
+    warnings = [DOCS_RECORD_WARNING] if record.get("verified") == "docs" else []
+    request: dict[str, Any] = {
+        "kind": kind, "record": record.get("id"), "path": record.get("path"),
+        "timeout_s": record.get("timeout_s"), "verified": record.get("verified"),
+    }
+    if check == "concurrency":
+        request["family"] = True
+        request["concurrency"] = 4
+    if kind == "bionemo":
+        request.update(body=copy.deepcopy(record.get("request")),
+                       expect=copy.deepcopy(record.get("expect")))
+    else:
+        request["body"] = copy.deepcopy(record.get("request"))
+    if kind == "reranking":
+        request["relevant_index"] = record.get("relevant_index")
+    if check == "embed_dimension":
+        request["dimension"] = None  # the check reads it for the served id (documented_dimension)
+        if not record.get("dimensions"):
+            return _entry(check, "not_applicable", "not_documented", sources=sources,
+                          warnings=warnings)
+        request["dimensions"] = copy.deepcopy(record["dimensions"])
+    return _entry(check, "test", "family_check", sources=sources, request=request,
+                  warnings=warnings)
+
+
 def select_checks(
     checks: Iterable[str] | None = None,
     skip: Iterable[str] | None = None,
     extended: bool = False,
+    kind: str | None = None,
+    any_kind: bool = False,
 ) -> tuple[str, ...]:
-    """The checks to plan, in CHECKS order: `checks` (default DEFAULT_CHECKS, plus
-    EXTENDED_CHECKS with `extended`) minus `skip`. ScriptError bad_input for an unknown id."""
-    wanted = list(checks) if checks is not None else [
-        *DEFAULT_CHECKS, *(EXTENDED_CHECKS if extended else ())
-    ]
-    if extended and checks is not None:
-        wanted += list(EXTENDED_CHECKS)
+    """The checks to plan, in plan order: `checks` (default default_checks(kind), which is
+    DEFAULT_CHECKS for llm, vlm and no kind, plus EXTENDED_CHECKS with `extended`) minus
+    `skip`. For llm, vlm and no kind the order is CHECKS; for a family kind it is plan_checks.
+    ScriptError bad_input for an unknown id, and for a family check of another kind: a chat NIM
+    has none, and a kind has only its own. `any_kind` accepts every id of ALL_CHECKS, for a run
+    that does not know the kind yet (it checks again when it does)."""
+    if checks is None:
+        wanted = list(default_checks(kind))
+        if kind in FAMILY_KINDS:  # the chat checks are shown, not_applicable (not_chat_nim)
+            wanted += CHAT_ONLY_CHECKS
+        if extended and kind != "other":
+            wanted += EXTENDED_CHECKS
+    else:
+        wanted = list(checks)
+        if extended:
+            wanted += list(EXTENDED_CHECKS)
     dropped = list(skip or [])
-    unknown = sorted({name for name in [*wanted, *dropped] if name not in CHECKS})
+    unknown = sorted({name for name in [*wanted, *dropped] if name not in ALL_CHECKS})
     if unknown:
         raise nsc.ScriptError(
             "bad_input",
             f"unknown check id: {', '.join(unknown)}",
-            f"Use check ids from: {', '.join(CHECKS)}",
+            f"Use check ids from: {', '.join(ALL_CHECKS)}",
             nsc.EXIT_INPUT,
         )
-    return tuple(name for name in CHECKS if name in wanted and name not in dropped)
+    if not any_kind:
+        own = KIND_CHECKS.get(kind or "", ())
+        foreign = sorted({name for name in [*wanted, *dropped]
+                          if name in FAMILY_CHECKS and name not in own})
+        if foreign:
+            what = f"a NIM of kind {kind}" if kind in FAMILY_KINDS else "a chat NIM"
+            raise nsc.ScriptError(
+                "bad_input",
+                f"check {', '.join(foreign)} does not apply to {what}",
+                "Use check ids of this kind: "
+                + ", ".join(plan_checks(kind) if kind in FAMILY_KINDS else CHECKS)
+                + "; pass --kind when the NIM is of another kind",
+                nsc.EXIT_INPUT,
+            )
+    order = plan_checks(kind) if kind in FAMILY_KINDS else ALL_CHECKS
+    return tuple(name for name in order if name in wanted and name not in dropped)
 
 
 def _matched_text(how: str | None) -> str:
@@ -1752,7 +2329,7 @@ def _matched_text(how: str | None) -> str:
 def decide(
     record: Mapping[str, Any] | None,
     *,
-    checks: Iterable[str] = DEFAULT_CHECKS,
+    checks: Iterable[str] | None = None,
     hosted: bool = False,
     documented: Mapping[str, str] | None = None,
     switches: Mapping[str, Mapping[str, Any]] | None = None,
@@ -1763,11 +2340,15 @@ def decide(
     table: Mapping[str, Any] | None = None,
     image: str | None = None,
     model_free: bool = False,
+    kind: str | None = None,
+    probes: Mapping[str, Any] | None = None,
+    family_record: Mapping[str, Any] | None = None,
     matched_by: str | None = None,
 ) -> dict[str, Any]:
     """The test plan for a resolved record (from match) or None (no capability record).
 
-    checks: the check ids to plan (any order; the plan follows CHECKS).
+    checks: the check ids to plan (any order; the plan follows CHECKS); None: DEFAULT_CHECKS, or
+    the default checks of a non-chat `kind`.
     hosted: the hosted API (no health route).
     documented: {"tools" | "tools_parallel" | "reasoning" | "image": url} from --documented.
     switches: {"on": switch, "off": switch} from --reasoning-on / --reasoning-off (parse_switch).
@@ -1785,13 +2366,16 @@ def decide(
     matched_by: match()'s `how`, so the model-free warning says how the record was found
     (--family, the image, or the model id; None says the model id).
     """
-    selected = select_checks(checks)
+    selected = select_checks(checks, kind=kind)
+    family_mode = kind in FAMILY_KINDS or kind == "other"
     source_table = table if table is not None else default_table()
     # The repository name of the image decides (the one rule of model_free_image), so a caller
     # that passes the image needs no second flag; model_free=True is for a caller that knows.
     model_free = bool(model_free) or model_free_image(image)
     ctx = _Context(record, source_table, documented, switches, generation, backend, profile,
-                   signals, hosted, image, model_free)
+                   signals, hosted, image, model_free, kind, family_record)
+    if family_mode:
+        return _family_plan(ctx, selected, probes, source_table)
     if ctx.model_free and not hosted:
         ctx.warnings.append(
             MODEL_FREE_WARNING.format(name=record.get("name") or record.get("id"),
@@ -1842,13 +2426,50 @@ def decide(
         "record": (record or {}).get("id"),
         "name": (record or {}).get("name"),
         "status": (record or {}).get("status"),
-        "kind": (record or {}).get("kind"),
+        "kind": kind or (record or {}).get("kind"),
         "override": (record or {}).get("override"),
         "generation": ctx.generation,
         "backend": ctx.backend,
         "model_free": ctx.model_free,
         "reviewed": source_table.get("reviewed"),
         "checks": entries,
+        "warnings": list(dict.fromkeys(ctx.warnings)),
+    }
+
+
+def _family_plan(ctx: _Context, selected: tuple[str, ...], probes: Mapping[str, Any] | None,
+                 source_table: Mapping[str, Any]) -> dict[str, Any]:
+    """The plan of a NIM of a kind that does not serve chat (decide): no chat request is ever
+    planned for it."""
+    kind, record = ctx.kind, ctx.family_record
+    if kind == "other":
+        ctx.warnings.append(OTHER_KIND_WARNING)
+    elif record is None:
+        text = NO_FAMILY_RECORD_WARNING.format(kind=kind)
+        if kind == "bionemo" and not ctx.target_image:  # a BioNeMo NIM has no generic record
+            text = text.replace(" of this NIM; this skill", " of this NIM" + BIONEMO_IMAGE_HINT
+                                + "; this skill", 1)
+        ctx.warnings.append(text)
+    if isinstance(probes, Mapping) and probes.get("models_shape") == "available_models":
+        ctx.warnings.append(
+            "/v1/models answers with an available_models list, which a chat NIM does not give, "
+            "so no chat request is sent; pass --kind when you know the kind of this NIM."
+        )
+    if ctx.model_free:
+        ctx.warnings.append("This NIM runs a model-free image, which serves chat: pass --kind "
+                            "only for a checkpoint that is not a chat model.")
+    reviewed = (default_family_table() if record is not None else source_table).get("reviewed")
+    return {
+        "record": (record or {}).get("id"),
+        "name": (record or {}).get("name"),
+        "status": None,
+        "kind": kind,
+        "override": None,
+        "generation": ctx.generation,
+        "backend": ctx.backend,
+        "model_free": ctx.model_free,
+        "reviewed": reviewed,
+        "checks": [_decide_family(ctx, check) for check in selected],
         "warnings": list(dict.fromkeys(ctx.warnings)),
     }
 
@@ -1874,10 +2495,23 @@ def summary(table: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def family_summary(table: Mapping[str, Any]) -> dict[str, Any]:
+    """Counts and ids of a validated family table, for --check and the features command."""
+    records = table["records"]
+    return {
+        "schema_version": table["schema_version"],
+        "reviewed": table["reviewed"],
+        "records": len(records),
+        "ids": [record["id"] for record in records],
+        "kinds": sorted({record["kind"] for record in records}),
+        "docs_only": [r["id"] for r in records if r["verified"] == "docs"],
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = nsc.JsonArgumentParser(
         description="The model-feature table of nim-smoke-check; import it. --check validates "
-        "scripts/model_features.json.",
+        "scripts/model_features.json and scripts/family_features.json.",
         epilog="Example: python3 scripts/nsc_features.py --check",
     )
     parser.add_argument(
@@ -1886,13 +2520,16 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not args.check:
         nsc.emit(True, "library", "done", {
-            "note": "import this module; run it with --check to validate model_features.json"
+            "note": "import this module; run it with --check to validate model_features.json "
+                    "and family_features.json"
         })
     try:
         table = load_table(TABLE)
+        family_table = load_family_table(FAMILY_TABLE)
     except nsc.ScriptError as exc:
         nsc.emit(False, "invalid", "fix_errors", exc.facts, [exc.as_error()], exc.exit_code)
-    nsc.emit(True, "valid", "done", summary(table))
+    facts = {**summary(table), "family_table": family_summary(family_table)}
+    nsc.emit(True, "valid", "done", facts)
 
 
 if __name__ == "__main__":

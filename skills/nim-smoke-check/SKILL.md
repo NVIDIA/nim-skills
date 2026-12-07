@@ -1,6 +1,6 @@
 ---
 name: nim-smoke-check
-description: "Tests which features of a running NVIDIA NIM LLM or VLM work, local, Kubernetes or hosted: health, chat, streaming, tools, reasoning, JSON schema, images, concurrency. Use when asked to smoke test or smoke check a NIM or its URL, or why a feature fails (before a restart or fix), or after a deploy."
+description: "Smoke tests a running NVIDIA NIM: chat, streaming, tools, reasoning, JSON schema, images and concurrency of an LLM or VLM, or the documented request of an embedding, reranking or BioNeMo NIM. Local, Kubernetes or hosted. Use to smoke test a NIM or its URL, after a deploy, or when a feature fails."
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -11,6 +11,9 @@ metadata:
     - tool-calling
     - reasoning
     - vlm
+    - embedding
+    - reranking
+    - bionemo
 ---
 
 # NIM smoke check
@@ -33,11 +36,11 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 `SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 -I "<SKILL_DIR>/scripts/X.py"` with the real folder (`-I`: no `PYTHON*` variable or user site folder can load code into the script; `references/security.md`); `references/` is under it too. Stay in the project root; never `cd` into the skill folder. The script prints one JSON object; follow its `next` and each `errors[].fix`.
 
 ## When not to use
-- Deploying, restarting or reconfiguring a NIM, or one that does not start or is not ready: `nim-deploy`. Its `verify.py smoke` is one chat request that shows a new NIM answers; it is part of the deploy, not this check. "Deploy it, then smoke test it": `nim-deploy` deploys, then this skill tests the features.
+- Deploying, restarting or reconfiguring a NIM, or one that does not start or is not ready: `nim-deploy`. Its `verify.py smoke` is one documented request that shows a new NIM answers; it is part of the deploy, not this check. "Deploy it, then smoke test it": `nim-deploy` deploys, then this skill tests the features.
 - Latency, throughput, a load test or accuracy: `nim-benchmark`.
 - Tuning runtime settings for a workload: `nim-tune`.
 - Choosing a model, image or profile: `nim-select`.
-- Embedding, reranking or speech NIMs: not supported in this version; say so.
+- Speech, computer vision and other NIM types: not supported; say so.
 
 ## Inputs
 | name | required | how to get | ask if missing |
@@ -46,7 +49,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | context, namespace | Kubernetes | the user; never the current context | "Which kube context and namespace?" |
 | model | no | the script reads `/v1/models`; with several base models it stops and lists them; with LoRA adapters it tests the base model unless `--model` names an adapter | "Which served model should I test: A or B?" |
 | key variable | hosted, or a gateway with a key | the user: the NAME of a variable holding the key; always pass it as `--api-key-env NAME`, also `--api-key-env NVIDIA_API_KEY` for `https://integrate.api.nvidia.com` (plain http is refused) | "Which environment variable holds the key? Set it with `read -rs NAME && export NAME`, which keeps it out of your shell history; do not paste it here." |
-| image | NIM 1.x behind a URL; a Hugging Face id (`ORG/NAME`) behind a URL | the script reads it from Docker or Kubernetes; for a plain URL, `--image` sharpens the match, and on NIM 1.x it decides whether tool calling is on by default: when a warning says the 1.x image is not known, ask and rerun with `--image`; a served id `ORG/NAME` may be a model-free NIM, where `--image` decides whether a missing tool parser is a setting (a mismatch with the image found is warned) | "Which image does the NIM run (nvcr.io/nim/TEAM/REPO:TAG)?" |
+| kind | no | the script reads it from the record, the image or the served name; pass `--kind embedding\|reranking\|bionemo\|vlm\|llm` when it cannot, or the user says | "Is this an embedding, reranking or BioNeMo NIM?" |
+| image | NIM 1.x behind a URL; a Hugging Face id (`ORG/NAME`) behind a URL; a BioNeMo NIM behind a URL | the script reads it from Docker or Kubernetes; for a plain URL, `--image` sharpens the match, and on NIM 1.x it decides whether tool calling is on by default: when a warning says the 1.x image is not known, ask and rerun with `--image`; a served id `ORG/NAME` may be a model-free NIM, where `--image` decides whether a missing tool parser is a setting (a mismatch with the image found is warned) | "Which image does the NIM run (nvcr.io/nim/TEAM/REPO:TAG)?" |
 | documentation link | a feature the table does not document | the user (`--documented FEATURE=URL`; reasoning also `--reasoning-on` and `--reasoning-off` with the documented switch) | "Which page documents <feature> for this model?" |
 | full set | no | the user asks for everything: `--extended` | no |
 
@@ -56,8 +60,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. Other codes: On failure |
 | preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | show `facts.plan`, then run | as run |
 | report | Show `facts.results` as a table with five columns: check, result, reason, evidence file, sources (each result's `sources`: the docs that made the check apply, or not apply; passes too). Then each `not_applicable` with its reason, each `fail` with its `hint`, `facts.warnings` and the report path `facts.report` | done | - |
-| hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed | done | - |
-| features | `scripts/nimsmoke.py features --model ID`: what the table documents for a model and why, offline | answer from it | - |
+| hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features (a kind with no checks run, `other` or no record, is up, not tested) and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed. State `not_tested` (no check passed or failed): say nothing was tested, not that the NIM is up or passed | done | - |
+| features | `scripts/nimsmoke.py features --model ID` (add `--kind K` for a kind): what the tables document and the plan, offline | answer from it | - |
 | resume | `scripts/nimsmoke.py report DIR`: a finished run again, after context loss | report | - |
 
 ## What the checks do
@@ -73,6 +77,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | json_schema | `response_format` with a small JSON schema | the answer parses and matches |
 | image | one tiny PNG, and the same text with no image | an answer, and more prompt tokens with the image |
 | concurrency | 4 chats at once (`--concurrency`, at most 8; at most 4 on the hosted API) | all answer |
+| embedding, reranking, BioNeMo | the kind's own documented request, never a chat; see `references/families.md` | the documented answer |
 
 `--extended` adds a streamed tool call, parallel tool calls and `tool_choice: none`. Requests, reasons and sources: `references/checks.md`.
 
@@ -86,7 +91,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but this deployment has it off), `parser_dropped_by_override` (a user `NIM_PASSTHROUGH_ARGS` replaced the image's value that enabled it), `not_enabled_in_deployment` (opt-in for this model; or nothing shows whether the image turns it on, and then a warning says so and names a deployment `NIM_PASSTHROUGH_ARGS` without parser flags as the likely cause when there is one: never call that case opt-in). The fix is a server argument from the hint, made with `nim-deploy`.
 
 ## On failure
-1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 ask the user, 4 the endpoint or a tool failed (or `checks_failed`), 5 refused, 130 interrupted. A run that stops early still writes the checks that ran: show `facts.report`. A stop while the script finds the model to test (`model_ambiguous`, `no_models`, or `endpoint_unreachable` on `/v1/models`) writes nothing and has no report.
+1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 ask the user, 4 the endpoint or a tool failed (or `checks_failed`), 5 refused, 130 interrupted. A run that stops early still writes the checks that ran: show `facts.report`. A stop while the script finds the model to test (`model_ambiguous`, `no_models`, or `endpoint_unreachable` on `/v1/models`) writes nothing and has no report. A failed `models` counts only when it was selected; a check that needs the id is `not_run`.
 2. Act on the code:
 
 | code | do |
@@ -126,11 +131,13 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | Narrowing the run to the feature the user named (`--checks`) | Run the default set and report the named feature first; `--checks` or `--skip` only when the user asks to leave checks out |
 | `NIM_ENABLE_AUTO_TOOL_CHOICE` as the fix on a NIM 2.x | The hint: 2.x takes `--enable-auto-tool-choice --tool-call-parser P` as server arguments |
 | On a model-free NIM (`vllm-model-free-nim`, `sglang-model-free-nim`), calling a missing tool parser a failure when the script did not | When the script gives `not_enabled_in_deployment` (the deployment evidence shows neither an image parser default nor a dropped one), it is a server argument the user chooses: report it with the hint and hand the restart to `nim-deploy`. A `fail` the script gave from that evidence (`parser_dropped_by_override`, `parser_not_enabled`) stays a fail (`references/model-features.md`) |
+| Reporting chat, stream or tools as failed on an embedding, reranking or BioNeMo NIM | `not_chat_nim`: the script plans the kind's own checks, and sends no chat request |
 | Writing a pasted key to a header file, or asking the user to paste it again | The user exports it; `--api-key-env NAME`; suggest rotating a pasted key |
 | A second run over the first run's evidence | Each run writes its own folder; give `--out` only a new folder (a used one is refused before any request) |
 
 ## References
 - Read `references/checks.md` when explaining a result, a reason code, a hint, or what a check sent.
+- Read `references/families.md` for an embedding, reranking or BioNeMo NIM: routes, checks, reasons, sources.
 - Read `references/model-features.md` when a feature is `not_applicable` and the user disagrees, or to add a model with `--documented`.
 - Read `references/access.md` for Docker, Kubernetes or hosted access, TLS, keys and the port-forward.
 - Read `references/security.md` when the user asks where requests go, what runs or what is written.
