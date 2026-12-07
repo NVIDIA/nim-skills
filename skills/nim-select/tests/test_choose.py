@@ -519,3 +519,57 @@ def test_an_image_without_the_profile_asked_for_is_passed_over_and_named() -> No
         "with the id asked for (--profile))"
     )
     assert choose.pick([lacking]) is None
+
+
+# --- a family that publishes one GPU-agnostic profile ------------------------------------------
+
+
+def boltz2_images() -> list[dict[str, Any]]:
+    """boltz2 on an H100 NVL: the newest image's one profile is GPU-agnostic and the GPU is not on
+    its tested list; an older image lists a profile built for the GPU."""
+    untested = ["gpu_not_tested", "vram_not_recorded"]
+    return [
+        item("1.10.0", "newest", "unknown", tier="agnostic", reasons=untested),
+        item("1.9.0", "older", None, metadata="not_published"),
+        item("1.8.0", "older", "unknown", tier="direct", reasons=["vram_not_recorded"]),
+    ]
+
+
+def test_prefer_newest_keeps_the_newest_unknown_image() -> None:
+    checked = boltz2_images()
+    assert choose.pick(checked) == 2  # the default: the later image built for the GPU confirms more
+    assert choose.pick(checked, prefer_newest=True) == 0
+    assert choose.pick([item("a", "newest", None), item("b", "older", "unknown")], prefer_newest=True) == 1
+    assert choose.pick([item("a", "newest", "unknown"), item("b", "older", "fits")], prefer_newest=True) == 1
+
+
+def test_pick_default_is_unchanged() -> None:
+    """Without prefer_newest `pick` is what it was: same answer positionally and by keyword."""
+    checked = boltz2_images()
+    assert choose.pick(checked) == choose.pick(checked, prefer_newest=False) == 2
+    with pytest.raises(TypeError):
+        choose.pick(checked, True)  # type: ignore[misc]  # keyword only
+
+
+def test_boltz2_on_h100_nvl_picks_1_10_0_and_not_1_8_0() -> None:
+    """The whole command on the recorded answers (1.10.0: one profile with a tested list;
+    1.8.0: twenty profiles named per GPU, one for the H100 NVL, read on 2026-12-07)."""
+    from ns_testkit import boltz2_routes, fixture, serve
+
+    with serve(boltz2_routes()) as ngc:
+        code, payload = run_cli(
+            "nimselect.py", "select", "mit/boltz2", "--env", str(fixture("env-host.json")),
+            env={"TEST_NGC_BASE": ngc.base},
+        )  # fmt: skip
+    facts = payload["facts"]
+    assert code == 0 and facts["image"] == "nvcr.io/nim/mit/boltz2:1.10.0"
+    by_tag = {entry["tag"]: entry for entry in facts["images_considered"]}
+    assert by_tag["1.8.0"]["tier"] == "direct"  # the older image does have a profile for the GPU
+    assert by_tag["1.10.0"]["tier"] == "agnostic" and by_tag["1.9.0"]["metadata"] == "not_published"
+
+
+def test_reason_of_a_newest_single_profile_image() -> None:
+    checked = boltz2_images()
+    assert choose.reason(checked, 0) == "newest version: no image is confirmed to fit and this one comes first"
+    # the older image taken instead says why it was taken, as before
+    assert "leaves fewer checks open than that of 1.10.0" in choose.reason(checked, 2)

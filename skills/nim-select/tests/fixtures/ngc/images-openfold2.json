@@ -1,0 +1,335 @@
+{
+ "images": [
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:5bbb83e8d19705e6c94ad70f22f18457e6ba6d505224e79c5b507d902cb5b0ac",
+   "size": 12088217226,
+   "tag": "2.7.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:5bbb83e8d19705e6c94ad70f22f18457e6ba6d505224e79c5b507d902cb5b0ac",
+   "size": 12088217226,
+   "tag": "2.7"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:5bbb83e8d19705e6c94ad70f22f18457e6ba6d505224e79c5b507d902cb5b0ac",
+   "size": 12088217226,
+   "tag": "latest"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:5bbb83e8d19705e6c94ad70f22f18457e6ba6d505224e79c5b507d902cb5b0ac",
+   "size": 12088217226,
+   "tag": "2"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:10bf7a9fd8a075e748ac3eb976158a85bd90d143b4f43deb530beea5a342ac74",
+   "size": 12141670324,
+   "tag": "2.6"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:10bf7a9fd8a075e748ac3eb976158a85bd90d143b4f43deb530beea5a342ac74",
+   "size": 12141670324,
+   "tag": "2.6.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:fc64916731fee39e124225829dca78e80ec24fe1891be47057d0d69209b93ab4",
+   "size": 11279033798,
+   "tag": "2.5"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:fc64916731fee39e124225829dca78e80ec24fe1891be47057d0d69209b93ab4",
+   "size": 11279033798,
+   "tag": "2.5.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:56594bb2e2a5618d997b1f18c28dc33c4dcc1f9f30b3d93d69bcbc1e3ad8910c",
+   "size": 14368928577,
+   "tag": "2.4"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:56594bb2e2a5618d997b1f18c28dc33c4dcc1f9f30b3d93d69bcbc1e3ad8910c",
+   "size": 14368928577,
+   "tag": "2.4.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:02f6ed980c809e28e2064f8e912fa2b41a2b56a04b22e393c3f9fd579359fd36",
+   "size": 14331114907,
+   "tag": "2.3.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:02f6ed980c809e28e2064f8e912fa2b41a2b56a04b22e393c3f9fd579359fd36",
+   "size": 14331114907,
+   "tag": "2.3"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:4ed8fe06cb2ba09973e3434066a93f84ebd6679b1922aec7f0cd61893c5a7c52",
+   "size": 26952038960,
+   "tag": "2.2"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:4ed8fe06cb2ba09973e3434066a93f84ebd6679b1922aec7f0cd61893c5a7c52",
+   "size": 26952038960,
+   "tag": "2.2.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:dc3304310c9ac33d39afd6a0d7cb5603e2a8b5c468ac36ba3eb8c059f3b1e60e",
+   "size": 26948832134,
+   "tag": "2.1"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:dc3304310c9ac33d39afd6a0d7cb5603e2a8b5c468ac36ba3eb8c059f3b1e60e",
+   "size": 26948832134,
+   "tag": "2.1.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:15b28694734846888e68e16be243764e71e3f2889d5b35c7315c56503e8fa03c",
+   "size": 38682530373,
+   "tag": "2.0.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:15b28694734846888e68e16be243764e71e3f2889d5b35c7315c56503e8fa03c",
+   "size": 38682530373,
+   "tag": "2.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:88d8cee49cfa857109bf1e2c8f9f2e1e4b30eba80880cdc75d8e876d1153b691",
+   "size": 33462566222,
+   "tag": "1.2"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:88d8cee49cfa857109bf1e2c8f9f2e1e4b30eba80880cdc75d8e876d1153b691",
+   "size": 33462566222,
+   "tag": "1.2.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:88d8cee49cfa857109bf1e2c8f9f2e1e4b30eba80880cdc75d8e876d1153b691",
+   "size": 33462566222,
+   "tag": "1"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:2a4ec2ae7f86634fd9cb4edd1133ae376a96a0919c5cec7c1d0016705529305e",
+   "size": 44381655799,
+   "tag": "1.1.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:2a4ec2ae7f86634fd9cb4edd1133ae376a96a0919c5cec7c1d0016705529305e",
+   "size": 44381655799,
+   "tag": "1.1"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:1a0f849a6bdf5c8d86f188db76bdc0c0e6e752da9d66658ff7fc83f2106facce",
+   "size": 12461172708,
+   "tag": "1.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:1a0f849a6bdf5c8d86f188db76bdc0c0e6e752da9d66658ff7fc83f2106facce",
+   "size": 12461172708,
+   "tag": "1.0.0"
+  }
+ ]
+}

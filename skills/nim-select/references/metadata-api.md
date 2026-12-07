@@ -47,6 +47,9 @@ Coverage is partial, and an image's age does not predict it. Older NIMs were bac
 136 of 167 LLM and VLM repositories had metadata at their newest tag. Most documents carry no
 `min_vram_per_device_gb` (32 of the 136 have it on any profile), so `unknown` with
 `vram_not_recorded` is common.
+On 2026-12-07, of the 23 NeMo Retriever embedding, reranking and BioNeMo documents read, none
+carries `min_vram_per_device_gb`, and of 11 vision-language documents two do. A native NeMo
+Retriever 2.x image publishes no metadata at all (HTTP 404): see `families.md`.
 
 ## No metadata: the fallback
 `no_metadata` (exit 3) means the API publishes no profiles for the image: for fit, the tag checked;
