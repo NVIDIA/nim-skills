@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ import nb_accuracy  # noqa: E402
 import nb_common  # noqa: E402
 import nb_loadgen  # noqa: E402
 import nb_native  # noqa: E402
+import nb_suites  # noqa: E402
 from _family_fakes import FakeNim  # noqa: E402
 
 FAMILY_OF = {
@@ -124,6 +127,110 @@ def test_validity_gates_fail_on_nan_wrong_dimension_count(embed: str, gate: str,
     assert "gates.json" in problems[0]["fix"]
     assert gates(tmp_path, "embed_pairs")[gate] is False
     assert not (tmp_path / "embed_pairs" / "scores.json").exists()  # a failed gate is not a low score
+
+
+@pytest.mark.parametrize("embed", ["duplicate_index", "missing_index"])
+def test_an_embedding_answer_must_carry_each_index_once(embed: str, tmp_path: Path) -> None:
+    """A repeated or absent index, with the right count of finite vectors, is not scored."""
+    with FakeNim("embedding", embed=embed) as fake:
+        summary, problems = run(tmp_path, fake.url, "embed_pairs")
+    assert summary is None and [p["code"] for p in problems] == ["quality_gate_failed"]
+    assert "index" in problems[0]["message"] and "gates.json" in problems[0]["fix"]
+    assert gates(tmp_path, "embed_pairs")["permutation"] is False
+    assert not (tmp_path / "embed_pairs" / "scores.json").exists()
+
+
+def test_a_shuffled_embedding_answer_with_every_index_is_paired_by_index(tmp_path: Path) -> None:
+    with FakeNim("embedding", embed="fact") as plain, FakeNim("embedding", embed="shuffled") as shuffled:
+        straight, _ = run(tmp_path / "a", plain.url, "embed_retrieval")
+        mixed, problems = run(tmp_path / "b", shuffled.url, "embed_retrieval")
+    assert not problems and mixed is not None and straight is not None
+    assert mixed["score"] == straight["score"] == 100.0
+    assert gates(tmp_path / "b", "embed_retrieval")["permutation"] is True
+
+
+def test_embeddings_of_checks_the_indexes_before_it_sorts() -> None:
+    def row(i: Any, v: float) -> dict[str, Any]:
+        return {"index": i, "embedding": [v]}
+
+    assert nb_native.embeddings_of({"data": [row(1, 1.0), row(0, 0.0)]}) == [[0.0], [1.0]]
+    assert nb_native.embeddings_of({"data": [{"embedding": [5.0]}, {"embedding": [6.0]}]}) == [[5.0], [6.0]]
+    assert nb_native.embeddings_of({"data": []}) == []
+    assert nb_native.embeddings_of({"data": "no"}) is None
+    for bad in (
+        [row(0, 0.0), row(0, 1.0)],  # a repeat, and index 1 missing
+        [row(0, 0.0), row(2, 1.0)],  # a gap
+        [row(1, 0.0), row(2, 1.0)],  # not from 0
+        [row(0, 0.0), {"embedding": [1.0]}],  # some rows carry no index
+        [row(0, 0.0), row("1", 1.0)],  # an index that is no integer
+    ):
+        with pytest.raises(ValueError, match="index"):
+            nb_native.embeddings_of({"data": bad})
+
+
+class BigReply(dict):  # type: ignore[type-arg]
+    """A decoded reply that counts how many are alive at once, standing for a large body."""
+
+    alive = peak = 0
+    lock = threading.Lock()
+
+    def __init__(self, doc: dict[str, Any]) -> None:
+        super().__init__(doc)
+        with BigReply.lock:
+            BigReply.alive += 1
+            BigReply.peak = max(BigReply.peak, BigReply.alive)
+
+    def __del__(self) -> None:
+        with BigReply.lock:
+            BigReply.alive -= 1
+
+
+def big_replies(monkeypatch: pytest.MonkeyPatch, make: Any) -> None:
+    BigReply.alive = BigReply.peak = 0
+
+    def post_json(url: str, body: Any, key_env: Any = None, timeout: float = 60.0) -> nb_common.PostResult:
+        return nb_common.PostResult(200, BigReply(make(body)), False, ())
+
+    monkeypatch.setattr(nb_common, "post_json", post_json)
+
+
+def test_many_keeps_only_the_scoring_fields_of_each_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """512 replies of a vision arm are not all held until the last request is answered."""
+    big_replies(monkeypatch, lambda _b: {"choices": [{"message": {"content": "3"}, "finish_reason": "stop"}]})
+    run = nb_native.Run(native_plan("http://127.0.0.1:9", "vlm_synthetic"), 5.0)
+    results = run.many("http://127.0.0.1:9/v1/x", [{"n": i} for i in range(200)], nb_native.answer_reply)
+    gc.collect()
+    assert [r.data for r in results] == [("3", False)] * 200
+    assert BigReply.peak <= nb_native.MAX_THREADS and BigReply.alive == 0
+    kept = run.many("http://127.0.0.1:9/v1/x", [{"n": i} for i in range(20)])  # no reducer: the old behavior
+    assert all(isinstance(r.data, BigReply) for r in kept) and BigReply.alive == 20
+
+
+def test_the_ranking_and_embedding_suites_reduce_replies_and_keep_input_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def rankings(body: dict[str, Any]) -> dict[str, Any]:
+        n = len(body["passages"])
+        return {"rankings": [{"index": i, "logit": float(i)} for i in range(n)], "usage": {}}
+
+    big_replies(monkeypatch, rankings)
+    plan = native_plan("http://127.0.0.1:9", "rerank_top1")
+    run = nb_native.Run(plan, 5.0)
+    top1 = nb_native.run_rerank_top1(plan, run)
+    items = nb_suites.rerank_items(int(plan["limits"]["rerank_top1"]))
+    assert BigReply.peak <= nb_native.MAX_THREADS
+    # logit = index, so the last passage wins: an item scores 1 exactly when its answer is the last one
+    hits = sum(1 for it in items if it["answer"] == len(it["passages"]) - 1)
+    assert top1["score"] == pytest.approx(100.0 * hits / len(items))
+
+    def vectors(body: dict[str, Any]) -> dict[str, Any]:  # an item's text decides its vector
+        return {"data": [{"index": i, "embedding": [float(len(t)), 1.0]} for i, t in enumerate(body["input"])]}
+
+    big_replies(monkeypatch, vectors)
+    texts = [f"text {'x' * i}" for i in range(80)]
+    state: dict[str, Any] = {}
+    out = nb_native.embed(run, texts, "passage", state)
+    assert out == [[float(len(t)), 1.0] for t in texts] and BigReply.peak <= nb_native.MAX_THREADS
 
 
 def test_ranking_gates(tmp_path: Path) -> None:

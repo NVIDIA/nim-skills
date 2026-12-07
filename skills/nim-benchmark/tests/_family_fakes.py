@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import random
+import socketserver
 import sys
 import threading
 import time
@@ -180,6 +181,12 @@ class FakeNim:
         if self.embed == "short_batch":
             vectors = vectors[:-1]
         data = [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)]
+        if self.embed == "shuffled":  # a valid answer: every index once, in another order
+            data.reverse()
+        if self.embed == "duplicate_index":  # the right count, but one index twice and one missing
+            data[-1]["index"] = data[0]["index"]
+        if self.embed == "missing_index":  # the right count, but an index beyond the batch
+            data[-1]["index"] = len(data)
         return {"object": "list", "model": body.get("model"), "data": data}
 
     def ranking(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -334,3 +341,63 @@ def loadgen_pool_sha(model: str) -> str:
     pool = nb_loadgen.pool_for(model)
     assert pool is not None
     return pool.sha256
+
+
+class Dripper:
+    """A server that answers one POST a byte at a time, so no single read ever times out.
+
+    `where` is "body" (the status line and headers at once, then the body) or "headers" (the
+    headers themselves). The 200 answer would be valid JSON if it ever ended: it never does within
+    the test, so only a total deadline can stop the client.
+    """
+
+    def __init__(self, where: str, gap: float = 0.05) -> None:
+        outer = self
+        self.where, self.gap, self.sent = where, gap, 0
+        self.stop = threading.Event()
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                length = 0
+                for line in iter(self.rfile.readline, b"\r\n"):
+                    if line.lower().startswith(b"content-length:"):
+                        length = int(line.split(b":")[1])
+                self.rfile.read(length)
+                head = b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n"
+                tail = b"[" + b"0," * 50000
+                try:
+                    if outer.where == "headers":
+                        for byte in head[:-4] + b"X-Slow: " + b"y" * 1000:
+                            outer.drip(self, bytes([byte]))
+                    else:
+                        self.wfile.write(head)
+                        self.wfile.flush()
+                        for byte in tail:
+                            outer.drip(self, bytes([byte]))
+                except OSError:
+                    pass  # the client closed the connection
+
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def drip(self, handler: socketserver.StreamRequestHandler, data: bytes) -> None:
+        if self.stop.wait(self.gap):
+            raise OSError("test over")
+        handler.wfile.write(data)
+        handler.wfile.flush()
+        self.sent += 1
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}/v1/x"
+
+    def __enter__(self) -> Dripper:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)

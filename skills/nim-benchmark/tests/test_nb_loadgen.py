@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ import nb_common  # noqa: E402
 import nb_loadgen  # noqa: E402
 import nb_perf  # noqa: E402
 import nb_suites  # noqa: E402
-from _family_fakes import FakeNim, request_golden  # noqa: E402
+from _family_fakes import Dripper, FakeNim, request_golden  # noqa: E402
 
 
 def bio_plan(url: str, *, load: int = 2, requests: int = 6, model: str = "openfold2", **changes: Any) -> dict[str, Any]:
@@ -92,6 +93,28 @@ def test_timeout() -> None:
     assert export["status_counts"] == {"timeout": 2} and export["request_error_rate"]["avg"] == 1.0
     assert "request_latency" not in export
     assert nb_loadgen.check_export(export, 2)[0] == "request_errors"
+
+
+def test_a_reply_that_trickles_is_a_timeout_and_join_does_not_wait_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No single read is slow, yet the request ends at request_timeout_s and its worker is done."""
+    monkeypatch.setattr(nb_loadgen, "wait_ready", lambda *_a, **_k: True)  # the health route is not the subject
+    with Dripper("body") as slow:
+        base = slow.url.rsplit("/v1/x", 1)[0]
+        plan = bio_plan(base, load=2, requests=2, request_timeout_s=0.5)
+        started = time.monotonic()
+        export = run(plan)
+        took = time.monotonic() - started
+    assert export["status_counts"] == {"timeout": 2} and export["request_error_rate"]["avg"] == 1.0
+    assert took < 5  # the warm-up and one round of two workers: about 1 s; never the 5,000 s of the body
+
+
+def test_send_one_gives_up_on_a_trickling_reply_at_its_deadline() -> None:
+    pool = nb_loadgen.pool_for("openfold2")
+    assert pool is not None
+    for where in ("body", "headers"):
+        with Dripper(where) as slow:
+            sample = nb_loadgen.send_one(slow.url, pool.bodies[0], None, 0.5, pool.nim)
+        assert sample.outcome == "timeout" and 0.4 <= sample.seconds < 1.5, (where, sample)
 
 
 def test_bad_json_is_loadgen_bad_response() -> None:

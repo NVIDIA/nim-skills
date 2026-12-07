@@ -23,8 +23,11 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -132,13 +135,16 @@ def plan_id(plan: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json(plan).encode()).hexdigest()[:12]
 
 
+CANDIDATE_KEYS = ("endpoint", "model", "key_env")
+
+
 def approved_plan_ok(plan: dict[str, Any], approved: str | None) -> bool:
     """Whether a plan that is about to send load is the one whose id the user approved.
 
     The id is recomputed from the plan itself, so a plan changed after approval, or called with no
     approved id, fails. The baseline side of one approved plan points at another endpoint: it
-    carries `candidate` (the endpoint, model and key variable the id was made with), and its own
-    endpoint, model and key variable must be the baseline named in the plan.
+    carries `candidate` (exactly the endpoint, model and key variable the id was made with, and
+    nothing else), and its own endpoint, model and key variable must be the baseline named in the plan.
     """
     if not approved or not isinstance(plan, dict):
         return False
@@ -154,7 +160,10 @@ def approved_plan_ok(plan: dict[str, Any], approved: str | None) -> bool:
         )
         if not same:
             return False
-        core = {**core, **plan["candidate"]}
+        candidate = plan["candidate"]
+        if not isinstance(candidate, dict) or set(candidate) != set(CANDIDATE_KEYS):
+            return False  # anything else in it would change the plan the id is made from
+        core = {**core, **candidate}
     return plan_id(core) == approved
 
 
@@ -393,11 +402,102 @@ def _checked_url(url: str) -> urllib.parse.SplitResult:
     return parts
 
 
-def _opener(parts: urllib.parse.SplitResult) -> urllib.request.OpenerDirector:
+class _Deadline:
+    """The total time one request may take, from its first byte sent to its last byte read.
+
+    A socket timeout bounds each blocking call, so a reply that trickles never trips it. This
+    watchdog shuts down the connection's socket when the time is up; the blocked read returns at
+    once, and `check` then turns what it saw into a TimeoutError.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.end = time.monotonic() + seconds
+        self.expired = False
+        self.socks: list[socket.socket] = []
+        self.lock = threading.Lock()
+        self.timer = threading.Timer(max(seconds, 0.0), self.expire)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def watch(self, sock: socket.socket) -> None:
+        with self.lock:
+            self.socks.append(sock)
+            late = self.expired
+        if late:
+            self.close(sock)
+            raise TimeoutError("the request ran past its total time limit")
+
+    def expire(self) -> None:
+        with self.lock:
+            self.expired = True
+            socks = list(self.socks)
+        for sock in socks:
+            self.close(sock)
+
+    @staticmethod
+    def close(sock: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)  # wakes a read blocked in another thread
+        with contextlib.suppress(OSError):
+            sock.close()
+
+    def check(self) -> None:
+        if self.expired or time.monotonic() >= self.end:
+            raise TimeoutError("the request ran past its total time limit")
+
+    def stop(self) -> None:
+        self.timer.cancel()
+
+
+class _WatchedHTTP(http.client.HTTPConnection):
+    deadline: _Deadline
+
+    def connect(self) -> None:
+        super().connect()
+        self.deadline.watch(self.sock)
+
+
+class _WatchedHTTPS(http.client.HTTPSConnection):
+    deadline: _Deadline
+
+    def connect(self) -> None:
+        super().connect()
+        self.deadline.watch(self.sock)
+
+
+def _opener(parts: urllib.parse.SplitResult, deadline: _Deadline | None = None) -> urllib.request.OpenerDirector:
     handlers: list[Any] = [_NoRedirect()]
     if is_loopback(parts.hostname or ""):
         handlers.append(urllib.request.ProxyHandler({}))  # a proxy must never see local traffic
+    if deadline is not None:
+        handlers += [_http_handler(deadline), _https_handler(deadline)]
     return urllib.request.build_opener(*handlers)
+
+
+def _http_handler(deadline: _Deadline) -> urllib.request.HTTPHandler:
+    def connection(host: str, **kwargs: Any) -> _WatchedHTTP:
+        conn = _WatchedHTTP(host, **kwargs)
+        conn.deadline = deadline
+        return conn
+
+    class Handler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(connection, req)
+
+    return Handler()
+
+
+def _https_handler(deadline: _Deadline) -> urllib.request.HTTPSHandler:
+    def connection(host: str, **kwargs: Any) -> _WatchedHTTPS:
+        conn = _WatchedHTTPS(host, **kwargs)
+        conn.deadline = deadline
+        return conn
+
+    class Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(connection, req, context=self._context)
+
+    return Handler()
 
 
 def _field_names(raw: bytes) -> tuple[str, ...]:
@@ -418,19 +518,48 @@ def _field_names(raw: bytes) -> tuple[str, ...]:
     return tuple(sorted({n for n in names if FIELD_NAME.match(n)})[:8])
 
 
+READ_CHUNK = 64 * 1024
+
+
+def _read(reply: Any, limit: int, deadline: _Deadline) -> bytes:
+    """At most `limit` bytes of a reply, read in chunks; the deadline is checked between them."""
+    chunks: list[bytes] = []
+    size = 0
+    while size < limit:
+        deadline.check()
+        chunk = reply.read(min(READ_CHUNK, limit - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    deadline.check()  # a connection shut down at the deadline reads as an early end
+    return b"".join(chunks)
+
+
 def _send(
     request: urllib.request.Request, parts: urllib.parse.SplitResult, timeout: float
 ) -> tuple[int, bytes]:
-    """Open a request without following redirects. An HTTP status is an answer, not an exception."""
+    """Open a request without following redirects. An HTTP status is an answer, not an exception.
+
+    `timeout` bounds the whole exchange, not each read: a reply that keeps arriving slowly raises
+    TimeoutError at the deadline and its connection is closed.
+    """
+    deadline = _Deadline(timeout)
     try:
         # The scheme check in _checked_url keeps file: and custom schemes away from the opener.
-        with _opener(parts).open(request, timeout=timeout) as reply:  # nosec B310
-            return int(reply.status), reply.read(MAX_REPLY_BYTES + 1)
+        with _opener(parts, deadline).open(request, timeout=timeout) as reply:  # nosec B310
+            return int(reply.status), _read(reply, MAX_REPLY_BYTES + 1, deadline)
     except urllib.error.HTTPError as exc:
         try:
-            return int(exc.code), exc.read(65536)
+            return int(exc.code), _read(exc, 65536, deadline)
         finally:
             exc.close()
+    except (OSError, http.client.HTTPException):
+        if deadline.expired:  # the watchdog closed the socket: the cause is the time, not the wire
+            raise TimeoutError("the request ran past its total time limit") from None
+        raise
+    finally:
+        deadline.stop()
 
 
 def get_status(url: str, key_env: str | None = None, timeout: float = 10) -> int:

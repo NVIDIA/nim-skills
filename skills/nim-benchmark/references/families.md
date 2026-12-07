@@ -109,7 +109,8 @@ machine. A BioNeMo request has no model id; `--model` is the NIM's short name (a
 - Loads are the GPU count and one above (`--gpus`, default 1, so loads 1 and 2). One request runs per GPU,
   so load 2 on one GPU measures queueing. Ask the user for the GPU count.
 - Requests per run `max(8, 4 x load)`, 3 repeats, one uncounted warm-up request, 600 s timeout
-  (`--request-timeout`). The client waits for the readiness route first.
+  for the whole request, a slow trickle of bytes included (`--request-timeout`). The client waits
+  for the readiness route first.
 - Counting: every request that got an answer or timed out is counted. HTTP 503 and 429 are
   **shed**: counted on their own, never an error, never retried (a NIM with admission control
   refuses work above its queue limit). Timeouts, other statuses and bodies that break the documented

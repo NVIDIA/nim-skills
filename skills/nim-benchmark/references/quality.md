@@ -115,7 +115,7 @@ Before any score, the answers must be well formed. A failed gate fails the set a
 
 | suite | gates |
 |---|---|
-| embedding | every request answered 200 with JSON; as many vectors as inputs; one dimension across all requests; finite numbers |
+| embedding | every request answered 200 with JSON; as many vectors as inputs, with each index 0..n-1 once when the answer carries indexes; one dimension across all requests; finite numbers |
 | reranking | every request answered 200 with JSON; the rankings are a permutation of the passage indexes; finite logits |
 | vision | every request answered 200 with JSON; a choice in every reply |
 | BioNeMo | not a set failure: a failed structure gate gives that request reward 0 |

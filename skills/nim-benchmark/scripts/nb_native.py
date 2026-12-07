@@ -77,12 +77,26 @@ class Run:
         except (OSError, ValueError, TimeoutError, http.client.HTTPException):
             return NO_ANSWER
 
-    def many(self, url: str, bodies: Sequence[dict[str, Any]]) -> list[PostResult]:
-        """Send several requests with at most MAX_THREADS in flight; the results keep their order."""
+    def many(
+        self, url: str, bodies: Sequence[dict[str, Any]], reduce: Callable[[Any], Any] | None = None
+    ) -> list[PostResult]:
+        """Send several requests with at most MAX_THREADS in flight; the results keep their order.
+
+        `reduce` turns the decoded JSON of each 200 answer into the few fields that are scored,
+        in the worker that got it, so a large reply is dropped at once and never waits for the
+        last request. It must not raise: it returns a value that is not None, whatever the shape.
+        """
+
+        def one(body: dict[str, Any]) -> PostResult:
+            result = self.post(url, body)
+            if reduce is not None and result.status == 200 and not result.bad_json and result.data is not None:
+                result = result._replace(data=reduce(result.data))
+            return result
+
         if not bodies:
             return []
         with ThreadPoolExecutor(max_workers=min(MAX_THREADS, len(bodies))) as pool:
-            return list(pool.map(lambda body: self.post(url, body), bodies))
+            return list(pool.map(one, bodies))
 
     def answered(self, results: Sequence[PostResult], what: str) -> list[Any]:
         """The JSON bodies of a set of requests, or a failure the skill names.
@@ -121,12 +135,30 @@ class Run:
             )
 
 
+def embedding_reply(doc: Any) -> tuple[list[list[float]] | None, str]:
+    """The vectors of one answer and why its indexes are refused ("" when they are not)."""
+    try:
+        return embeddings_of(doc), ""
+    except ValueError as exc:
+        return None, str(exc)
+
+
 def embeddings_of(doc: Any) -> list[list[float]] | None:
-    """The vectors of an /v1/embeddings answer in input order, or None when the body is not one."""
+    """The vectors of an /v1/embeddings answer in input order, or None when the body is not one.
+
+    A row that carries an `index` puts its vector at that place, so every row must carry one and
+    the set must be 0..n-1 once each; a repeat, a gap or a mixed answer raises ValueError, because
+    its vectors could be paired with the wrong inputs. An answer with no index at all is in order.
+    """
     items = doc.get("data") if isinstance(doc, dict) else None
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         return None
-    if all(isinstance(i.get("index"), int) for i in items):
+    if any("index" in i for i in items):
+        indexes = [i.get("index") for i in items]
+        if not all(isinstance(n, int) and not isinstance(n, bool) for n in indexes) or sorted(indexes) != list(
+            range(len(items))
+        ):
+            raise ValueError("the embedding indexes are not each of 0..n-1 once")
         items = sorted(items, key=lambda i: i["index"])
     vectors = [i.get("embedding") for i in items]
     return vectors if all(isinstance(v, list) for v in vectors) else None  # type: ignore[return-value]
@@ -138,10 +170,13 @@ def embed(run: Run, texts: Sequence[str], input_type: str, state: dict[str, Any]
     bodies = [
         {"model": run.model, "input": c, "input_type": input_type, "truncate": "END"} for c in chunks
     ]
-    docs = run.answered(run.many(run.v1 + "/embeddings", bodies), "embedding")
+    replies = run.answered(run.many(run.v1 + "/embeddings", bodies, embedding_reply), "embedding")
     out: list[list[float]] = []
-    for chunk, doc in zip(chunks, docs, strict=True):
-        vectors = embeddings_of(doc)
+    for chunk, (vectors, refused) in zip(chunks, replies, strict=True):
+        if refused:
+            run.gate("permutation", False, refused)
+            raise NativeError("quality_gate_failed", f"embedding answer: {refused}", GATES_FIX)
+        run.gate("permutation", True)
         if vectors is None:
             run.gate("count", False, "an answer has no data list of embeddings")
             raise NativeError("quality_gate_failed", "an embedding answer is not in the documented shape", GATES_FIX)
@@ -213,6 +248,14 @@ def run_embed_retrieval(plan: dict[str, Any], run: Run) -> dict[str, Any]:
     )
 
 
+def ranking_pairs(doc: Any) -> list[tuple[Any, Any]]:
+    """The (index, logit) of each ranking of an answer; empty when the body has none."""
+    rankings = doc.get("rankings") if isinstance(doc, dict) else None
+    return [
+        (r.get("index"), r.get("logit")) for r in (rankings if isinstance(rankings, list) else []) if isinstance(r, dict)
+    ]
+
+
 def run_rerank_top1(plan: dict[str, Any], run: Run) -> dict[str, Any]:
     items = nb_suites.rerank_items(int(plan["limits"]["rerank_top1"]))
     bodies = [
@@ -224,16 +267,10 @@ def run_rerank_top1(plan: dict[str, Any], run: Run) -> dict[str, Any]:
         }
         for it in items
     ]
-    docs = run.answered(run.many(run.v1 + "/ranking", bodies), "ranking")
+    replies = run.answered(run.many(run.v1 + "/ranking", bodies, ranking_pairs), "ranking")
     top1: list[float] = []
     pairwise: list[float] = []
-    for it, doc in zip(items, docs, strict=True):
-        rankings = doc.get("rankings") if isinstance(doc, dict) else None
-        pairs = [
-            (r.get("index"), r.get("logit"))
-            for r in (rankings if isinstance(rankings, list) else [])
-            if isinstance(r, dict)
-        ]
+    for it, pairs in zip(items, replies, strict=True):
         if not pairs or not all(isinstance(i, int) and isinstance(s, (int, float)) for i, s in pairs):
             run.gate("permutation", False, "a ranking has no index and logit")
             raise NativeError("quality_gate_failed", "a ranking answer is not in the documented shape", GATES_FIX)
@@ -281,14 +318,19 @@ def answer_of(doc: Any) -> tuple[str, bool] | None:
     return (content if isinstance(content, str) else ""), choices[0].get("finish_reason") == "length"
 
 
+def answer_reply(doc: Any) -> tuple[str, bool] | tuple[()]:
+    """answer_of for a reduced reply: an empty tuple, not None, when the body has another shape."""
+    return answer_of(doc) or ()
+
+
 def ask(run: Run, items: Sequence[dict[str, Any]], blank: bool, max_tokens: int, arm: str) -> tuple[list[float], float]:
     """One arm of the vision suite: the rewards and the share of answers cut off by the limit."""
     bodies = [
         chat_body(run, it, nb_suites.blank_png(it["size"]) if blank else it["png"], max_tokens)
         for it in items
     ]
-    docs = run.answered(run.many(run.v1 + "/chat/completions", bodies), f"{arm} chat")
-    answers = [answer_of(d) for d in docs]
+    replies = run.answered(run.many(run.v1 + "/chat/completions", bodies, answer_reply), f"{arm} chat")
+    answers = [a or None for a in replies]
     run.gate("answered", all(a is not None for a in answers), "an answer has no choices")
     if any(a is None for a in answers):
         raise NativeError("quality_gate_failed", "a chat answer is not in the documented shape", GATES_FIX)

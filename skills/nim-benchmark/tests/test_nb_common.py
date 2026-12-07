@@ -21,7 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import nb_common  # noqa: E402
-from _family_fakes import FakeNim  # noqa: E402
+from _family_fakes import Dripper, FakeNim  # noqa: E402
 
 
 def test_plan_id_is_stable_and_changes_with_any_field() -> None:
@@ -447,3 +447,60 @@ def test_approved_plan_ok() -> None:
     assert nb_common.approved_plan_ok(side, pid)
     assert not nb_common.approved_plan_ok({**side, "endpoint": "http://evil:8000"}, pid)
     assert not nb_common.approved_plan_ok({**side, "baseline": None}, pid)
+
+
+def test_a_baseline_side_cannot_carry_more_than_the_identity_of_its_candidate() -> None:
+    """The id is made from the plan the runner executes: a candidate may name only who it was."""
+    plan = {"mode": "perf", "loads": [8, 32], "endpoint": "http://a:8000", "model": "m", "key_env": None}
+    spec = {"kind": "endpoint", "endpoint": "http://b:8000", "model": "n", "key_env": "K"}
+    approved = {**plan, "baseline": spec}
+    pid = nb_common.plan_id(approved)
+    who = {"endpoint": "http://a:8000", "model": "m", "key_env": None}
+    side = {**approved, "endpoint": "http://b:8000/v1", "model": "n", "key_env": "K", "plan_id": pid, "candidate": who}
+    assert nb_common.approved_plan_ok(side, pid)
+    # the id of a different workload (loads [2]) must not be reachable by hiding the change in `candidate`
+    other = nb_common.plan_id({**approved, "loads": [2]})
+    smuggled = {**side, "candidate": {**who, "loads": [2]}, "plan_id": other}
+    assert not nb_common.approved_plan_ok(smuggled, other)
+    for bad in (
+        {**who, "baseline": None},  # an extra key
+        {"endpoint": "http://a:8000", "model": "m"},  # a key missing
+        {**who, "extra": 1},
+        ["endpoint", "model", "key_env"],  # not a mapping
+        "http://a:8000",
+        None,
+        {},
+    ):
+        assert not nb_common.approved_plan_ok({**side, "candidate": bad}, pid), bad
+
+
+@pytest.mark.parametrize("where", ["body", "headers"])
+def test_post_json_stops_at_its_total_deadline_when_the_reply_trickles(where: str) -> None:
+    """The socket timeout applies to each read; the deadline applies to the whole reply."""
+    with Dripper(where) as slow:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            nb_common.post_json(slow.url, {"a": 1}, None, timeout=0.6)
+        took = time.monotonic() - started
+        assert 0.5 <= took < 1.5, took
+        sent = slow.sent
+        time.sleep(0.3)
+        assert slow.sent - sent <= 6  # the connection was closed: the server is not served on
+        assert slow.thread.is_alive()
+
+
+def test_get_status_has_the_same_deadline() -> None:
+    with Dripper("headers") as slow:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            nb_common.get_status(slow.url, None, timeout=0.5)
+        assert time.monotonic() - started < 1.5
+
+
+def test_a_fast_reply_and_an_error_status_are_unchanged_by_the_deadline() -> None:
+    with FakeNim("embedding") as fake:
+        reply = nb_common.post_json(fake.url + "/v1/embeddings", {"input": ["a"]}, None, timeout=0.5)
+        assert reply.status == 200 and reply.data["data"][0]["index"] == 0
+        assert nb_common.get_status(fake.url + "/v1/health/ready", None, timeout=0.5) == 200
+        bad = nb_common.post_json(fake.url + "/v1/nothing", {}, None, timeout=0.5)
+        assert bad.status >= 400 and bad.data is None
