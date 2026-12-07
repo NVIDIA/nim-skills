@@ -357,11 +357,13 @@ def check_model_folder(path: str) -> tuple[tuple[str, str] | None, int, int]:
     Returns ((code, message) or None, files, bytes). Codes: local_model_missing,
     local_model_no_config, local_model_symlink_escape, local_model_not_regular,
     local_model_too_large. A link is judged by its real path against the real root with
-    `commonpath` (never a string prefix); links to directories count and are not walked. The
-    message names the path and a relative file name, never file content."""
+    `commonpath` (never a string prefix), and by the path the container sees (the folder is mounted
+    at the path as written: an absolute link must point inside it); links to directories count and
+    are not walked. The message names the path and a relative file name, never file content."""
     root = os.path.realpath(path)
     if not os.path.isdir(root):
         return ("local_model_missing", f"{path} is not a folder on this host"), 0, 0
+    mount = os.path.normpath(os.path.abspath(path))  # where the container sees the folder
     files = size = entries = 0
     for here, dirs, names in os.walk(root, followlinks=False):
         depth = 0 if here == root else here[len(root) :].count(os.sep)
@@ -388,6 +390,13 @@ def check_model_folder(path: str) -> tuple[tuple[str, str] | None, int, int]:
                 if not inside:
                     msg = f"{shown} in {path} is a link that leaves the folder"
                     return ("local_model_symlink_escape", msg), files, size
+                if not _holds_in_container(full, here, root, mount):
+                    msg = (
+                        f"{shown} in {path} is a link that depends on the host path; the "
+                        "container sees the folder at the path it is mounted at and could not "
+                        "follow it"
+                    )
+                    return ("local_model_symlink_escape", msg), files, size
                 continue
             if stat.S_ISREG(info.st_mode):
                 files += 1
@@ -405,6 +414,27 @@ def check_model_folder(path: str) -> tuple[tuple[str, str] | None, int, int]:
     except OSError:
         return ("local_model_no_config", f"{path} has no config.json"), files, size
     return None, files, size
+
+
+def _holds_in_container(link: str, here: str, root: str, mount: str) -> bool:
+    """Whether a link that stays inside the real folder also resolves inside the mount.
+
+    The container sees the folder at `mount` (the path as written), not at its real host path.
+    An absolute link is valid only if it points inside `mount`; a relative link is resolved from
+    the link's folder as the container sees it, and must stay inside `mount`."""
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return False
+    if os.path.isabs(target):
+        resolved = os.path.normpath(target)
+    else:
+        seen = os.path.join(mount, os.path.relpath(here, root))
+        resolved = os.path.normpath(os.path.join(seen, target))
+    try:
+        return os.path.commonpath([mount, resolved]) == mount
+    except ValueError:
+        return False
 
 
 def _shown(relative: str) -> str:

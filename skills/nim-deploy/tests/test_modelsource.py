@@ -454,6 +454,53 @@ def test_check_model_folder_table(tmp_path: Path) -> None:
     assert ms.check_model_folder(str(config_fifo))[0][0] == "local_model_not_regular"
 
 
+def test_a_link_is_judged_by_the_path_the_container_sees(tmp_path: Path) -> None:
+    # the folder is mounted at the path it was written with, not at its real host path
+    real = make_model(tmp_path / "srv" / "checkpoints" / "m")
+    (real / "weights.bin").write_text("x")
+    (real / "sub").mkdir()
+    written = tmp_path / "data" / "models"
+    written.parent.mkdir()
+    written.symlink_to(real)
+
+    # an absolute link to the REAL host path passes a host check but dangles in the container
+    (real / "alias.bin").symlink_to(real / "weights.bin")
+    found = ms.check_model_folder(str(written))[0]
+    assert found is not None and found[0] == "local_model_symlink_escape"
+    assert "alias.bin" in found[1] and "host path" in found[1]
+    (real / "alias.bin").unlink()
+
+    # the same absolute link written with the mount path resolves in the container
+    (real / "alias.bin").symlink_to(written / "weights.bin")
+    assert ms.check_model_folder(str(written))[0] is None
+    (real / "alias.bin").unlink()
+
+    # an absolute config.json link into the real path breaks the mount the same way
+    (real / "config.json").unlink()
+    (real / "config.json").symlink_to(real / "sub" / "c.json")
+    (real / "sub" / "c.json").write_text("{}")
+    assert ms.check_model_folder(str(written))[0][0] == "local_model_symlink_escape"
+    (real / "config.json").unlink()
+    (real / "config.json").symlink_to("sub/c.json")  # relative and inside: valid
+    assert ms.check_model_folder(str(written))[0] is None
+
+    # a relative link that climbs out of the MOUNT path and back into the real folder dangles too
+    (real / "sub" / "up.bin").symlink_to("../../../../checkpoints/m/weights.bin")
+    found = ms.check_model_folder(str(written))[0]
+    assert found is not None and found[0] == "local_model_symlink_escape"
+    (real / "sub" / "up.bin").unlink()
+
+    # a relative link that climbs and returns inside the mount stays valid
+    (real / "sub" / "back.bin").symlink_to("../sub/../weights.bin")
+    assert ms.check_model_folder(str(written))[0] is None
+
+    # a folder mounted at its own real path: an absolute link inside it is valid
+    plain = make_model(tmp_path / "plain")
+    (plain / "w.bin").write_text("x")
+    (plain / "abs.bin").symlink_to(plain / "w.bin")
+    assert ms.check_model_folder(str(plain))[0] is None
+
+
 def test_a_folder_with_too_many_entries_or_levels_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
