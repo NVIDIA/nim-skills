@@ -37,6 +37,7 @@ NO_PROFILE_FAMILIES = ("embedding", "reranking", "bionemo")
 SINGLE_PROFILE_FAMILIES = NO_PROFILE_FAMILIES
 FROZEN_NOTE = "metadata not published; docs or first start are the test"
 NO_PROFILE_REASON = "newest version; the NIM publishes no profile list"
+NO_PROFILE_REASON_REQUESTED = "requested version; the NIM publishes no profile list"
 PROFILE_MODES = ("pinned", "args", "automatic")
 SUPPORT_STATES = ("current", "end_of_support", "experimental")
 PULL_STATES = ("guest", "needs_login", "unknown")
@@ -99,7 +100,8 @@ SUPPORT_PAGES = {
     ),
     "mit/boltz2": "https://docs.nvidia.com/nim/bionemo/boltz2/latest/support-matrix.html",
     "nvidia/genmol": "https://docs.nvidia.com/nim/bionemo/genmol/latest/support-matrix.html",
-    "arc/evo2-40b": "https://docs.nvidia.com/nim/bionemo/evo2/latest/support-matrix.html",
+    "arc/evo2-40b": "https://docs.nvidia.com/nim/bionemo/evo2/latest/prerequisites.html",
+    "arc/evo2": "https://docs.nvidia.com/nim/bionemo/evo2/latest/prerequisites.html",
 }
 FAMILY_SUPPORT_PAGES = {
     "embedding": SUPPORT_PAGES["nvidia/nemotron-embed"],
@@ -107,9 +109,11 @@ FAMILY_SUPPORT_PAGES = {
     "vlm": "https://docs.nvidia.com/nim/vision-language-models/latest/support-matrix.html",
 }
 ENGINE_OPTION_NAMES = {"engine_model_name": "--engine-model-name", "precision": "--precision"}
-# An engine model id (`nvidia/Nemotron-3.5-Embed-1B-BF16`) and a precision word (`fp16`).
-ENGINE_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-PRECISION = re.compile(r"[a-z0-9][a-z0-9_]{0,15}")
+# The one grammar of nim-deploy for NIM_ENGINE_MODEL_NAME and NIM_ENGINE_PRECISION: a value deploy
+# takes passes through select unchanged.
+ENGINE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
+ENGINE_MODEL_NAME = ENGINE_VALUE
+PRECISION = ENGINE_VALUE
 
 
 def nim_name(resource_id: object) -> str | None:
@@ -287,15 +291,37 @@ def check_engine_options(values: Mapping[str, str | None]) -> None:
     if model is not None and not ENGINE_MODEL_NAME.fullmatch(model):
         raise ns.ScriptError(
             "bad_input",
-            "--engine-model-name must be a model id such as ORG/NAME (letters, digits, . _ -)",
+            "--engine-model-name must be a model id such as ORG/NAME (letters, digits, . _ - /, at most 128)",
             "Ask the user which model the NIM should serve, and pass its id as ORG/NAME",
         )
     if precision is not None and not PRECISION.fullmatch(precision):
         raise ns.ScriptError(
             "bad_input",
-            "--precision must be one short lower-case word such as fp16",
+            "--precision must be one short word such as fp16 (letters, digits, . _ - /, at most 128)",
             "Ask the user for the precision, for example fp16 or bf16",
         )
+
+
+def ignored_option_warnings(options: Mapping[str, Any]) -> list[str]:
+    """One warning for each select option the user gave that the no-profile state does not apply
+    (there is no profile list to apply it to). `options` maps the flag to its value; an unset
+    flag (None, False) gives none."""
+    return [
+        f"{flag} was not applied: this NIM publishes no profile list to check it against."
+        for flag, value in options.items()
+        if value not in (None, False)
+    ]
+
+
+def arch_clash(host_arch: object, architectures: object) -> str | None:
+    """The image's CPU architectures as text when both they and the host's are known and the host
+    is not among them, else None (unknown never clashes)."""
+    if not isinstance(host_arch, str) or not host_arch or not isinstance(architectures, list):
+        return None
+    listed = [a for a in architectures if isinstance(a, str) and a]
+    if not listed or fit.normalise_arch(host_arch) in {fit.normalise_arch(a) for a in listed}:
+        return None
+    return ", ".join(listed)
 
 
 def refuse_engine_options(values: Mapping[str, str | None]) -> None:

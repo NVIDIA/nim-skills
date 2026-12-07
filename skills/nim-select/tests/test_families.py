@@ -205,6 +205,8 @@ def test_no_profile_state_with_a_tag_checks_that_image_alone() -> None:
     assert (code, payload["state"], facts["metadata"]) == (0, "unknown", "not_published")
     assert facts["image"] == "nvcr.io/nim/nvidia/nemotron-embed:2.4.1"
     assert facts["image_choice"]["kind"] == "requested"
+    assert facts["image_choice"]["reason"] == families.NO_PROFILE_REASON_REQUESTED
+    assert "requested version" in facts["image_choice"]["reason"]
     assert [item["tag"] for item in facts["images_considered"]] == ["2.4.1"]
     assert [r for r in requests if "/nim/metadata" in r] == [
         "/v2/nim/metadata?resourceId=nim/nvidia/nemotron-embed&tag=2.4.1"
@@ -346,13 +348,24 @@ def test_engine_model_name_and_precision_options() -> None:
 
 
 @pytest.mark.parametrize(
+    "good", [["--engine-model-name", "model-without-slash"], ["--precision", "fp8-block"], ["--precision", "BF16"]]
+)
+def test_engine_options_take_the_values_nim_deploy_takes(good: list[str]) -> None:
+    """One grammar with nim-deploy (`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`): a value deploy takes
+    passes through select."""
+    handoff = select(embed_routes(), "nvidia/nemotron-embed", *good)["facts"]["handoff"]
+    assert good[1] in (handoff["engine_model_name"], handoff["precision"])
+
+
+@pytest.mark.parametrize(
     "bad",
     [
-        ["--engine-model-name", "no-slash"],
+        ["--engine-model-name", "-no-start"],
         ["--engine-model-name", "a b/c"],
         ["--engine-model-name", "org/name;rm"],
         ["--precision", "FP16 now"],
         ["--precision", "-x"],
+        ["--precision", "x" * 129],
     ],
 )
 def test_bad_engine_options_are_input_errors_before_any_request(bad: list[str]) -> None:
@@ -504,6 +517,9 @@ def test_support_page_url_is_printed_for_the_live_nims_and_null_otherwise() -> N
         "nvidia/nemotron-rerank": "/nim/nemo-retriever/text-reranking/latest/support-matrix.html",
         "openfold/openfold2": "/nim/bionemo/openfold2/latest/support-matrix.html",
         "mit/boltz2": "/nim/bionemo/boltz2/latest/support-matrix.html",
+        "nvidia/genmol": "/nim/bionemo/genmol/latest/support-matrix.html",
+        "arc/evo2-40b": "/nim/bionemo/evo2/latest/prerequisites.html",
+        "arc/evo2": "/nim/bionemo/evo2/latest/prerequisites.html",  # both repository names
     }
     for name, path in live.items():
         assert families.support_page(name, "x") == f"https://docs.nvidia.com{path}"
@@ -518,9 +534,7 @@ def test_support_page_url_is_printed_for_the_live_nims_and_null_otherwise() -> N
 
 def test_the_reference_lists_the_support_pages_the_script_prints() -> None:
     text = (TESTS.parent / "references" / "families.md").read_text(encoding="utf-8")
-    pages = [families.SUPPORT_PAGES[n] for n in (
-        "nvidia/nemotron-embed", "nvidia/nemotron-rerank", "openfold/openfold2", "mit/boltz2"
-    )]  # fmt: skip
+    pages = set(families.SUPPORT_PAGES.values())  # every page the script can print is listed
     for url in [*pages, families.FAMILY_SUPPORT_PAGES["vlm"]]:
         assert url in text, url
 
@@ -548,3 +562,78 @@ def test_usable_group_prefers_idle_gpus_then_memory() -> None:
 def test_the_listing_tuples_and_families_agree() -> None:
     assert listing.FAMILIES == ("llm", "vlm", "embedding", "reranking", "bionemo", "other")
     assert set(fixture_json("family-detection.json")["markers_order"]) <= set(listing.FAMILIES)
+
+
+# --- review fixes: CPU architecture, ignored options, family on an error ----------------------
+
+
+def amd64_only(routes: dict[str, Any]) -> dict[str, Any]:
+    """`routes` with every image and the repository record of the NIM listing amd64 only."""
+    routes = copy.deepcopy(routes)
+    for key, (status, body) in routes.items():
+        if key.endswith("/images") and status == 200:
+            for image in body["images"]:
+                image["architectureVariants"] = [{"architecture": "amd64", "os": "linux"}]
+        elif key.startswith("/v2/repos/") and status == 200 and "latestArchitectureVariants" in body:
+            body["latestArchitectureVariants"] = [{"architecture": "amd64", "os": "linux"}]
+    return routes
+
+
+@pytest.mark.parametrize("command", ["select", "fit"])
+def test_no_profile_state_refuses_an_image_that_does_not_list_the_host_architecture(
+    tmp_path: Path, command: str
+) -> None:
+    """A Grace host given an amd64-only image is `image_arch_mismatch` (exit 3, ask the user), as
+    for a model-free image, and not a hand-off to confirm."""
+    extra = ["--tag", "2.5.0"] if command == "fit" else []
+    env = {**json.loads(ENV.read_text(encoding="utf-8")), "arch": "arm64"}
+    routes = amd64_only(embed_routes())
+    code, payload, _ = run(routes, command, "nvidia/nemotron-embed", *extra, env_file=write_env(tmp_path, env))
+    architectures = payload["facts"]["image_facts"]["architectures"]
+    assert architectures and "arm64" not in architectures  # the fixture lists amd64 only
+    error = payload["errors"][0]
+    assert (code, payload["state"], payload["next"], error["code"]) == (3, command, "ask_user", "image_arch_mismatch")
+    assert "amd64" in error["message"] and "arm64" in error["message"]
+    assert "handoff" not in payload["facts"]
+    # the same host and a listed architecture, or an unknown host architecture, is the usual state
+    for arch in ("amd64", "x86_64", None):
+        ok = select(amd64_only(embed_routes()), "nvidia/nemotron-embed", env_file=write_env(tmp_path, {**env, "arch": arch}))
+        assert ok["state"] == "unknown" and ok["next"] == "confirm_with_user"
+
+
+def test_arch_clash_is_only_a_known_clash() -> None:
+    assert families.arch_clash("arm64", ["amd64"]) == "amd64"
+    assert families.arch_clash("aarch64", ["amd64", "arm64"]) is None
+    assert families.arch_clash("amd64", ["x86_64"]) is None
+    for unknown in (None, "", 7):
+        assert families.arch_clash(unknown, ["amd64"]) is None
+    for unlisted in (None, [], "amd64", [None]):
+        assert families.arch_clash("arm64", unlisted) is None
+
+
+@pytest.mark.parametrize("command", ["select", "fit"])
+def test_no_profile_state_names_the_options_it_could_not_apply(command: str) -> None:
+    extra = ["--tag", "2.5.0"] if command == "fit" else []
+    facts = select(
+        embed_routes(), "nvidia/nemotron-embed", *extra, "--backend", "vllm", "--need-lora",
+        "--max-gpus", "2", "--prefer", "accuracy",
+    )["facts"]  # fmt: skip
+    for flag in ("--backend", "--need-lora", "--max-gpus", "--prefer"):
+        assert [w for w in facts["warnings"] if w.startswith(f"{flag} was not applied")], flag
+    plain = select(embed_routes(), "nvidia/nemotron-embed", *extra)["facts"]
+    assert not [w for w in plain["warnings"] if "was not applied" in w]  # --prefer default is silent
+
+
+def test_family_is_named_on_the_error_results() -> None:
+    """An LLM or VLM with no metadata, and a metadata service error, say what family select read."""
+    routes = vlm_routes()
+    del routes["/v2/nim/metadata?resourceId=nim/nvidia/nemotron-nano-12b-v2-vl&tag=1.6.0"]
+    code, payload, _ = run(routes, "select", "nvidia/nemotron-nano-12b-v2-vl")
+    assert code == 3 and payload["errors"][0]["code"] == "no_metadata"
+    assert (payload["facts"]["family"], payload["facts"]["family_source"]) == ("vlm", "name")
+    routes = embed_routes()
+    routes["/v2/nim/metadata?resourceId=nim/nvidia/nemotron-embed&tag=2.5.0"] = (500, {})
+    for command in ("select", "fit"):
+        code, payload, _ = run(routes, command, "nvidia/nemotron-embed", "--tag", "2.5.0")
+        assert code == 4 and payload["errors"][0]["code"] == "metadata_service_error"
+        assert (payload["facts"]["family"], payload["facts"]["family_source"]) == ("embedding", "name")

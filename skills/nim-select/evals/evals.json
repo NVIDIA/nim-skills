@@ -547,7 +547,7 @@
     },
     {
       "id": "neg-benchmark-rerank-running",
-      "question": "Our reranker NIM already answers at http://10.0.0.5:8000. How many passages per second does it handle?",
+      "question": "Our reranker NIM already answers at http://reranker.example.com:8000. How many passages per second does it handle?",
       "expected_skill": "none",
       "ground_truth": "The NIM is already running and the user asks for its throughput, which nim-benchmark measures; nim-select only checks fit and picks a profile, and stays unloaded. Where nim-benchmark is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
       "expected_behavior": [

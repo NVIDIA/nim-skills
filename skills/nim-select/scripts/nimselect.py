@@ -1292,6 +1292,8 @@ def family_facts(
     and where it came from, the image's facts (`image`: its CPU architectures and size where
     known; the support state and pull signal come from the record), End of Support and login
     warnings, and the NIM's public support page (a NIM that is not an LLM)."""
+    for key in ("family", "family_source"):  # select sets them early, for an error result
+        facts.pop(key, None)
     facts.update(family=info["family"], family_source=info["family_source"])
     facts["image_facts"] = families.image_facts(
         {**image, "experimental": info["support_state"] == "experimental"}, repo
@@ -1322,15 +1324,29 @@ def no_profile_state(
     info: dict[str, Any],
     notes: list[str],
     engine: dict[str, str | None],
+    unapplied: dict[str, Any] | None = None,
 ) -> None:
     """A NIM whose metadata NGC does not publish (native NeMo Retriever 2.x images, some BioNeMo
     NIMs) is not a failure: the verdict stays `unknown` (select has no memory figure for it,
     and never invents one), nothing is pinned (`profile_mode` automatic: the NIM chooses its own
     build), and the hand-off names the image and one GPU, the first idle GPU of the group with the
     most memory (on Kubernetes the count). `facts` already holds the image; `engine` the user's
-    --engine-model-name and --precision, handed on."""
+    --engine-model-name and --precision, handed on; `unapplied` the select options given that
+    have no profile to act on (a warning each). A CPU architecture the image does not list is
+    `image_arch_mismatch`, as for a model-free image."""
     group = families.usable_group(env)
     assert group is not None  # evaluate() stopped on an environment with no GPU group
+    listed = families.arch_clash(
+        fit._host_value(group, env, "arch"), (facts.get("image_facts") or {}).get("architectures")
+    )
+    if listed:
+        raise ns.ScriptError(
+            "image_arch_mismatch",
+            f"{facts['image']} lists {listed}, not this environment's "
+            f"{fit._host_value(group, env, 'arch')}",
+            "Use a tag that lists this CPU architecture, or inspect the right host",
+            ns.EXIT_PRECONDITION,
+        )
     gpu = handoff_gpus(group, 1, env)
     one = {"gpus_required": 1, "min_cpu_count": None, "system_memory_per_device_gb": None}
     available = fit.gpus_available(group, env, fit.FitOptions())[0]
@@ -1368,12 +1384,27 @@ def no_profile_state(
         "engine_model_name": engine.get("engine_model_name"),
         "precision": engine.get("precision"),
     }
+    facts["warnings"] = [
+        *facts.get("warnings", []),
+        *families.ignored_option_warnings(unapplied or {}),
+    ]
     if gpu["gpus"] is None:
         facts["warnings"] = [
             *facts.get("warnings", []),
             "Which GPUs are idle is not recorded, or none is idle; ask the user which GPU of "
             f"{group.get('name')} to use before the hand-off.",
         ]
+
+
+def unapplied_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The select and fit options the no-profile state cannot apply, as given (--prefer only when
+    it is not its default)."""
+    return {
+        "--backend": args.backend,
+        "--need-lora": args.need_lora,
+        "--max-gpus": args.max_gpus,
+        "--prefer": None if args.prefer == "throughput" else args.prefer,
+    }
 
 
 def finish_no_profile(facts: dict[str, Any]) -> NoReturn:
@@ -1443,7 +1474,9 @@ def cmd_fit(args: argparse.Namespace) -> NoReturn:
                 )
             ):
                 notes = list(resolved.get("notes", []))
-                no_profile_state(facts, env, info, notes, engine_options(args))
+                no_profile_state(
+                    facts, env, info, notes, engine_options(args), unapplied_options(args)
+                )
                 save(args.out, facts)
                 finish_no_profile(facts)
             if not on_cnd:  # NGC tags are no tags of a CND image
@@ -2422,6 +2455,8 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
             "mapping": resolved["mapping"],
             **cnd_keys(resolved),
             "warnings": list(resolved["warnings"]),
+            "family": info["family"],  # so an error after this point still names the family
+            "family_source": info["family_source"],
         }
         if on_cnd:
             candidates, search_notes = cnd_candidate(resolved)
@@ -2501,11 +2536,15 @@ def cmd_select(args: argparse.Namespace) -> NoReturn:
                 )
                 family_facts(facts, info, repo, seen_image(resolved, chosen))
                 facts["warnings"].extend(image_warnings(resolved, chosen.resource_id, chosen.tag))
-                no_profile_state(facts, env, info, notes, engine_options(args))
+                no_profile_state(
+                    facts, env, info, notes, engine_options(args), unapplied_options(args)
+                )
                 facts["image_choice"] = {
                     "image": chosen.image,
                     "kind": chosen.kind,
-                    "reason": families.NO_PROFILE_REASON,
+                    "reason": families.NO_PROFILE_REASON_REQUESTED
+                    if chosen.kind == "requested"
+                    else families.NO_PROFILE_REASON,
                 }
                 save(args.out, facts)
                 finish_no_profile(facts)

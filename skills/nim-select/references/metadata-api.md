@@ -34,7 +34,7 @@ on the status code, never on the description text. A 429 left after the retries 
 | status | meaning | script result |
 |---|---|---|
 | 200 | metadata returned | fit runs. A body that is not JSON (a proxy page) or has no `profiles` list: `ngc_bad_response`, exit 4. An empty `profiles` list is like a 404: `no_metadata` (select tries the next image), never `does_not_fit` |
-| 404 | no metadata for this NIM and tag. This is normal, not a failure | `no_metadata`, exit 3 (select: the next image is checked) |
+| 404 | no metadata for this NIM and tag. This is normal, not a failure | `no_metadata`, exit 3 (select: the next image is checked); except for an embedding, reranking or BioNeMo NIM, whose every image 404s: the no-profile state, see `families.md` |
 | 400 | malformed request, or stored metadata that fails validation | `metadata_service_error`, exit 4 |
 | 500 | internal error, or metadata that cannot be parsed | `metadata_service_error`, exit 4, without a retry |
 

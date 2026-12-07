@@ -22,8 +22,8 @@ run `resolve` first, never rely on a name from this page.
   before the hand-off, or tell the user the script could not see it. Never decide it from memory
   when the card is not at hand: say "family not detected from the name; tell me if it reads
   images, or is an embedding, reranking or BioNeMo NIM".
-- The user's `--family` wins (`family_source: user`). `other` is recorded and handed on; the NIM
-  is not checked further.
+- The user's `--family` wins (`family_source: user`). `other` only records the family; the profile
+  check and the hand-off are those of an LLM, and nothing family specific is added.
 - Model-free NIMs are decided by the `model-free` command from the checkpoint, not here.
 
 ## Options
@@ -52,6 +52,8 @@ is not in this list the page of its family, or null):
   https://docs.nvidia.com/nim/nemo-retriever/text-reranking/latest/support-matrix.html
 - `openfold/openfold2`: https://docs.nvidia.com/nim/bionemo/openfold2/latest/support-matrix.html
 - `mit/boltz2`: https://docs.nvidia.com/nim/bionemo/boltz2/latest/support-matrix.html
+- `nvidia/genmol`: https://docs.nvidia.com/nim/bionemo/genmol/latest/support-matrix.html
+- `arc/evo2-40b`: https://docs.nvidia.com/nim/bionemo/evo2/latest/prerequisites.html
 - vision-language NIMs: https://docs.nvidia.com/nim/vision-language-models/latest/support-matrix.html
 
 ## The no-profile state
@@ -66,6 +68,10 @@ Kubernetes the count), `model_profile: null`, `profile_mode: automatic`, `tunabl
 `engine_model_name` and `precision` when the user gave them. `confirm_with` is null: no profile
 list is known to confirm. When no GPU is idle, `next` is `ask_user` and the hand-off names no GPU.
 An LLM or vision-language NIM with no metadata keeps the `no_metadata` error and its fix.
+`--backend`, `--need-lora`, `--max-gpus` and `--prefer accuracy` have no profile to act on here:
+each one given is named in `facts.warnings` as not applied; tell the user. A CPU architecture the
+image does not list (a Grace host, an amd64-only image) is `image_arch_mismatch`, exit 3, as for
+a model-free image.
 
 A native retriever image holds no model. Before `select`, ask which model it should serve and pass
 `--engine-model-name ORG/NAME` (and `--precision fp16` or another word the user gives); nim-deploy
@@ -104,12 +110,16 @@ NIM that publishes profiles. Without them nim-deploy says the NIM default is not
   deployments through the baseline option.
 - The other `facts.handoff` keys of these families: `nim_name` (`ORG/NAME` of the repository),
   `support_state` (`current`, `end_of_support`, `experimental`) and `pull` (`guest`, `needs_login`,
-  `unknown`). A tag that is not a version (`latest`) is never pinned, as for any NIM.
+  `unknown`). A tag that is not a version (`latest`) is handed off as given with a warning
+  (`latest` is not a version), as for any NIM.
 
 ## Image choice
 A family that publishes one GPU-agnostic profile (embedding, reranking and BioNeMo) takes the
 newest image: an older image's profiles named for the user's GPU say nothing about the newer
-build, which runs on any GPU. Report the version tag exactly as given. (Boltz-2 1.10.0 was chosen
+build, which runs on any GPU. Report the version tag exactly as given. When only an older image
+publishes metadata beside a newer one that does not (for example 2.4.1 beside an unpublished
+2.5.0), select hands the older image off pinned (`profile_mode: pinned`) and the reason names the
+newer one: say so, and ask before using an older build of a native retriever. (Boltz-2 1.10.0 was chosen
 over 1.8.0 on an H100 NVL, although 1.8.0 lists a profile built for that GPU.)
 
 ## `list`
