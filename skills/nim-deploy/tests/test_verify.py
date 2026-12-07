@@ -260,6 +260,11 @@ SAMPLES = {
     "engine-arg-unrecognized": "error: unrecognized arguments: --max_model_len",
     "stale-cache-manifest": "Not falling back to the cached manifest: its key shows it was generated "
     "for another model or backend",
+    # non-LLM rules: hand-cut single lines
+    "retriever-weights-credential": "Error: resolve model path: MODEL_PATH=/model/embed is not "
+    "populated and downloading org/Example-Embed requires HF_TOKEN or NGC_API_KEY",
+    "bio-workspace-permission": "PermissionError: [Errno 13] Permission denied: '/opt/nim/workspace'",
+    "first-start-still-building": "INFO registered 5 alphafold2 pTM models",
 }
 # Lines that look close to a model-free rule and must not match it.
 NEGATIVE_SAMPLES = {
@@ -275,6 +280,9 @@ NEGATIVE_SAMPLES = {
     "shm-too-small": "INFO /dev/shm is 16g",
     "engine-arg-unrecognized": "INFO all arguments recognized",
     "stale-cache-manifest": "INFO reusing the cached manifest for this model",
+    "retriever-weights-credential": "INFO model path /model/embed is populated",
+    "bio-workspace-permission": "INFO workspace folder /opt/nim/workspace is writable",
+    "first-start-still-building": "INFO registered 5 request handlers",
 }
 
 

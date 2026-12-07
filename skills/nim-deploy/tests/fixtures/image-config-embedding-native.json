@@ -1,0 +1,22 @@
+{
+  "ExposedPorts": {
+    "8000/tcp": {}
+  },
+  "Env": [
+    "NIM_SERVER_PORT=8000"
+  ],
+  "User": "1000",
+  "Healthcheck": {
+    "Test": [
+      "CMD-SHELL",
+      "true"
+    ]
+  },
+  "Labels": {
+    "com.nvidia.nim.type": "embedding",
+    "com.nvidia.nim.category": "Embedding",
+    "com.nvidia.nim.version": "2.5.0",
+    "com.nvidia.nim.name": "nemotron-embed",
+    "com.nvidia.nim.model_download_protocol": "native-v1"
+  }
+}

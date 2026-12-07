@@ -105,7 +105,7 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
                    "Pass startup_timeout_min=N with N between 1 and 240")  # fmt: skip
     if "family" in values and values["family"] not in nd_contract.FAMILIES:
         refuse(state["state"], "bad_input", f"family must be one of {', '.join(nd_contract.FAMILIES)}",
-               "Pass family=llm (or vlm); a model-free NIM is one of these two")  # fmt: skip
+               "Pass family=llm, vlm, embedding, reranking, bionemo or other (a model-free NIM is llm or vlm)")  # fmt: skip
     if values.get("runner") and values["runner"] not in runners.registry():
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)

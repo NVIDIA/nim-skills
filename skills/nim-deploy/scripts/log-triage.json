@@ -73,7 +73,7 @@
   },
   {
     "id": "cache-permission",
-    "pattern": "PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache)",
+    "pattern": "^(?!.*/opt/nim/workspace).*(PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache))",
     "meaning": "The NIM cannot write its cache folder.",
     "fix": "Keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume."
   },
@@ -118,5 +118,24 @@
     "pattern": "Not falling back to the cached manifest|generated for another model or backend",
     "meaning": "The cache folder holds files that were made for another model or engine, and the NIM refuses to reuse them.",
     "fix": "Use an empty cache folder that no other model shares (nimdeploy.py set RUN cache_dir=NEW_FOLDER, owned by the user), or ask the user to clear this run's own cache folder; never clear a folder another run uses. Then render again."
+  },
+  {
+    "id": "retriever-weights-credential",
+    "pattern": "is not populated and downloading .* requires (HF_TOKEN|NGC_API_KEY)",
+    "meaning": "The model folder of this NeMo Retriever NIM is empty and no credential reached the container, so it cannot download the weights.",
+    "fix": "Export HF_TOKEN or NGC_API_KEY in the shell that runs the script (by name only, never a value in the chat), or mount a folder that already holds the model files with weights_dir (the embedding NIM reads DIR/embed, the reranking NIM reads DIR). Then re-render and approve again."
+  },
+  {
+    "id": "bio-workspace-permission",
+    "pattern": "PermissionError: \\[Errno 13\\] Permission denied: '/opt/nim/workspace'|ManifestDownloadError.*Permission denied",
+    "meaning": "The container user cannot write the NIM's own workspace folder: this image runs as its own user and was started as another one.",
+    "fix": "Leave run_as_host_user unset for this family so the image user runs, re-render and approve again. Do not change the permissions of the image's folders; a host cache folder is only needed if the NIM asks for one."
+  },
+  {
+    "id": "first-start-still-building",
+    "pattern": "registered [0-9]+ alphafold2 pTM models",
+    "meaning": "The first start is still preparing its per-model kernels: slow, not a failure. This rule only counts when no error rule matched.",
+    "only_if_no_other_match": true,
+    "fix": "No error yet. Check that no other job shares this GPU (nvidia-smi), then keep waiting inside the startup budget (facts.startup_budget_left_min); a slow first start was seen once on a shared GPU and its cold start on an idle GPU is not measured."
   }
 ]

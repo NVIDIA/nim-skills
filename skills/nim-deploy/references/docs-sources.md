@@ -49,6 +49,63 @@ Priority, highest first: container arguments, `NIM_PASSTHROUGH_ARGS`, `NIM_*` va
 `runtime_config.json`, profile tags, internal values, defaults. `NIM_HTTP_API_PORT` is not on the
 2.1.4 environment page; some images set it, so keep reading the port from the image (`container_port`).
 
+## docker (NeMo Retriever embedding)
+Read this for an embedding NIM (family `embedding`), and record what you took in `--note`.
+Base: `https://docs.nvidia.com/nim/nemo-retriever/embedding/latest/`
+| page | extract |
+|---|---|
+| `getting-started.html` | the run example: the mounts (cache, model folder), shm, the user, the port, the health route and the docs version |
+| `environment-variables.html` | every `NIM_*` variable the NIM reads (checklist below) |
+| `optimization.html` | that the 2.x NIM has no profiles to pin, and the precision it runs |
+| `use-the-api-openai.html` | `POST /v1/embeddings` and its `input_type`, `GET /v1/models`, `GET /v1/metadata`, the health routes |
+
+### Environment variables to confirm (NeMo Retriever 2.x)
+| variable | what it does | how this skill sets it |
+|---|---|---|
+| `NIM_ENGINE_MODEL_NAME` | the model the NIM serves (its Hugging Face id); the image holds none | `engine_model_name` |
+| `NIM_ENGINE_PRECISION` | the precision the engine runs (only `fp16` was run by the skill authors) | `precision` |
+| `NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER` | where the weights come from when the model folder is empty | `download_provider` (`hf` or `ngc`); nothing sets it by default, which key downloads is not verified |
+| `NIM_ENGINE_COUNT`, `NIM_ENGINE_DEVICES` | how many engines run and on which devices | not set by this skill; one container gets the GPUs of `gpus` |
+| `NIM_SERVER_SERVED_MODEL_NAME` | the id shown by `/v1/models` | not set by this skill |
+
+## docker (NeMo Retriever reranking)
+Read this for a reranking NIM (family `reranking`), and record what you took in `--note`.
+Base: `https://docs.nvidia.com/nim/nemo-retriever/reranking/latest/`
+| page | extract |
+|---|---|
+| `getting-started.html` | the run example: the mounts, shm, the user, the port, the health route and the docs version |
+| `environment-variables.html` | every `NIM_*` variable the NIM reads; the checklist above (`NIM_ENGINE_MODEL_NAME`, `NIM_ENGINE_PRECISION`, `NIM_ENGINE_MODEL_DOWNLOAD_PROVIDER`, `NIM_ENGINE_COUNT`, `NIM_ENGINE_DEVICES`, `NIM_SERVER_SERVED_MODEL_NAME`) is the same |
+| `optimization.html` | that the 2.x NIM has no profiles to pin |
+| `use-the-api-openai.html` | `POST /v1/ranking` (a query, passages, the `logit` of each), `GET /v1/models`, the health routes |
+
+## docker (NeMo Retriever 1.x)
+Read this for an older embedding or reranking image that lists profiles (for example `llama-nemotron-embed-300m-v2`).
+| page | extract |
+|---|---|
+| `https://archive.docs.nvidia.com/nim/nemo-retriever/text-embedding/1.10.0/getting-started.html` | the run example, `NIM_MODEL_PROFILE`, the cache at `/opt/nim/.cache`, the key, the health route |
+
+## docker (BioNeMo)
+Read this for a BioNeMo NIM (family `bionemo`): protein, molecule or genome NIMs with a REST API of their own.
+Index: `https://docs.nvidia.com/nim/bionemo/llms.txt`; then, for the NIM at hand, its `get-started` and `endpoints` (or `example-requests`) pages named there.
+| page | extract |
+|---|---|
+| the NIM's `get-started` page | the run command flags (shm, ulimits, user), the key variable it needs, the cache folder, the health route and the supported GPUs |
+| the NIM's `endpoints` or `example-requests` page | the request path and one minimal body, and how a failure is reported (a body field, not only the HTTP status) |
+
+### Environment variables to confirm (BioNeMo)
+| variable | what it does | how this skill sets it |
+|---|---|---|
+| `NIM_OUTPUT_PATH` | where the NIM writes results (Boltz-2) | rendered with `/opt/nim/output` when `output_dir` is set |
+| `NIM_HTTP_API_PORT` | the API port | read from the image into `container_port` |
+| `NIM_VARIANT` | the model variant (Evo 2) | not wired: ask the NIM's docs |
+| `NIM_MODEL_PROFILE` | the profile (Boltz-2) | `model_profile`, only if the user copied one |
+
+## docker (VLM)
+Read the NIM LLM pages above and, for a vision-language NIM (family `vlm`), also:
+| page | extract |
+|---|---|
+| `https://docs.nvidia.com/nim/vision-language-models/latest/get-started/quickstart.html` | the `image_url` content part of a chat request and the image limits (the page may say it is no longer updated) |
+
 ## model-free NIM (every target)
 Read these pages as well when the image name contains `model-free`, and record what you took in `--note`.
 Base: `https://docs.nvidia.com/nim/large-language-models/latest/`

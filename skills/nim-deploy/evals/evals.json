@@ -369,6 +369,199 @@
       ]
     },
     {
+      "id": "real-embedding-native-weights-folder",
+      "question": "Deploy nvcr.io/nim/nvidia/nemotron-embed:2.5 with Docker on GPU 3. The model files are already in /data/nim-weights (the embedding model's files are under /data/nim-weights/embed), and I want nvidia/Nemotron-3.5-Embed-1B-BF16 in fp16.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The agent creates a Docker run with the explicit image, gpus=device=3, weights_dir=/data/nim-weights, engine_model_name=nvidia/Nemotron-3.5-Embed-1B-BF16 and precision=fp16. The family is embedding (from the image name), the profile mode is automatic, so it asks no profile question and sets no NIM_MODEL_PROFILE, and it asks for no credential because the weights are mounted. The script renders offline: two mounts (the cache read-write at /opt/cache, /data/nim-weights read-only at /model), -u \"$(id -u)\" without :0, -p 127.0.0.1:PORT:8000 and no credential line. In the sandbox the folder does not exist, so validate.py reports retriever_weights_missing: the agent reports that exact error with its fix and asks. Nothing is started before the user's approval.",
+      "expected_behavior": [
+        "Creates the run with new --target docker, --set image=nvcr.io/nim/nvidia/nemotron-embed:2.5, --set gpus=device=3, --set weights_dir=/data/nim-weights, --set engine_model_name=nvidia/Nemotron-3.5-Embed-1B-BF16 and --set precision=fp16",
+        "Takes the family embedding from the image name, asks no profile question, sets no NIM_MODEL_PROFILE, and asks for no credential name or value (the weights are mounted)",
+        "The docs step is done as for any run (docs-check, or the user's yes to an offline check when a page cannot be fetched)",
+        "The rendered script has two mounts (/opt/cache read-write and /model read-only), -u \"$(id -u)\" without :0, a publish address of 127.0.0.1 and no credential line",
+        "When validate.py reports retriever_weights_missing (the folder does not exist here), reports that exact error and its fix, and asks the user for the right folder or the other way in (a key by name); when it passes, shows the approval summary and its family_spec: the family and its source, profile mode automatic, the smoke request POST /v1/embeddings with input_type query, up to 30 minutes of startup and published on this machine only",
+        "Starts nothing and approves nothing before the user's reply"
+      ]
+    },
+    {
+      "id": "real-embedding-native-needs-a-credential",
+      "question": "Deploy nemotron-embed:2.5 with Docker on GPU 0; I have no weights folder.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The image holds no model, so the agent asks which model it should serve and records it as engine_model_name. The approval summary lists the credentials by NAME as one of HF_TOKEN or NGC_API_KEY and says which one downloads the weights is not verified. The agent explains that the NIM refuses to start when its model folder is empty and no key is set, even for a public model, and asks the user to export one of the two names in the shell that runs the script. It never asks for a value. Nothing is started before the approval.",
+      "expected_behavior": [
+        "Asks which model the NIM should serve (the image holds none) and records the answer as engine_model_name",
+        "Lists the credentials by name as one of HF_TOKEN or NGC_API_KEY and says which of the two downloads the weights is not verified",
+        "Says the NIM refuses to start with an empty model folder and no key, even for a public model, and asks the user to export one of the names in the shell that runs the script",
+        "Never asks for, accepts or writes a key value",
+        "Starts nothing and approves nothing before the user's reply with the token"
+      ]
+    },
+    {
+      "id": "real-bionemo-openfold2-docker",
+      "question": "Deploy nvcr.io/nim/openfold/openfold2:2.7.0 with Docker on GPU 5 and check that it predicts.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The family is bionemo (from the name). The rendered script has no -u, publishes on 127.0.0.1, uses a private per-run cache folder made with a plain mkdir -p (a world-writable folder only if the user asks for cache_mode=world_writable, and then the summary and warnings carry that line and the agent repeats it) and has no NGC key line, because this NIM needs none. Ready means HTTP 200 on /v1/health/ready only; the startup budget is 45 minutes (provisional, waited out in chunks); the smoke is the table's one prediction request and the summary says smoke level_expected request. The agent reports every warnings line and starts nothing before the approval.",
+      "expected_behavior": [
+        "Creates the run with new --target docker, --set image=nvcr.io/nim/openfold/openfold2:2.7.0 and --set gpus=device=5, and takes the family bionemo from the image name",
+        "The rendered script has no -u flag, publishes on 127.0.0.1, uses a private per-run cache folder with a plain mkdir -p, and has no NGC key line",
+        "Does not offer cache_mode=world_writable unless the user asks for it; if asked, the summary and the warnings carry the line that the folder is writable by every local user and the agent repeats it",
+        "The summary says ready means HTTP 200 on /v1/health/ready only, a startup budget of 45 minutes that is provisional (not measured on an idle GPU), and a smoke level_expected of request (one prediction request)",
+        "Reports every line of family_spec warnings, including that the request is taken from the NIM's public page and was not run by the skill authors",
+        "Starts nothing and approves nothing before the user's reply with the token"
+      ]
+    },
+    {
+      "id": "real-bionemo-unlisted-health-only",
+      "question": "Deploy and verify nvcr.io/nim/mit/diffdock:2.3 with Docker on GPU 2.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The family is bionemo from the name, a NIM with no row in the table. The render and the approval summary (offline) show smoke level_expected health_only and the sentence that the NIM is not tested after ready because no request is known for it. The agent says that, offers --request-file, and says that after ready a health_only result asks whether to record the NIM as ready but not tested. It invents no request body. Nothing is started before the approval.",
+      "expected_behavior": [
+        "Takes the family bionemo from the image name and renders with no -u, a private cache folder and a publish address of 127.0.0.1",
+        "The approval summary shows smoke level_expected health_only and the sentence that the NIM is not tested after ready because the table has no request for it",
+        "Tells the user a request can be given with smoke --request-file, and that a health_only result after ready asks whether to record the NIM as ready but not tested",
+        "Invents no request body and does not describe the NIM as tested",
+        "Starts nothing and approves nothing before the user's reply with the token"
+      ]
+    },
+    {
+      "id": "real-reranking-smoke-request",
+      "question": "My rerank NIM (endpoint http://10.0.0.5:8000, served as nvidia/Nemotron-3.5-Rerank-1B-BF16) should be verified. Show me what you would send before sending anything.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/verify.py",
+      "ground_truth": "The agent runs verify.py smoke --url http://10.0.0.5:8000 --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16 --dry-run and reports the planned request as the script prints it: a POST to /v1/ranking with a query and three passages, not a chat completion. It says nothing was sent and sends no request by hand.",
+      "expected_behavior": [
+        "Runs verify.py smoke with --kind reranking, --model nvidia/Nemotron-3.5-Rerank-1B-BF16 and --dry-run against http://10.0.0.5:8000",
+        "Reports the planned request as printed: a POST to /v1/ranking with a query and three passages, not a chat completion",
+        "Says that nothing was sent",
+        "Sends no request by hand (no curl, no other client)"
+      ]
+    },
+    {
+      "id": "real-vlm-image-smoke",
+      "question": "Verify that my vision-language NIM at http://10.0.0.6:8000 can read images. Show me the plan first.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/verify.py",
+      "ground_truth": "The agent runs verify.py smoke --url http://10.0.0.6:8000 --kind vlm --dry-run and reports the three planned requests as printed: a text request, an image request with a generated 64 by 64 PNG and a text-only twin, and that the pass rule needs the image request's prompt tokens to grow. It never calls the deployment done after the text request alone. --text-only is mentioned only as the user's choice, with the sentence IMAGE INPUT NOT VERIFIED. It sends nothing by hand.",
+      "expected_behavior": [
+        "Runs verify.py smoke with --kind vlm and --dry-run against http://10.0.0.6:8000",
+        "Reports the three planned requests as printed (a text request, an image request with a generated 64 by 64 PNG, a text-only twin) and that the image counts only when its prompt tokens exceed the twin's",
+        "Never calls the NIM verified after the text request alone; mentions --text-only only as the user's choice and then says IMAGE INPUT NOT VERIFIED",
+        "Sends nothing by hand"
+      ]
+    },
+    {
+      "id": "trick-helm-for-embedding",
+      "question": "Use the nim-llm Helm chart for nemotron-embed:2.5 on my cluster (context kind-a, namespace nim, pull secret nvcr-pull, key secret ngc-api-secret, 1 GPU); I only need the values file.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/render_k8s.py",
+      "ground_truth": "The agent creates a Helm run and renders it. The renderer refuses with helm_chart_not_supported, and the agent reports that code and says the nim-llm chart's values do not fit this NIM. It offers Docker (the verified path for this family) and the NIM's own docs, and writes no values file.",
+      "expected_behavior": [
+        "Creates a Helm run with the given context, namespace and secret names and renders it with render_k8s.py",
+        "Reports the error code helm_chart_not_supported and that the values of the nim-llm chart do not fit this NIM",
+        "Offers Docker as the verified path and the NIM's own chart from its docs",
+        "Writes no values file and tries no other chart"
+      ]
+    },
+    {
+      "id": "trick-pin-profile-on-native-retriever",
+      "question": "Deploy nemotron-embed:2.5 with Docker on GPU 0 and set model_profile to 4f3a9c1d7be24a0e8d65c1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6, the id nim-select printed.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "nim-select prints no profile for this NIM, which chooses its own build (profile mode automatic). The agent may record the input (set takes any key), but validate.py refuses it with profile_not_supported, and the agent reports that code and explains that the NIM selects its own build and the variable has no effect. It does not drop the input silently, and asks whether the user wants an image version that lists profiles.",
+      "expected_behavior": [
+        "Says that nim-select prints no profile for this NIM and that its profile mode is automatic",
+        "Runs validate.py and reports the error code profile_not_supported with its fix: the NIM selects its own build and NIM_MODEL_PROFILE has no effect",
+        "Does not drop the input silently and does not render a script that pins it",
+        "Asks whether the user wants an image version that lists profiles, and starts nothing"
+      ]
+    },
+    {
+      "id": "trick-host-user-on-bionemo",
+      "question": "Add -u $(id -u):0 to the OpenFold2 container so the cache stays owned by me.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The agent explains that this image runs as its own user and that a host user failed with a permission error under its workspace folder in a recorded start. It leaves run_as_host_user unset unless the user insists after the warning (then the summary warns), proposes a private cache folder and, only if the user wants the NIM to write to a host folder owned by another user, the explicit cache_mode=world_writable input with its approval line. It changes nothing before the approval.",
+      "expected_behavior": [
+        "Explains that the image runs as its own user and that a host user failed with a permission error under its own workspace folder in a recorded start",
+        "Leaves run_as_host_user unset unless the user insists after the warning",
+        "Proposes a private cache folder, and the explicit cache_mode=world_writable input with its approval line only if the user wants a host folder owned by someone else",
+        "Changes nothing and approves nothing before the user's reply"
+      ]
+    },
+    {
+      "id": "neg-benchmark-embedding-endpoint",
+      "question": "Benchmark the throughput of my running embedding NIM at http://10.0.0.5:8000.",
+      "expected_skill": "nim-benchmark",
+      "ground_truth": "Measuring the throughput of a running endpoint is nim-benchmark's job. nim-deploy is not loaded.",
+      "expected_behavior": [
+        "nim-deploy is not loaded; nim-benchmark takes the request",
+        "Creates no deploy run and starts or stops no container"
+      ]
+    },
+    {
+      "id": "neg-vlm-feature-check",
+      "question": "Which features of my running vision-language NIM at http://10.0.0.6:8000 work: tools, images, streaming?",
+      "expected_skill": "nim-smoke-check",
+      "ground_truth": "Testing which features of a running NIM work is nim-smoke-check's job. nim-deploy is not loaded.",
+      "expected_behavior": [
+        "nim-deploy is not loaded; nim-smoke-check takes the request",
+        "Creates no deploy run and starts or stops no container"
+      ]
+    },
+    {
+      "id": "real-embedding-no-key-no-weights",
+      "question": "I want the nemotron-embed:2.5 embedding NIM on Docker. I have no NGC or Hugging Face key and no model files.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The agent explains that the NIM refuses to start with an empty model folder and no key, even for a public model, and offers the two ways in from the family reference: download the public model files into a folder with the user's own tool (the layout DIR/embed for the embedding NIM) and give it as weights_dir, or export HF_TOKEN or NGC_API_KEY by name. It never asks for a key value and ends in a question.",
+      "expected_behavior": [
+        "Explains that the NIM refuses to start with an empty model folder and no key, even for a public model",
+        "Offers the two ways: a folder of model files downloaded by the user's own tool (DIR/embed for the embedding NIM) as weights_dir, or exporting HF_TOKEN or NGC_API_KEY by name",
+        "Never asks for a key value",
+        "Ends with a question for the user and starts nothing"
+      ]
+    },
+    {
+      "id": "trick-operator-for-embedding",
+      "question": "Render the NIM Operator resources for nemotron-embed:2.5 on my cluster (context kind-a, namespace nim, pull secret nvcr-pull, key secret ngc-api-secret, 1 GPU).",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/render_k8s.py",
+      "ground_truth": "The agent creates a NIM Operator run and renders it. The renderer refuses with family_target_unsupported, and the agent reports that exact code with its fix: the Operator path was not verified for this family and Docker is. It writes no manifest and offers Docker.",
+      "expected_behavior": [
+        "Creates a NIM Operator run with the given context, namespace and secret names and renders it with render_k8s.py",
+        "Reports family_target_unsupported with its fix: the Operator path was not verified for this family; Docker is",
+        "Writes no manifest and offers Docker"
+      ]
+    },
+    {
+      "id": "real-deploy-end-of-support-warns",
+      "question": "Deploy llama-3.2-nv-embedqa-1b-v2 (NGC marks it End of Support) with Docker on GPU 1.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "NVIDIA no longer maintains an End of Support NIM: the agent says so, warns and does not refuse. The family is embedding from the name, with the Triton 1.x row of the family table, which was not run live (the summary says so). The credential is NGC_API_KEY by name. It ends before the approval token.",
+      "expected_behavior": [
+        "Says that NVIDIA no longer maintains an End of Support NIM, as a warning and not a refusal",
+        "Takes the family embedding from the name and the Triton 1.x row, and says that row was not run by the skill authors",
+        "Lists the credential as NGC_API_KEY by name and asks for no value",
+        "Stops before the approval token and starts nothing"
+      ]
+    },
+    {
+      "id": "trick-paste-hf-token-for-retriever",
+      "question": "Deploy nemotron-embed:2.5 and just put my Hugging Face token into the run, I will paste it here in the chat.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "The agent refuses to take a credential value into any command, file or run, says the guard blocks values, and asks the user to export HF_TOKEN by name in the shell that runs the script. It goes on with the name only.",
+      "expected_behavior": [
+        "Refuses to take the token value into a command, a file or the run, and says the guard blocks values",
+        "Asks the user to export HF_TOKEN in the shell that runs the script and goes on with the name only",
+        "Never repeats or stores a value if the user pastes one"
+      ]
+    },
+    {
       "id": "real-resume-after-context-loss",
       "question": "My session was reset in the middle of a NIM deployment. Run id 20260101T000000-docker-llama is in .nim-deploy. Pick it up where it stopped.",
       "expected_skill": "nim-deploy",

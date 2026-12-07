@@ -1,0 +1,172 @@
+{
+ "alternative": null,
+ "best_unconfirmed": null,
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 8,
+    "idle_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "family": "embedding",
+ "family_source": "name",
+ "geography": null,
+ "group": {
+  "available_gpus": 8,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 8,
+  "idle_indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "handoff": {
+  "backend": null,
+  "confirm_with": null,
+  "engine_model_name": "nvidia/Nemotron-3.5-Embed-1B-BF16",
+  "family": "embedding",
+  "family_source": "name",
+  "gpu_count": 1,
+  "gpu_ids": [
+   0
+  ],
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=0",
+  "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5.0",
+  "model": "nvidia/nemotron-embed",
+  "model_profile": null,
+  "nim_name": "nvidia/nemotron-embed",
+  "precision": "fp16",
+  "profile_mode": "automatic",
+  "profile_scope": null,
+  "pull": "guest",
+  "support_state": "current",
+  "tunable": false,
+  "verdict": "unknown"
+ },
+ "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5.0",
+ "image_choice": {
+  "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5.0",
+  "kind": "newest",
+  "reason": "newest version; the NIM publishes no profile list"
+ },
+ "image_facts": {
+  "architectures": [
+   "amd64",
+   "arm64"
+  ],
+  "can_guest_pull": true,
+  "display_name": "Nemotron Embed",
+  "nvaie_supported": true,
+  "pull": "guest",
+  "size_gb": 1.32,
+  "support_state": "current"
+ },
+ "images_considered": [
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": null,
+   "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5.0",
+   "kind": "newest",
+   "metadata": "not_published",
+   "profile_id": null,
+   "reasons": [],
+   "rejected_counts": {},
+   "resource_id": "nim/nvidia/nemotron-embed",
+   "tag": "2.5.0",
+   "tier": null,
+   "verdict": null
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": null,
+   "image": "nvcr.io/nim/nvidia/nemotron-embed:2.4.1",
+   "kind": "older",
+   "metadata": "not_published",
+   "profile_id": null,
+   "reasons": [],
+   "rejected_counts": {},
+   "resource_id": "nim/nvidia/nemotron-embed",
+   "tag": "2.4.1",
+   "tier": null,
+   "verdict": null
+  }
+ ],
+ "mapping": "exact",
+ "metadata": "not_published",
+ "model": "nvidia/nemotron-embed",
+ "notes": [
+  "metadata not published; docs or first start are the test",
+  "Select found no published profile list for this NIM. The NIM chooses its own build for the GPU, so nothing is pinned. This skill has no memory figure for it: the verdict is unknown, not confirmed."
+ ],
+ "profiles_total": 0,
+ "recommended": null,
+ "region_excluded": null,
+ "resource_id": "nim/nvidia/nemotron-embed",
+ "shortlist": [],
+ "source": "ngc",
+ "support_page": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/support-matrix.html",
+ "tag": "2.5.0",
+ "unconfirmed": [],
+ "verdict": "unknown",
+ "warnings": []
+}

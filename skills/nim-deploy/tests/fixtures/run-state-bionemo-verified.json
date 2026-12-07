@@ -1,0 +1,133 @@
+{
+  "run_id": "20261207T000000-docker-openfold2",
+  "state": "record",
+  "target": "docker",
+  "runner": "docker",
+  "inputs": {
+    "image": {
+      "value": "nvcr.io/nim/openfold/openfold2:2.7.0",
+      "source": "select"
+    },
+    "gpus": {
+      "value": "device=0",
+      "source": "select"
+    },
+    "name": {
+      "value": "openfold2",
+      "source": "default"
+    },
+    "port": {
+      "value": "8000",
+      "source": "default"
+    },
+    "container_port": {
+      "value": "8000",
+      "source": "image-metadata"
+    },
+    "family": {
+      "value": "bionemo",
+      "source": "select"
+    },
+    "nim_name": {
+      "value": "openfold/openfold2",
+      "source": "select"
+    }
+  },
+  "handoff": {
+    "family_source": "name",
+    "profile": {
+      "id": null,
+      "name": null,
+      "mode": "automatic",
+      "chosen_in": "nim-select",
+      "pinned_as": "none",
+      "gpus_needed": 1
+    },
+    "values": {},
+    "files": [],
+    "warnings": [],
+    "pending": []
+  },
+  "attempts": {
+    "plan": 1,
+    "render": 1,
+    "validate": 1,
+    "approve": 1,
+    "apply": 1,
+    "wait_ready": 1,
+    "verify": 1,
+    "record": 1
+  },
+  "history": [
+    {
+      "from": "intake",
+      "to": "plan",
+      "at": "2026-12-07T09:00:00+00:00"
+    },
+    {
+      "from": "plan",
+      "to": "render",
+      "at": "2026-12-07T09:00:01+00:00"
+    },
+    {
+      "from": "render",
+      "to": "validate",
+      "at": "2026-12-07T09:00:05+00:00"
+    },
+    {
+      "from": "validate",
+      "to": "approve",
+      "at": "2026-12-07T09:01:00+00:00"
+    },
+    {
+      "from": "approve",
+      "to": "apply",
+      "at": "2026-12-07T09:02:00+00:00"
+    },
+    {
+      "from": "apply",
+      "to": "wait_ready",
+      "at": "2026-12-07T09:02:10+00:00"
+    },
+    {
+      "from": "wait_ready",
+      "to": "verify",
+      "at": "2026-12-07T09:03:23+00:00"
+    },
+    {
+      "from": "verify",
+      "to": "record",
+      "at": "2026-12-07T09:03:40+00:00"
+    }
+  ],
+  "verify": {
+    "ready": {
+      "ready": true,
+      "models": [],
+      "models_probe": "absent",
+      "polls": 40,
+      "url": "http://127.0.0.1:18092",
+      "health_path": "/v1/health/ready",
+      "family": "bionemo",
+      "family_source": "select",
+      "startup_seconds": 1200
+    },
+    "smoke": {
+      "model": "openfold2",
+      "family": "bionemo",
+      "api": "bionemo-rest",
+      "request_path": "/biology/openfold/openfold2/predict-structure-from-msa-and-template",
+      "smoke_level": "request",
+      "smoke_checks": {
+        "predict": "pass"
+      },
+      "verified": true,
+      "latency_ms": 9400.0,
+      "warnings": [
+        "the request is taken from the NIM's public page, not run by the skill authors"
+      ]
+    }
+  },
+  "approvals": [],
+  "artifacts": {}
+}

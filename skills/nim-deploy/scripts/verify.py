@@ -5,11 +5,15 @@
 """Check a running NIM endpoint (stdlib urllib only).
 
   ready   poll /v1/health/ready (NIM; 503 while loading, 200 when ready) or /health (when the
-          first path is 404), then GET /v1/models; a run that pins a profile also reads
-          GET /v1/metadata to confirm the active profile (see profile_check); a Docker run whose
-          container has exited ends the wait at once (see container_problem); a run with a startup
-          budget (a model-free run) is waited out in chunks of at most 480 s
-  smoke   one chat completion with max_tokens 1
+          first path is 404), then GET /v1/models (a BioNeMo NIM or another non-chat NIM is ready
+          on the health route alone); a run that pins a profile also reads GET /v1/metadata to
+          confirm the active profile (see profile_check); a Docker run whose container has exited
+          ends the wait at once (see container_problem); a run with a startup budget (a
+          model-free run or a non-LLM NIM) is waited out in chunks of at most 480 s
+  smoke   the request the NIM's family documents: one chat completion with max_tokens 1 for an
+          LLM; embeddings, ranking, a BioNeMo prediction, or text, image and a text-only twin for
+          a VLM (--kind, --request-file, --text-only, --dry-run); a NIM with no known request is
+          reported as `health_only` and asks the user
   triage  match container or pod logs against log-triage.json and print the fixes
 
 With --run RUN the result is stored in the run and the run advances (ready: wait_ready > verify or
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,6 +38,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import families
 import nd_common as nd
 import nd_contract
 import nextstep
@@ -41,6 +47,8 @@ import runners
 
 TRIAGE_RULES = Path(__file__).resolve().parent / "log-triage.json"
 NIM_HEALTH, FALLBACK_HEALTH = "/v1/health/ready", "/health"
+MAX_BODY = 64 << 20  # an answer larger than this is cut (a BioNeMo prediction can be several MB)
+MAX_IDS = 50
 
 
 def advance(state: dict[str, Any] | None, *path: str) -> None:
@@ -95,10 +103,9 @@ def get_json(
     if scheme not in ("http", "https"):
         # Only the scheme is named: a URL can carry credentials, and this text may be logged.
         return 0, None, f"only http and https endpoints are checked, got scheme {scheme!r}"
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"} if data else {}
-    )
+    if body is not None:  # the one function that sends a POST
+        return post_json(url, body, None, timeout)[:3]
+    request = urllib.request.Request(url)
     try:
         # The scheme check above keeps file: and custom schemes away from urlopen.
         with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
@@ -110,14 +117,89 @@ def get_json(
         return 0, None, str(exc)[:300]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is an answer, never a second request: a POST body must not follow a redirect."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+def is_loopback(host: str | None) -> bool:
+    return bool(host) and (host in ("localhost", "::1") or str(host).startswith("127."))
+
+
+def post_json(
+    url: str, body: dict[str, Any], key_env: str | None = None, timeout: float = 30
+) -> tuple[int, Any, str, str]:
+    """(status, parsed JSON or None, detail, content type). THE function that sends a POST.
+
+    Only http and https, no user name or password in the URL, no redirect followed (a 3xx comes
+    back as its own status with the detail `redirect refused`), the proxy settings of the
+    environment ignored for a loopback URL, and an answer larger than 64 MiB is cut. The key named
+    by `key_env` (a variable NAME) goes into an Authorization header and nowhere else. The answer
+    is parsed and returned; callers keep counts and names, never a payload. Status 0 means the
+    endpoint was not reached (the detail says why, without the URL)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return 0, None, "endpoint URL could not be parsed", ""
+    if parts.scheme not in ("http", "https"):
+        return 0, None, f"only http and https endpoints are checked, got scheme {parts.scheme!r}", ""
+    if parts.username or parts.password:
+        return 0, None, "a URL with a user name or password is refused", ""
+    headers = {"Content-Type": "application/json"}
+    secret = os.environ.get(key_env, "") if key_env else ""
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+    handlers: list[Any] = [_NoRedirect()]
+    if is_loopback(host):
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        # The scheme check above keeps file: and custom schemes away from the opener.
+        with opener.open(request, timeout=timeout) as response:  # nosec B310
+            raw = response.read(MAX_BODY + 1)
+            kind = response.headers.get("Content-Type", "")[:60]
+            if len(raw) > MAX_BODY:
+                return response.status, None, "the answer is larger than 64 MiB", kind
+            text = raw.decode(errors="replace")
+            return response.status, json.loads(text) if text.strip() else None, "", kind
+    except urllib.error.HTTPError as exc:
+        kind = (exc.headers.get("Content-Type", "") if exc.headers else "")[:60]
+        if 300 <= exc.code < 400:
+            return exc.code, None, "redirect refused", kind
+        raw = exc.read(4096).decode(errors="replace")
+        try:
+            return exc.code, json.loads(raw), nd.clip(raw, 300), kind
+        except ValueError:
+            return exc.code, None, nd.clip(raw, 300), kind
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, None, str(exc)[:300], ""
+
+
+def ids_from(models: Any) -> list[str]:
+    """Served model ids from the three shapes a NIM answers: `data[].id` (OpenAI), `available_models`
+    (strings) or `models` (strings, or objects with `id` or `name`); each clipped, at most 50."""
+    if not isinstance(models, dict):
+        return []
+    found: list[Any] = []
+    if isinstance(models.get("data"), list):
+        found = [item.get("id") for item in models["data"] if isinstance(item, dict)]
+    elif isinstance(models.get("available_models"), list):
+        found = list(models["available_models"])
+    elif isinstance(models.get("models"), list):
+        found = [
+            item.get("id") or item.get("name") if isinstance(item, dict) else item
+            for item in models["models"]
+        ]
+    return [nd.clip(item) for item in found if isinstance(item, str) and item][:MAX_IDS]
+
+
 def served_ids(base: str) -> tuple[int, list[str], str]:
     status, models, detail = get_json(f"{base}/v1/models")
-    items = (models or {}).get("data", []) if isinstance(models, dict) else []
-    return (
-        status,
-        [item["id"] for item in items if isinstance(item, dict) and item.get("id")],
-        detail,
-    )
+    return status, ids_from(models), detail
 
 
 def served_max_len(base: str) -> int | None:
@@ -355,9 +437,30 @@ def stop_if_budget_spent(args: argparse.Namespace) -> None:
     finish(state, False, "ask_user", facts, [nd.error("not_ready", spent, fix)])
 
 
+def run_family(args: argparse.Namespace, state: dict[str, Any] | None) -> tuple[str, str, dict[str, Any]]:
+    """(family, source, inputs) for `ready` and `smoke`: `--kind`, else the run's family, else
+    `llm` (a call with neither behaves as before the families)."""
+    inputs = nd.run_inputs(state) if state else {}
+    kind = getattr(args, "kind", None)
+    if kind:
+        return kind, "user", inputs
+    if state:
+        found, how = families.detect(inputs)
+        return found, nextstep.family_summary(state)["source"] if how == "input" else how, inputs
+    return "llm", "default", inputs
+
+
+def startup_seconds(state: dict[str, Any] | None) -> int | None:
+    """Seconds from the clock start of the startup budget to now (None without a clock)."""
+    start = nd_contract.startup_clock(state) if state else None
+    return None if start is None else max(0, int((nd.utc_now() - start).total_seconds()))
+
+
 def cmd_ready(args: argparse.Namespace) -> None:
     stop_if_budget_spent(args)
     state = nimdeploy.load_or_fail(args.run) if args.run else None
+    family, family_source, inputs = run_family(args, state)
+    row = families.spec(family, inputs)
     advance(state, "wait_ready")
     mismatch = port_problem(state)
     if mismatch:
@@ -379,16 +482,26 @@ def cmd_ready(args: argparse.Namespace) -> None:
             status, _, detail = get_json(f"{base}{health}")
         last = nd.clip(f"{health} -> {status or detail}", 300)  # an untrusted answer
         if status == 200:
-            status, ids, detail = served_ids(base)
-            if status == 200 and ids:
+            ids: list[str] = []
+            listed = 200
+            if row["models"] != "none":
+                listed, ids, detail = served_ids(base)
+            # HTTP 200 on the health route decides; a family that needs model ids waits for them
+            if ids or row["models"] != "required":
                 facts = {
                     "ready": True,
                     "models": [nd.clip(item) for item in ids],  # untrusted: control characters, credentials
+                    "models_probe": "ok" if ids else ("absent" if row["models"] != "none" else "skipped"),
                     "polls": polls,
                     "url": base,
                     "health_path": health,
+                    "family": family,
+                    "family_source": family_source,
                 }
-                length = served_max_len(base)
+                seconds = startup_seconds(state)
+                if seconds is not None:
+                    facts["startup_seconds"] = seconds
+                length = served_max_len(base) if ids else None
                 if length is not None:
                     facts["max_model_len"] = length  # /v1/models carries it per model
                 check = profile_check(state, base)
@@ -399,7 +512,7 @@ def cmd_ready(args: argparse.Namespace) -> None:
                 remember(state, "ready", facts)
                 advance(state, "verify")
                 finish(state, True, "verify", facts)
-            last = nd.clip(f"/v1/models -> {status or detail}", 300)
+            last = nd.clip(f"/v1/models -> {listed or detail}", 300)
         if time.monotonic() + args.interval > deadline:
             break
         time.sleep(args.interval)
@@ -473,37 +586,19 @@ def profile_mismatch(
 
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
+    family, how, inputs = run_family(args, state)
+    if family != "llm" or args.request_file or args.dry_run or args.text_only:
+        smoke_family(args, state, family, how, inputs)
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
-    _, ids, _ = served_ids(base)
-    if requested and (requested in ids or not ids):
-        model = requested
-    elif len(ids) == 1:
-        model = ids[0]
-    else:
-        shown = [nd.clip(item) for item in ids]
-        message = f"{base}/v1/models serves {shown or 'no models'} and none is {requested!r}"
-        finish(
-            state,
-            False,
-            "ask_user",
-            {"requested": requested, "served_models": shown},
-            [
-                nd.error(
-                    "model_ambiguous",
-                    message,
-                    "Ask the user which id to test, then pass --model ID",
-                )
-            ],
-            nd.EXIT_PRECONDITION,
-        )
+    model = resolve_model(args, state, base, requested)
     body = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply with OK."}],
         "max_tokens": 1,
     }
     start = time.perf_counter()
-    status, payload, detail = get_json(f"{base}/v1/chat/completions", body, args.timeout)
+    status, payload, detail = get_json(f"{base}/v1/chat/completions", body, args.timeout or 120)
     latency = round((time.perf_counter() - start) * 1000, 1)
     choices = (payload or {}).get("choices") or [] if isinstance(payload, dict) else []
     if status == 200 and choices:
@@ -538,6 +633,245 @@ def cmd_smoke(args: argparse.Namespace) -> None:
             )
         ],
     )
+
+
+def resolve_model(
+    args: argparse.Namespace, state: dict[str, Any] | None, base: str, requested: str | None
+) -> str:
+    """The id to put in a request: `--model` or the run's `model` when served (or when the NIM
+    lists none), else the single served id; several ids and no match is `model_ambiguous`."""
+    _, ids, _ = served_ids(base)
+    if requested and (requested in ids or not ids):
+        return requested
+    if len(ids) == 1:
+        return ids[0]
+    shown = [nd.clip(item) for item in ids]
+    message = f"{base}/v1/models serves {shown or 'no models'} and none is {requested!r}"
+    finish(
+        state,
+        False,
+        "ask_user",
+        {"requested": requested, "served_models": shown},
+        [nd.error("model_ambiguous", message, "Ask the user which id to test, then pass --model ID")],
+        nd.EXIT_PRECONDITION,
+    )
+
+
+TOLD = ("user", "select", "checkpoint", "record", "backend")  # sources that are not a guess
+SMOKE_NOT_RUN = (
+    "SMOKE NOT RUN: no documented cheap request is known for this NIM, so ready only proves that "
+    "it answers its health route. It is not tested."
+)
+HEALTH_ONLY_QUESTION = (
+    "No documented request is known for this NIM, so only its health route was tested. Record it "
+    "as ready but not tested? Give a request with --request-file to test one."
+)
+IMAGE_NOT_VERIFIED = "IMAGE INPUT NOT VERIFIED: only the text request was sent."
+PUBLIC_PAGE = "taken from the NIM's public page, not run by the skill authors"
+CHECK_KEYS = {"embedding": "embedding", "ranking": "ranking", "predict": "predict", "request_file": "predict"}
+
+
+def error_fields(payload: Any, kind: str, status: int) -> dict[str, Any]:
+    """What a refused request may report: its status, content type and the NAMES of the error
+    fields (a validation `loc` list names request fields). Never the message text or any input."""
+    names: list[str] = []
+    if isinstance(payload, dict):
+        names = sorted(str(key)[:30] for key in payload)[:8]
+        detail = payload.get("detail")
+        if isinstance(detail, list):
+            for item in detail[:4]:
+                loc = item.get("loc") if isinstance(item, dict) else None
+                if isinstance(loc, list):
+                    names += [nd.clip(part, 30) for part in loc if isinstance(part, str)][:6]
+    return {"status": status, "content_type": kind, "error_fields": names[:14]}
+
+
+def send_step(
+    base: str, step: dict[str, Any], args: argparse.Namespace
+) -> tuple[int, Any, str, str, float]:
+    """One request of a smoke through `post_json`: (status, payload, detail, content type, ms)."""
+    wanted = args.timeout if args.timeout is not None else step["timeout_s"]
+    limit = min(float(wanted), families.MAX_SMOKE_TIMEOUT_S)
+    url = base + step["path"]
+    start = time.perf_counter()
+    status, payload, detail, kind = post_json(url, step["body"], None, limit)
+    return status, payload, detail, kind, round((time.perf_counter() - start) * 1000, 1)
+
+
+def smoke_failure(
+    state: dict[str, Any] | None, facts: dict[str, Any], code: str, message: str, fix: str
+) -> NoReturn:
+    remember(state, "smoke", facts)
+    advance(state, "diagnose")
+    finish(state, False, "diagnose", facts, [nd.error(code, message[:300], fix)])
+
+
+def smoke_family(
+    args: argparse.Namespace,
+    state: dict[str, Any] | None,
+    family: str,
+    how: str,
+    inputs: dict[str, Any],
+) -> NoReturn:
+    """The smoke of every family but a plain chat LLM: a documented request per family, a VLM text
+    and image check, a request file, a dry run, or `health_only`."""
+    row = families.spec(family, inputs)
+    base = args.url.rstrip("/")
+    request: dict[str, Any] | None = None
+    if args.request_file:
+        try:
+            request = families.check_request_file(args.request_file)
+        except nd.ModelInputError as exc:
+            finish(state, False, "ask_user", {}, [nd.error(exc.code, str(exc), exc.fix)], nd.EXIT_INPUT)
+    requested = args.model or (nd.input_value(state, "model") if state else None)
+    needs_id = row["models"] == "required" and request is None  # BioNeMo and other: no served id
+    if args.dry_run:
+        model = requested
+    elif needs_id:
+        model = resolve_model(args, state, base, requested)
+    else:
+        model = None
+    short = (row.get("nim_name") or "").rsplit("/", 1)[-1] or None
+    steps = families.smoke_steps(row, model, request, args.text_only)
+    if args.dry_run:
+        plan = {
+            "dry_run": True, "sent": False, "family": family, "family_source": how,
+            "api": row["api"], "requests": families.describe(steps, request is not None),
+            "model": model or ("MODEL (the served id is read when the smoke runs)" if needs_id else short),
+            "note": "nothing was sent: this is the plan; run the same command without --dry-run to send it",
+        }  # fmt: skip
+        if request is not None:
+            plan["request_file"] = {"basename": request["basename"], "sha256": request["sha256"]}
+        if not steps:
+            plan["health_only"] = True
+            plan["note"] = SMOKE_NOT_RUN
+        finish(state, True, "ask_user", plan, None, nd.EXIT_OK)
+    guessed = how not in TOLD
+    if family == "vlm" and request is None:
+        smoke_vlm(args, state, row, base, model, steps, guessed)
+    facts: dict[str, Any] = {
+        "model": model or short, "family": family, "api": row["api"],
+        "request_path": steps[0]["path"] if steps else None,
+    }  # fmt: skip
+    warnings: list[str] = []
+    if row.get("request_verified") == "docs" or (row["verified"] == "docs" and family == "bionemo"):
+        warnings.append(f"the request is {PUBLIC_PAGE}")
+    if request is not None:
+        facts["request_file"] = {"basename": request["basename"], "sha256": request["sha256"]}
+    if not steps:
+        health_only(args, state, row, base, facts)
+    step = steps[0]
+    status, payload, detail, kind, latency = send_step(base, step, args)
+    ok, found, reason = families.judge(row, step, status, payload)
+    facts.update(latency_ms=latency, **({"reason": reason} if reason else {}))
+    if not ok:
+        facts.update(status=status, smoke_level="request", smoke_checks={CHECK_KEYS.get(step["step"], "predict"): "fail"})
+        if request is not None:
+            facts.update(error_fields(payload, kind, status))
+            shown = f"HTTP {status}" if status else "the endpoint did not answer"
+            smoke_failure(state, facts, "smoke_failed", f"{step['path']} returned {shown}; the message is not shown",
+                          "Check the request file against the NIM's API page, then run verify.py triage")  # fmt: skip
+        if reason == "wrong_route":
+            smoke_failure(state, facts, "wrong_route", f"{step['path']} returned {status}: the NIM does not serve this route",
+                          "The family may be wrong: pass --kind or set family, then run again")  # fmt: skip
+        message = f"{step['path']} returned {status}: {detail}" if status != 200 else f"{step['path']} answered 200 but {reason}"
+        smoke_failure(state, facts, "smoke_failed", message,
+                      "Check the model id with GET /v1/models, then run verify.py triage")  # fmt: skip
+    check = CHECK_KEYS.get(step["step"], "predict")
+    facts.update(found, smoke_level="request", smoke_checks={check: "pass"}, verified=True)
+    check_record = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
+    if check_record:
+        warnings += profile_warning(check_record)
+    facts["warnings"] = warnings
+    remember(state, "smoke", facts)
+    if state is not None:
+        facts["next_command"] = nextstep.script(f"nimdeploy.py record {state['run_id']} --result ok")
+    finish(state, True, "record", facts)
+
+
+def health_only(
+    args: argparse.Namespace, state: dict[str, Any] | None, row: dict[str, Any], base: str, facts: dict[str, Any]
+) -> NoReturn:
+    """No request is known: test the health route and ask, never report the NIM as tested."""
+    path = row["ready_path"]
+    status, _, detail = get_json(f"{base}{path}", None, 10)
+    if status == 404:
+        path = FALLBACK_HEALTH
+        status, _, detail = get_json(f"{base}{path}", None, 10)
+    facts.update(smoke_level="health_only", smoke_checks={}, verified=False, request_path=None,
+                 reason="smoke_unavailable", health_path=path)  # fmt: skip
+    if status != 200:
+        facts["status"] = status
+        smoke_failure(state, facts, "smoke_failed", f"{path} returned {status or nd.clip(detail)}",
+                      "Check that the NIM is running, then run verify.py triage")  # fmt: skip
+    facts["warnings"] = [SMOKE_NOT_RUN]
+    facts["question"] = HEALTH_ONLY_QUESTION
+    remember(state, "smoke", facts)
+    if state is not None:
+        facts["next_command"] = ""  # only after the user's yes:
+        facts["then_command"] = nextstep.script(f"nimdeploy.py record {state['run_id']} --result ok")
+    finish(state, True, "ask_user", facts)
+
+
+def smoke_vlm(
+    args: argparse.Namespace,
+    state: dict[str, Any] | None,
+    row: dict[str, Any],
+    base: str,
+    model: str | None,
+    steps: list[dict[str, Any]],
+    guessed: bool,
+) -> NoReturn:
+    """A text request, an image request and a text-only twin. The image counts when the prompt
+    token count of the image request is larger than the twin's. When the family was only guessed
+    from an image name, an image problem is a warning and the text request decides."""
+    facts: dict[str, Any] = {
+        "model": model, "family": "vlm", "api": row["api"], "request_path": steps[0]["path"],
+    }  # fmt: skip
+    warnings: list[str] = []
+    answers: dict[str, tuple[bool, dict[str, Any], str, int, str]] = {}
+    latency = 0.0
+    for step in steps:
+        status, payload, detail, _kind, took = send_step(base, step, args)
+        ok, found, reason = families.judge(row, step, status, payload)
+        answers[step["step"]] = (ok, found, reason, status, detail)
+        latency += took
+        if step["step"] == "text" and not ok:
+            facts.update(latency_ms=round(latency, 1), status=status, smoke_level="request",
+                         smoke_checks={"text": "fail"}, reason=reason)  # fmt: skip
+            code = "wrong_route" if reason == "wrong_route" else "smoke_failed"
+            smoke_failure(state, facts, code, f"chat completion returned {status}: {detail}",
+                          "Check the model id with GET /v1/models, then run verify.py triage")  # fmt: skip
+    facts["latency_ms"] = round(latency, 1)
+    checks = {"text": "pass", "image": "not_run"}
+    level = "request"
+    if args.text_only:
+        warnings.append(IMAGE_NOT_VERIFIED)
+    else:
+        image, twin = answers["image"], answers["twin"]
+        grown = (image[1].get("prompt_tokens"), twin[1].get("prompt_tokens"))
+        if image[0] and twin[0] and None not in grown and grown[0] > grown[1]:
+            checks["image"], level = "pass", "image"
+        elif image[0] and twin[0] and None in grown:
+            warnings.append("IMAGE INPUT NOT VERIFIED: the NIM did not report prompt token counts, so it cannot be told whether the image was read")
+        else:
+            checks["image"] = "fail"
+            hint = "this profile is text only: it accepts no image" if "At most 0 image" in image[4] else (
+                "the image request failed" if not (image[0] and twin[0]) else "the image did not add prompt tokens")  # fmt: skip
+            facts.update(smoke_level="request", smoke_checks=checks, status=image[3])
+            if not guessed:
+                smoke_failure(state, facts, "image_input_failed",
+                              f"the text request passed but the image request did not ({hint})",
+                              "Check the profile and the image limits, or rerun with --text-only and say so")  # fmt: skip
+            warnings.append(f"IMAGE INPUT NOT VERIFIED ({hint}); the family was guessed from the image name")
+    facts.update(smoke_level=level, smoke_checks=checks, verified=level == "image", warnings=warnings)
+    check_record = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
+    if check_record:
+        facts["warnings"] = warnings + profile_warning(check_record)
+    remember(state, "smoke", facts)
+    if state is not None:
+        facts["next_command"] = nextstep.script(f"nimdeploy.py record {state['run_id']} --result ok")
+    finish(state, True, "record", facts)
 
 
 def collect_logs(args: argparse.Namespace) -> str:
@@ -596,10 +930,13 @@ def cmd_triage(args: argparse.Namespace) -> None:
             code=nd.EXIT_EXTERNAL,
         )
     matches = []
+    alone: set[str] = set()  # rules that only count when no other rule matched
     for rule in json.loads(TRIAGE_RULES.read_text()):
         pattern = re.compile(rule["pattern"], re.I)
         line = next((line for line in lines if pattern.search(line)), None)
         if line is not None:
+            if rule.get("only_if_no_other_match"):
+                alone.add(rule["id"])
             matches.append(
                 {
                     "id": rule["id"],
@@ -608,6 +945,8 @@ def cmd_triage(args: argparse.Namespace) -> None:
                     "line": nd.scrub(line.strip()[:300]),
                 }
             )
+    if len(matches) > len(alone):  # an error rule matched: a progress line is not news
+        matches = [match for match in matches if match["id"] not in alone]
     facts: dict[str, Any] = {"matches": matches, "lines_scanned": len(lines)}
     if not matches:
         facts["tail"] = [nd.scrub(line[:300]) for line in lines[-20:]]
@@ -634,12 +973,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ready.add_argument("--run")
     ready.set_defaults(func=cmd_ready)
-    smoke = sub.add_parser("smoke", help="one chat completion with max_tokens 1")
+    ready.add_argument("--kind", choices=families.FAMILIES, help="NIM family (default: the run's)")
+    smoke = sub.add_parser("smoke", help="the request the NIM's family documents")
     smoke.add_argument("--url", required=True)
     smoke.add_argument(
         "--model", help="model id (default: the run's model; else the single served id)"
     )
-    smoke.add_argument("--timeout", type=float, default=120)
+    smoke.add_argument(
+        "--timeout", type=float, default=None,
+        help="seconds per request (default: 120 for chat, the family's own for the others; at most 420)",
+    )  # fmt: skip
+    smoke.add_argument("--kind", choices=families.FAMILIES, help="NIM family (default: the run's family, else llm)")
+    smoke.add_argument(
+        "--request-file", metavar="FILE",
+        help='JSON {"path": "/route", "body": {...}, "timeout_s": 120}: the request to send for a '
+        "NIM that has none documented here; read once, never printed",
+    )  # fmt: skip
+    smoke.add_argument("--text-only", action="store_true", help="VLM: skip the image check (says so)")
+    smoke.add_argument("--dry-run", action="store_true", help="print the planned requests and send nothing")
     smoke.add_argument("--run")
     smoke.set_defaults(func=cmd_smoke)
     triage = sub.add_parser("triage", help="match logs against known NIM failures")
