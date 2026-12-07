@@ -504,3 +504,102 @@ def test_the_smallest_allowed_suite_runs_without_raising(name: str, tmp_path: Pa
         summary, problems = nb_native.run_native_set(plan, plan["plan_id"], tmp_path / name, name)
     assert summary is None or summary["items"] == low
     assert all(p["code"] != "tool_failed" for p in problems)
+
+
+class ZeroVectorNim(FakeNim):
+    """An embedding NIM whose answer has the right count and dimension, but one vector of zeros."""
+
+    def embeddings(self, body: dict[str, Any]) -> dict[str, Any]:
+        doc = super().embeddings(body)
+        doc["data"][-1]["embedding"] = [0.0] * len(doc["data"][-1]["embedding"])
+        return doc
+
+
+@pytest.mark.parametrize("name", ["embed_pairs", "embed_retrieval"])
+def test_an_all_zero_embedding_fails_the_gate_instead_of_raising(name: str, tmp_path: Path) -> None:
+    with ZeroVectorNim("embedding") as fake:
+        summary, problems = run(tmp_path, fake.url, name)
+    assert summary is None and [p["code"] for p in problems] == ["quality_gate_failed"]
+    assert "zeros" in problems[0]["message"] and "gates.json" in problems[0]["fix"]
+    assert gates(tmp_path, name)["nonzero"] is False  # the gate report is current
+    assert not (tmp_path / name / "scores.json").exists()
+
+
+def test_nonzero_vectors_with_zero_components_are_valid(tmp_path: Path) -> None:
+    with FakeNim("embedding", embed="fact") as fake:  # one axis per fact: most components are 0
+        summary, problems = run(tmp_path, fake.url, "embed_pairs")
+    assert not problems and summary is not None and gates(tmp_path, "embed_pairs")["nonzero"] is True
+
+
+class BlankTruncatingNim(FakeNim):
+    """A vision NIM that answers well on a real image and is cut off by the limit on a blank one."""
+
+    blank: set[bytes] = set()
+
+    def chat(self, body: dict[str, Any]) -> dict[str, Any]:
+        import base64
+
+        doc = super().chat(body)
+        url = next(p["image_url"]["url"] for p in body["messages"][0]["content"] if p.get("type") == "image_url")
+        if base64.b64decode(url.split(",", 1)[1]) in self.blank:
+            doc["choices"][0]["finish_reason"] = "length"
+        return doc
+
+
+def test_a_blank_image_control_cut_off_by_the_limit_publishes_no_lift(tmp_path: Path) -> None:
+    items = nb_suites.vlm_items(100)
+    with BlankTruncatingNim("vlm", vlm="oracle") as fake:
+        fake.blank = {nb_suites.blank_png(it["size"]) for it in items}
+        summary, problems = run(tmp_path, fake.url, "vlm_synthetic")
+        assert len(fake.posts_to("/v1/chat/completions")) == 200  # both arms were sent
+    assert summary is None and [p["code"] for p in problems] == ["answers_truncated"]
+    assert "blank-image control" in problems[0]["message"]
+    assert not (tmp_path / "vlm_synthetic" / "scores.json").exists()
+
+
+def test_the_image_arm_truncation_message_names_the_arm(tmp_path: Path) -> None:
+    with FakeNim("vlm", vlm="truncating") as fake:
+        _summary, problems = run(tmp_path, fake.url, "vlm_synthetic")
+    assert "image answers" in problems[0]["message"]
+    assert nb_native.truncated(nb_native.TRUNCATION_LIMIT, "image") is None
+
+
+class NoMessageNim(FakeNim):
+    """A vision NIM whose 200 answer has a choice with no text message."""
+
+    shape = "empty_choice"
+
+    def chat(self, body: dict[str, Any]) -> dict[str, Any]:
+        doc = super().chat(body)
+        if self.shape == "empty_choice":
+            doc["choices"] = [{}]
+        elif self.shape == "null_content":
+            doc["choices"][0]["message"]["content"] = None
+        elif self.shape == "list_content":
+            doc["choices"][0]["message"]["content"] = [{"type": "text", "text": "3"}]
+        return doc
+
+
+def test_answer_of_returns_the_invalid_shape_for_a_choice_without_a_text_message() -> None:
+    ok = {"choices": [{"message": {"content": "3"}, "finish_reason": "length"}]}
+    assert nb_native.answer_of(ok) == ("3", True)
+    assert nb_native.answer_of({"choices": [{"message": {"content": ""}}]}) == ("", False)  # an empty answer
+    for bad in (
+        {"choices": [{}]},
+        {"choices": [{"message": {}}]},
+        {"choices": [{"message": {"content": None}}]},
+        {"choices": [{"message": {"content": ["3"]}}]},
+        {"choices": [{"message": "3"}]},
+    ):
+        assert nb_native.answer_of(bad) is None, bad
+        assert nb_native.answer_reply(bad) == ()
+
+
+@pytest.mark.parametrize("shape", ["empty_choice", "null_content", "list_content"])
+def test_a_200_answer_with_no_text_message_fails_the_response_gate(shape: str, tmp_path: Path) -> None:
+    with NoMessageNim("vlm", vlm="oracle") as fake:
+        fake.shape = shape
+        summary, problems = run(tmp_path, fake.url, "vlm_synthetic")
+    assert summary is None and [p["code"] for p in problems] == ["quality_gate_failed"]
+    assert gates(tmp_path, "vlm_synthetic")["answered"] is False  # not scored as a wrong answer
+    assert not (tmp_path / "vlm_synthetic" / "scores.json").exists()

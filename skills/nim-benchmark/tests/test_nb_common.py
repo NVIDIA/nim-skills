@@ -504,3 +504,71 @@ def test_a_fast_reply_and_an_error_status_are_unchanged_by_the_deadline() -> Non
         assert nb_common.get_status(fake.url + "/v1/health/ready", None, timeout=0.5) == 200
         bad = nb_common.post_json(fake.url + "/v1/nothing", {}, None, timeout=0.5)
         assert bad.status >= 400 and bad.data is None
+
+
+def test_the_readiness_status_does_not_wait_for_the_body() -> None:
+    """HTTP 200 headers are the answer: a body that never ends must not turn ready into no answer."""
+    with Dripper("body") as slow:
+        base = slow.url.removesuffix("/v1/x")
+        started = time.monotonic()
+        assert nb_common.get_status(slow.url, None, timeout=0.5) == 200
+        assert nb_common.health_status(base, None, timeout=0.5) == 200
+        assert time.monotonic() - started < 1.0
+        # a POST still reads its (bounded) body, so the same reply is cut at the deadline
+        with pytest.raises(TimeoutError):
+            nb_common.post_json(slow.url, {"a": 1}, None, timeout=0.5)
+
+
+def test_an_error_status_is_returned_without_reading_its_body() -> None:
+    import http.server
+    import threading
+
+    class Slow503(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(503)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            self.wfile.flush()
+            time.sleep(1.5)  # the body never comes within the test
+
+        def log_message(self, *_a: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow503)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        started = time.monotonic()
+        assert nb_common.get_status(f"http://127.0.0.1:{server.server_address[1]}/x", None, timeout=0.5) == 503
+        assert time.monotonic() - started < 1.0
+    finally:
+        server.shutdown()
+
+
+def test_a_deeply_nested_error_body_keeps_its_status_and_names_no_fields() -> None:
+    import http.server
+    import threading
+
+    deep = b"[" * 200_000 + b"]" * 200_000
+
+    class Nested422(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(422)
+            self.send_header("Content-Length", str(len(deep)))
+            self.end_headers()
+            self.wfile.write(deep)
+
+        def log_message(self, *_a: Any) -> None:
+            pass
+
+    assert nb_common._field_names(deep) == ()
+    assert nb_common._field_names(b'{"detail": [{"loc": ["body", "input"]}]}') == ("input",)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Nested422)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        reply = nb_common.post_json(f"http://127.0.0.1:{server.server_address[1]}/x", {"a": 1}, None, timeout=5)
+        assert reply.status == 422 and reply.fields == () and reply.data is None
+    finally:
+        server.shutdown()

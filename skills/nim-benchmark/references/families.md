@@ -35,7 +35,10 @@ from `check`, never from this page.
   `cache_salt: not_applicable`.
 - Time to first token and token gaps do not exist. Do not report them and do not invent them.
 - The plan prints the total number of requests and the peak concurrency. A baseline endpoint
-  doubles the request count: the same load goes to both.
+  doubles the request count: the same load goes to both. The total counts the measured requests
+  only. A run that had failed requests is sent once more (a BioNeMo run also sends its warm-up
+  request again in every repeat), so the report's workload line adds the warm-up requests and the
+  most a run can send if every run is retried: tell the user that figure before they approve.
 - `check --family F` also reads the NIM's readiness route (`GET /v1/health/ready`); it must answer 200.
 - Hard caps, each a `bad_input`: loads at most 256, requests at most 20,000 per run, inputs per request
   and passages at most 512, request timeout at most 900 s, an image at most 2048 pixels a side. A

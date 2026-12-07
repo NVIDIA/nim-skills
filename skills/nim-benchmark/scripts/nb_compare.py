@@ -20,6 +20,7 @@ Exit codes: 0 ok, 2 bad input. Never prompts. Stdlib only.
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -70,28 +71,76 @@ def lower_is_better(metric_key: str) -> bool:
     return nb_families.lower_is_better(metric_key)
 
 
+def usable_values(entry: Any, key: str) -> list[float] | None:
+    """The repeat values of one metric of a summary load, or None when it is absent or malformed."""
+    metrics = entry.get("metrics") if isinstance(entry, dict) else None
+    metric = metrics.get(key) if isinstance(metrics, dict) else None
+    values = metric.get("values") if isinstance(metric, dict) else None
+    if not isinstance(values, list) or not values:
+        return None
+    if any(type(v) not in (int, float) or v != v for v in values):  # a bool or a NaN is no value
+        return None
+    return values
+
+
+def no_shared_metric(load: str, missing: Sequence[str]) -> dict[str, str]:
+    """The refusal for a load whose two summaries share none of the family's deciding metrics."""
+    return error(
+        "baseline_mismatch",
+        f"baseline shares no deciding speed metric at load {load} ({', '.join(missing)}): "
+        "no speed verdict is possible (perf)",
+        "Run the baseline again with this setup, or report without a verdict",
+    )
+
+
 def compare_perf(
     cand_manifest: dict[str, Any], base_manifest: dict[str, Any], cand_dir: Path, base_dir: Path
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
-    """Speed verdicts per load, or a refusal when the setups differ."""
+    """Speed verdicts per load, or a refusal when the setups differ.
+
+    A load whose summaries share none of the family's deciding metrics has no measured verdict: it
+    reads `not_comparable`, names the missing metrics and refuses like a mismatch, because a
+    baseline summary is an input the user can hand over, and a matching manifest does not prove it.
+    """
     diff = manifest_diff(cand_manifest["perf"], base_manifest["perf"], nb_perf.MATCH_FIELDS)
     if diff:
         return None, [mismatch("perf", diff)]
-    cand = nb_common.read_json(cand_dir / "perf" / "summary.json")["loads"]
-    base = nb_common.read_json(base_dir / "perf" / "summary.json")["loads"]
-    loads: dict[str, Any] = {}
-    for load in sorted(set(cand) & set(base), key=int):
-        metrics = {
-            key: nb_stats.speed_verdict(
-                base[load]["metrics"][key]["values"],
-                cand[load]["metrics"][key]["values"],
-                lower_is_better(key),
+    try:
+        cand = nb_common.read_json(cand_dir / "perf" / "summary.json")["loads"]
+        base = nb_common.read_json(base_dir / "perf" / "summary.json")["loads"]
+        loads_ok = isinstance(cand, dict) and isinstance(base, dict)
+    except (OSError, ValueError, KeyError, TypeError):
+        loads_ok = False
+    if not loads_ok:
+        return None, [
+            error(
+                "bad_input",
+                "a perf/summary.json has no loads to compare",
+                "Give run folders that hold the summary of a finished speed run",
             )
-            for key in cand[load]["metrics"]
-            if key in base[load]["metrics"]
-        }
-        family = cand_manifest["perf"].get("family", "llm")
-        verdicts = [metrics[k]["verdict"] for k in nb_families.key_metrics(family) if k in metrics]
+        ]
+    family = cand_manifest["perf"].get("family", "llm")
+    deciding = nb_families.key_metrics(family)
+    loads: dict[str, Any] = {}
+    problems: list[dict[str, str]] = []
+    for load in sorted(set(cand) & set(base), key=int):
+        metrics: dict[str, Any] = {}
+        cand_metrics = cand[load].get("metrics") if isinstance(cand[load], dict) else None
+        for key in cand_metrics if isinstance(cand_metrics, dict) else ():
+            cand_values, base_values = usable_values(cand[load], key), usable_values(base[load], key)
+            if cand_values is not None and base_values is not None:
+                metrics[key] = nb_stats.speed_verdict(base_values, cand_values, lower_is_better(key))
+        verdicts = [metrics[k]["verdict"] for k in deciding if k in metrics]
+        if not verdicts:
+            missing = [k for k in deciding if k not in metrics]
+            loads[load] = {
+                "verdict": "not_comparable",
+                "why": f"no deciding metric is in both runs: {', '.join(missing)}",
+                "missing": missing,
+                "metrics": metrics,
+            }
+            problems.append(no_shared_metric(load, missing))
+            continue
         if "worse" in verdicts:
             overall = "worse"
         elif "better" in verdicts:
@@ -99,7 +148,7 @@ def compare_perf(
         else:
             overall = "same" if all(v == "same" for v in verdicts) else "within_noise"
         loads[load] = {"verdict": overall, "metrics": metrics}
-    return {"loads": loads}, []
+    return {"loads": loads}, problems
 
 
 def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -299,6 +348,15 @@ def workload_line(family: str, plan: dict[str, Any]) -> str:
             ]
     parts += [f"loads {', '.join(str(v) for v in plan.get('loads', []))}"]
     parts += [f"{plan.get('repeats')} repeats"]
+    if plan.get("requests_per_load") and plan.get("repeats"):
+        spec = plan.get("baseline")
+        sides = 2 if isinstance(spec, dict) and spec.get("kind") == "endpoint" else 1
+        traffic = nb_perf.traffic_limits(plan, sides)
+        parts += [
+            f"{traffic['measured_requests']} measured requests"
+            + (f" and {traffic['warmup_requests']} warm-up requests" if traffic["warmup_requests"] else "")
+            + f", at most {traffic['upper_limit_with_retries']} sent if every run is retried"
+        ]
     if plan.get("tokenizer"):
         parts += [f"tokenizer {plan['tokenizer']}" + (" (lengths are approximate)" if plan["tokenizer"] == "builtin" else "")]
     return "Workload: " + ", ".join(parts) + "."
@@ -351,7 +409,10 @@ def perf_rows(
                 mean(m, "rps_avg", ".3f"),
                 mean(m, "shed_avg", ".1f"),
             ]
-        lines.append(f"| {load} | " + " | ".join(cells) + f" | {verdict} |")
+        lines.append(f"| {load} | " + " | ".join(cells) + f" | {verdict.replace('_', ' ')} |")
+    for load, entry in sorted(verdicts.get("perf", {}).get("loads", {}).items(), key=lambda kv: int(kv[0])):
+        if entry.get("verdict") == "not_comparable":
+            lines.append(f"\nLoad {load} has no speed verdict: {entry.get('why', 'the runs share no deciding metric')}.")
     return lines
 
 

@@ -292,3 +292,10 @@ def test_the_suites_script_prints_versions(capsys: pytest.CaptureFixture[str]) -
         su.main(["--suites"])
     facts = json.loads(capsys.readouterr().out)["facts"]
     assert stop.value.code == 0 and facts["items"]["embed_pairs"] == 32
+
+
+def test_a_zero_vector_is_a_validity_failure_but_zero_components_are_not() -> None:
+    assert su.embeddings_valid([[1.0, 0.0], [0.0, 0.0]], 2, None)[0] == "nonzero"
+    assert su.embeddings_valid([[0, 0, 0]], 1, None)[0] == "nonzero"
+    assert su.embeddings_valid([[0.0, 1.0, 0.0], [0.0, 0.0, -2.0]], 2, None) == (None, "dimension 3", 3)
+    assert su.embeddings_valid([[-0.0, 0.0]], 1, None)[0] == "nonzero"

@@ -753,3 +753,108 @@ def test_an_old_vision_speed_baseline_matches_a_new_vlm_run(tmp_path: Path) -> N
     text = make_perf_run(tmp_path / "text", [40, 41, 42], [2, 2, 2], [600, 610, 620], family="llm", endpoint_type="chat")
     assert nb_compare.compare_dirs(text, old, 1.0)[1][0]["code"] == "baseline_mismatch"
     assert nb_compare.compare_dirs(old, text, 1.0)[1][0]["code"] == "baseline_mismatch"
+
+
+# --- a baseline that shares no deciding metric --------------------------------------------------
+
+def only(metrics_: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: v for k, v in metrics_.items() if k in keys}
+
+
+def test_a_load_with_no_shared_deciding_metric_is_not_comparable(tmp_path: Path) -> None:
+    """An empty verdict list is not `same`: all() of nothing is True, and no verdict was measured."""
+    full = metrics([40, 41, 42], [2, 2, 2], [600, 610, 620])
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(tmp_path / "b", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    # the baseline summary holds only metrics that decide nothing
+    summary = {"loads": {"8": {"repeats": 3, "metrics": only(full, "ttft_avg", "itl_avg")}}, "incomplete": []}
+    nb_common.write_json(base / "perf" / "summary.json", summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    load = verdicts["perf"]["loads"]["8"]
+    assert load["verdict"] == "not_comparable"
+    assert load["missing"] == ["ttft_p99", "itl_p99", "otps_avg"] and "ttft_p99" in load["why"]
+    assert [p["code"] for p in problems] == ["baseline_mismatch"]
+    assert "no deciding speed metric at load 8" in problems[0]["message"] and "ttft_p99" in problems[0]["message"]
+    text = nb_compare.report_md(json.loads((cand / "manifest.json").read_text()), cand, verdicts)
+    assert "not comparable" in text and "Load 8 has no speed verdict" in text and "| same |" not in text
+
+
+def test_partly_shared_deciding_metrics_still_decide(tmp_path: Path) -> None:
+    full = metrics([40, 41, 42], [2, 2, 2], [600, 610, 620])
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(tmp_path / "b", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    nb_common.write_json(
+        base / "perf" / "summary.json",
+        {"loads": {"8": {"repeats": 3, "metrics": only(full, "ttft_p99", "otps_avg")}}, "incomplete": []},
+    )
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert problems == [] and verdicts["perf"]["loads"]["8"]["verdict"] == "same"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"ttft_p99": {"mean": 1}, "itl_p99": {"values": []}, "otps_avg": {"values": ["x", None]}},
+        {"ttft_p99": 5, "itl_p99": None, "otps_avg": [1, 2]},
+        {"ttft_p99": {"values": [True, False]}, "itl_p99": {"values": [float("nan")]}},
+    ],
+)
+def test_a_baseline_summary_with_malformed_metrics_is_not_comparable(tmp_path: Path, broken: dict[str, Any]) -> None:
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(tmp_path / "b", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    nb_common.write_json(base / "perf" / "summary.json", {"loads": {"8": {"repeats": 3, "metrics": broken}}})
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert verdicts["perf"]["loads"]["8"]["verdict"] == "not_comparable"
+    assert problems and problems[0]["code"] == "baseline_mismatch"
+
+
+@pytest.mark.parametrize("text", ['{"loads": []}', '{"nothing": 1}', "[1]", "not json"])
+def test_a_baseline_summary_that_is_no_summary_is_bad_input(tmp_path: Path, text: str) -> None:
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(tmp_path / "b", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    (base / "perf" / "summary.json").write_text(text)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert "perf" not in verdicts and [p["code"] for p in problems] == ["bad_input"]
+
+
+def test_not_comparable_is_reported_by_the_compare_command_and_exits_as_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import nimbench
+
+    full = metrics([40, 41, 42], [2, 2, 2], [600, 610, 620])
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(tmp_path / "b", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    nb_common.write_json(
+        base / "perf" / "summary.json",
+        {"loads": {"8": {"repeats": 3, "metrics": only(full, "ttft_avg")}}, "incomplete": []},
+    )
+    with pytest.raises(SystemExit) as stop:
+        nimbench.main(["compare", str(cand), "--baseline", str(base)])
+    done = json.loads(capsys.readouterr().out)
+    assert stop.value.code == nimbench.EXIT_REFUSED and done["state"] == "baseline_mismatch"
+    assert done["facts"]["verdicts"]["perf"]["loads"]["8"]["verdict"] == "not_comparable"
+    assert "not comparable" in (cand / "report.md").read_text()
+
+
+# --- the traffic a plan can send ----------------------------------------------------------------
+
+def test_the_workload_line_shows_warm_up_and_a_retry_inclusive_limit() -> None:
+    plan = {"family": "bionemo", "nim": "openfold2", "gpus": 1, "warmup_requests": 1, "request_timeout_s": 600,
+            "loads": [1], "repeats": 3, "requests_per_load": {"1": 8}}  # fmt: skip
+    # 8 measured x 3 repeats = 24; 1 warm-up per repeat = 3 more; a retried run sends its requests again
+    assert nb_perf.traffic_limits(plan) == {
+        "measured_requests": 24, "warmup_requests": 3, "requests_without_retry": 27, "upper_limit_with_retries": 54,
+    }  # fmt: skip
+    assert nb_perf.traffic_limits(plan, 2)["upper_limit_with_retries"] == 108
+    line = nb_compare.workload_line("bionemo", plan)
+    assert "24 measured requests and 3 warm-up requests, at most 54 sent if every run is retried" in line
+    two = nb_compare.workload_line("bionemo", {**plan, "baseline": {"kind": "endpoint"}})
+    assert "48 measured requests and 6 warm-up requests, at most 108 sent" in two
+    # a plan with no warm-up (AIPerf families) names none; a cache-salted run may start one run over
+    chat = {"family": "llm", "isl": 8, "osl": 8, "loads": [1, 4], "repeats": 3, "requests_per_load": {"1": 40, "4": 40}}
+    assert nb_perf.traffic_limits(chat)["warmup_requests"] == 0
+    assert nb_perf.traffic_limits(chat)["upper_limit_with_retries"] == 2 * 240 + 40
+    assert "warm-up requests" not in nb_compare.workload_line("llm", chat)
+    # the figures sit outside the plan: the plan id and the stored plan keep their fields
+    assert "upper_limit_with_retries" not in json.dumps(nb_perf.load_summary(plan))

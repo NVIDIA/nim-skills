@@ -504,7 +504,7 @@ def _field_names(raw: bytes) -> tuple[str, ...]:
     """Field names of a JSON error body. The message text is never kept: it can echo the request."""
     try:
         doc = json.loads(raw.decode("utf-8", errors="replace"))
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, or nested so deep that the parser gives up
         return ()
     names: list[str] = []
     if isinstance(doc, dict):
@@ -537,21 +537,28 @@ def _read(reply: Any, limit: int, deadline: _Deadline) -> bytes:
 
 
 def _send(
-    request: urllib.request.Request, parts: urllib.parse.SplitResult, timeout: float
+    request: urllib.request.Request,
+    parts: urllib.parse.SplitResult,
+    timeout: float,
+    *,
+    read_body: bool = True,
 ) -> tuple[int, bytes]:
     """Open a request without following redirects. An HTTP status is an answer, not an exception.
 
     `timeout` bounds the whole exchange, not each read: a reply that keeps arriving slowly raises
-    TimeoutError at the deadline and its connection is closed.
+    TimeoutError at the deadline and its connection is closed. With `read_body` False the reply is
+    closed after its headers and the body is empty: the status alone is the answer.
     """
     deadline = _Deadline(timeout)
     try:
         # The scheme check in _checked_url keeps file: and custom schemes away from the opener.
         with _opener(parts, deadline).open(request, timeout=timeout) as reply:  # nosec B310
+            if not read_body:
+                return int(reply.status), b""
             return int(reply.status), _read(reply, MAX_REPLY_BYTES + 1, deadline)
     except urllib.error.HTTPError as exc:
         try:
-            return int(exc.code), _read(exc, 65536, deadline)
+            return int(exc.code), (_read(exc, 65536, deadline) if read_body else b"")
         finally:
             exc.close()
     except (OSError, http.client.HTTPException):
@@ -569,7 +576,7 @@ def get_status(url: str, key_env: str | None = None, timeout: float = 10) -> int
     SCRUBBER.add_env(key_env)
     if key_env and os.environ.get(key_env):
         request.add_unredirected_header("Authorization", f"Bearer {os.environ[key_env]}")
-    return _send(request, parts, timeout)[0]
+    return _send(request, parts, timeout, read_body=False)[0]
 
 
 def post_json(

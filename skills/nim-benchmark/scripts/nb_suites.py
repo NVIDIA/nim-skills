@@ -468,7 +468,9 @@ def embeddings_valid(
 ) -> tuple[str | None, str, int | None]:
     """The validity of one embedding answer: (the gate that failed or None, detail, dimension).
 
-    The gates are the count, one dimension (across requests too) and finite numbers.
+    The gates are the count, one dimension (across requests too), finite numbers and a vector that
+    is not all zeros (a zero vector has no direction, so a cosine score is undefined). A nonzero
+    vector with some zero components is valid.
     """
     if len(rows) != count:
         return "count", f"{len(rows)} embeddings for {count} inputs", dimension
@@ -480,6 +482,8 @@ def embeddings_valid(
         return "dimension", f"dimension {dim}, earlier {dimension}", dimension
     if not all(finite(r) for r in rows):
         return "finite", "a vector holds a number that is not finite", dim
+    if any(not any(x != 0 for x in r) for r in rows):
+        return "nonzero", "a vector is all zeros, so it has no direction to compare", dim
     return None, f"dimension {dim}", dim
 
 

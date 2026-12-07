@@ -183,7 +183,7 @@ def embed(run: Run, texts: Sequence[str], input_type: str, state: dict[str, Any]
         failed, detail, state["dimension"] = nb_suites.embeddings_valid(
             vectors, len(chunk), state.get("dimension")
         )
-        for gate in ("count", "dimension", "finite"):
+        for gate in ("count", "dimension", "finite", "nonzero"):
             run.gate(gate, failed != gate, detail)
         if failed:
             raise NativeError("quality_gate_failed", f"embedding answer: {detail}", GATES_FIX)
@@ -309,13 +309,19 @@ def chat_body(run: Run, item: dict[str, Any], png: bytes, max_tokens: int) -> di
 
 
 def answer_of(doc: Any) -> tuple[str, bool] | None:
-    """The text of the first choice and whether it was cut off, or None for another shape."""
+    """The text of the first choice and whether it was cut off, or None for another shape.
+
+    A choice whose `message.content` is absent or not a string is another shape: it is no answer
+    that could be right or wrong. An empty string is an answer (a wrong one).
+    """
     choices = doc.get("choices") if isinstance(doc, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return None
     message = choices[0].get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    return (content if isinstance(content, str) else ""), choices[0].get("finish_reason") == "length"
+    if not isinstance(content, str):  # no text answer at all: the shape is wrong, the answer is not
+        return None
+    return content, choices[0].get("finish_reason") == "length"
 
 
 def answer_reply(doc: Any) -> tuple[str, bool] | tuple[()]:
@@ -331,7 +337,7 @@ def ask(run: Run, items: Sequence[dict[str, Any]], blank: bool, max_tokens: int,
     ]
     replies = run.answered(run.many(run.v1 + "/chat/completions", bodies, answer_reply), f"{arm} chat")
     answers = [a or None for a in replies]
-    run.gate("answered", all(a is not None for a in answers), "an answer has no choices")
+    run.gate("answered", all(a is not None for a in answers), "an answer has no choice with a text message")
     if any(a is None for a in answers):
         raise NativeError("quality_gate_failed", "a chat answer is not in the documented shape", GATES_FIX)
     rewards = [nb_suites.vlm_reward(a[0], it["answer"]) for a, it in zip(answers, items, strict=True)]  # type: ignore[index]
@@ -339,17 +345,26 @@ def ask(run: Run, items: Sequence[dict[str, Any]], blank: bool, max_tokens: int,
     return rewards, cut
 
 
+def truncated(cut: float, arm: str) -> NativeError | None:
+    """The failure for an arm whose answers were cut off by the token limit too often, else None."""
+    if cut <= TRUNCATION_LIMIT:
+        return None
+    return NativeError(
+        "answers_truncated",
+        f"{100 * cut:.1f}% of {arm} answers hit the output token limit",
+        "Raise --max-tokens (a reasoning model needs more), then run again",
+    )
+
+
 def run_vlm_synthetic(plan: dict[str, Any], run: Run) -> dict[str, Any]:
     items = nb_suites.vlm_items(int(plan["limits"]["vlm_synthetic"]))
     max_tokens = int(plan.get("max_output_tokens") or VLM_MAX_TOKENS)
     rewards, cut = ask(run, items, False, max_tokens, "image")
-    if cut > TRUNCATION_LIMIT:
-        raise NativeError(
-            "answers_truncated",
-            f"{100 * cut:.1f}% of answers hit the output token limit",
-            "Raise --max-tokens (a reasoning model needs more), then run again",
-        )
-    control, _ = ask(run, items, True, max_tokens, "blank-image control")
+    if (failure := truncated(cut, "image")) is not None:
+        raise failure
+    control, control_cut = ask(run, items, True, max_tokens, "blank-image control")
+    if (failure := truncated(control_cut, "blank-image control")) is not None:
+        raise failure  # a control cut off on its answers says nothing about what the image added
     by_kind = {}
     for kind in ("count", "digits"):
         kind_rewards = [r for r, it in zip(rewards, items, strict=True) if it["kind"] == kind]

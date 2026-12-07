@@ -657,6 +657,29 @@ def run_once(
     return verdict, why, doc
 
 
+def traffic_limits(plan: dict[str, Any], sides: int = 1) -> dict[str, int]:
+    """What a performance plan can send, for the approval text. It is not part of the plan id.
+
+    `total_requests` of the plan counts the measured requests only. A run that sends warm-up
+    requests (BioNeMo) sends them again in every load and repeat, and a run that had failed requests
+    is tried again (RETRIES more times), a whole run each time. `upper_limit` is what every run
+    sending its retry too would send, over all sides, plus one run again when a refused cache salt
+    makes a run start over without it.
+    """
+    warmup = int(plan.get("warmup_requests") or 0)
+    repeats = int(plan["repeats"])
+    runs = [int(n) + warmup for n in plan["requests_per_load"].values()]
+    per_side = sum(runs) * repeats
+    salted = bool(nb_families.row(plan.get("family", "llm"))["uses_salt"])
+    upper = per_side * (RETRIES + 1) + (max(runs) if salted else 0)
+    return {
+        "measured_requests": sum(plan["requests_per_load"].values()) * repeats * sides,
+        "warmup_requests": warmup * len(plan["requests_per_load"]) * repeats * sides,
+        "requests_without_retry": per_side * sides,
+        "upper_limit_with_retries": upper * sides,
+    }
+
+
 def run_plan(
     plan: dict[str, Any], out: Path, *, pool: nb_loadgen.Pool | None = None
 ) -> dict[str, Any]:

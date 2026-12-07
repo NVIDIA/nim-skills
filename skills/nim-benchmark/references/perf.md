@@ -97,8 +97,17 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 - A run counts only when the export file passes every check: a supported `schema_version` (1.x), a
   finished run, all requested requests answered, no failed request and the five metrics present.
 - A run with failed requests is repeated once, then not counted (`run_had_request_errors`).
+- The plan's `total_requests` counts the measured requests only. Warm-up requests (BioNeMo) and the
+  one retry of a run with failed requests come on top; the report's workload line gives the measured
+  requests, the warm-up requests and the most that can be sent if every run is retried. Say so when
+  you ask for approval.
 - A load needs every planned repeat counted (`--repeats`, at least 3). Otherwise it is listed as
   incomplete and gets no verdict, so both sides are always compared on the same number of repeats.
+- A speed verdict needs at least one of the family's deciding metrics in both summaries
+  (chat: `ttft_p99`, `itl_p99`, `otps_avg`; retrievers: `e2e_p99`, `ips_avg`; BioNeMo: `e2e_p50`,
+  `rps_avg`). A load that shares none reads `not_comparable`, the report names the missing metrics,
+  and the run ends as `baseline_mismatch`: report without a verdict. A baseline summary that is not a
+  summary of loads is `bad_input`.
 - AIPerf's raw per-request files (`inputs.json`, `profile_export.jsonl`) hold prompts and answers.
   The script deletes them after each run, also on a timeout, in the run folder and in the pod.
 

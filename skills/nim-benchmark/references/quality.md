@@ -40,7 +40,8 @@ Say this under every native result (the report prints it):
   `bio_golden`); a different N is a different items hash.
 - The retrieval and rerank requests use `truncate END`. Embedding texts go in requests of at most 32.
 - A reasoning model may need `--max-tokens` above the default 64 for `vlm_synthetic`; more than 5%
-  of replies cut off by the limit is `answers_truncated`.
+  of replies cut off by the limit is `answers_truncated`, in the image arm and in the blank-image
+  control arm alike: a cut-off control gives no lift.
 
 ## Chance levels
 | suite | chance | why |
@@ -115,9 +116,9 @@ Before any score, the answers must be well formed. A failed gate fails the set a
 
 | suite | gates |
 |---|---|
-| embedding | every request answered 200 with JSON; as many vectors as inputs, with each index 0..n-1 once when the answer carries indexes; one dimension across all requests; finite numbers |
+| embedding | every request answered 200 with JSON; as many vectors as inputs, with each index 0..n-1 once when the answer carries indexes; one dimension across all requests; finite numbers; no vector of all zeros (`nonzero`: it has no direction for a cosine; a nonzero vector with some zero components is valid) |
 | reranking | every request answered 200 with JSON; the rankings are a permutation of the passage indexes; finite logits |
-| vision | every request answered 200 with JSON; a choice in every reply |
+| vision | every request answered 200 with JSON; a choice with a text `message.content` in every reply (a choice with none is not a wrong answer: it fails the gate `answered`; an empty string is an answer) |
 | BioNeMo | not a set failure: a failed structure gate gives that request reward 0 |
 
 HTTP 400 or 422 on every request is `loadgen_payload_rejected` (the NIM refused the request; only the
