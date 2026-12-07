@@ -2407,6 +2407,124 @@ def test_an_unnamed_endpoint_with_no_models_and_biology_routes_reaches_planning(
         assert [e["code"] for e in payload["errors"]] == ["no_models"]
 
 
+def test_two_base_models_wait_for_the_kind_that_the_openapi_routes_show(tmp_path: Path) -> None:
+    """Two base ids and no --model are model_ambiguous for a NIM that needs one served id, and
+    no error for a NIM that needs none (a BioNeMo route): the probe is read first."""
+    with kit.FakeNim("acme/x", extra_models=("acme/y",),
+                     routes=openapi_routes("/biology/mit/boltz2/predict", filler=3)) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "bio")
+        assert nim.posts() == [] and nim.gets("/openapi.json")
+    assert (code, payload["state"]) == (0, "passed"), payload
+    assert payload["facts"]["target"]["kind"] == "bionemo"
+    assert statuses(payload)["models"] == ("not_applicable", "not_this_kind")
+    for name, extra, routes in (
+            ("embed", (), openapi_routes("/v1/embeddings", filler=3)),
+            ("none", (), {}),
+            ("llm", ("--kind", "llm"), openapi_routes("/biology/x/predict", filler=1))):
+        with kit.FakeNim("acme/x", extra_models=("acme/y",), routes=routes) as nim:
+            code, payload, _ = smoke(nim, tmp_path / name, *extra)
+            assert nim.posts() == []
+        assert (code, payload["state"]) == (3, "precondition"), (name, payload)
+        assert [e["code"] for e in payload["errors"]] == ["model_ambiguous"]
+
+
+def test_a_missing_models_route_is_judged_after_the_kind_is_known(tmp_path: Path) -> None:
+    """/v1/models answers 404: a BioNeMo NIM (shown by its OpenAPI routes) has no model list to
+    fail, so health decides; a chat NIM keeps the failure with its hint; a 401 is a real access
+    problem for every kind."""
+    missing = {"/v1/models": (404, {"detail": "Not Found"})}
+    bio = {**missing, **openapi_routes("/biology/mit/boltz2/predict", filler=3)}
+    with kit.FakeNim("acme/x", routes=bio) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "bio")
+        assert nim.posts() == []
+    assert (code, payload["state"]) == (0, "passed"), payload
+    assert payload["facts"]["target"]["kind"] == "bionemo"
+    assert statuses(payload)["models"] == ("not_applicable", "not_this_kind")
+    assert statuses(payload)["health"] == ("pass", "ok")
+    assert by_id(payload)["models"]["evidence"] == ["evidence/models-1.json"]
+    assert by_id(payload)["models"]["hint"] is None
+    with kit.FakeNim("acme/x", routes=missing) as nim:  # no probe shows a kind: a chat NIM
+        code, payload, _ = smoke(nim, tmp_path / "chat")
+    assert (code, payload["state"]) == (4, "failed"), payload
+    assert statuses(payload)["models"] == ("fail", "http_error")
+    assert "--kind bionemo" in by_id(payload)["models"]["message"]
+    assert by_id(payload)["models"]["hint"] == nc.KIND_404_HINT
+    denied = {"/v1/models": (401, {"detail": "no key"}),
+              **openapi_routes("/biology/mit/boltz2/predict", filler=3)}
+    with kit.FakeNim("acme/x", routes=denied) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "denied")
+    assert (code, payload["state"]) == (4, "failed"), payload
+    assert statuses(payload)["models"] == ("fail", "unauthorized")
+
+
+def test_a_failed_model_discovery_is_not_a_verdict_when_models_is_not_selected(
+    tmp_path: Path,
+) -> None:
+    """--checks health: the GET of /v1/models stays as evidence, but only a run that selected
+    models counts its failure; a selected check that needs the served id is listed as not run."""
+    missing = {"/v1/models": (404, {"detail": "Not Found"})}
+    for name, routes, extra in (("404", missing, ()),
+                                ("not-served", {}, ("--model", "acme/typo"))):
+        with kit.FakeNim("acme/x", routes=routes) as nim:
+            code, payload, _ = smoke(nim, tmp_path / name, "--checks", "health", *extra)
+            assert nim.posts() == []
+        assert (code, payload["state"]) == (0, "passed"), (name, payload)
+        assert list(statuses(payload)) == ["health"]
+        assert payload["facts"]["counts"]["fail"] == 0
+        saved = json.loads((tmp_path / name / "results.json").read_text(encoding="utf-8"))
+        assert saved["not_run"] == []
+        assert (tmp_path / name / "evidence" / "models-1.json").is_file()
+        # the same run with models selected fails on it, and chat is not run
+        with kit.FakeNim("acme/x", routes=routes) as nim:
+            code, payload, _ = smoke(nim, tmp_path / f"{name}-all", "--checks",
+                                     "health,models,chat", *extra)
+            assert nim.posts() == []
+        assert (code, payload["state"]) == (4, "failed"), (name, payload)
+        assert list(statuses(payload)) == ["health", "models"]
+        saved = json.loads((tmp_path / f"{name}-all" / "results.json").read_text(
+            encoding="utf-8"))
+        assert saved["not_run"] == ["chat"]
+        # models not selected, chat selected: models is no verdict, chat did not run
+        with kit.FakeNim("acme/x", routes=routes) as nim:
+            code, payload, _ = smoke(nim, tmp_path / f"{name}-chat", "--checks", "health,chat",
+                                     *extra)
+            assert nim.posts() == []
+        assert (code, payload["state"]) == (0, "passed"), (name, payload)
+        assert list(statuses(payload)) == ["health"]
+        saved = json.loads((tmp_path / f"{name}-chat" / "results.json").read_text(
+            encoding="utf-8"))
+        assert saved["not_run"] == ["chat"]
+        assert any("No POST check ran" in w for w in saved["warnings"])
+
+
+def test_an_openapi_chat_path_with_no_post_does_not_hide_an_embeddings_post(
+    tmp_path: Path,
+) -> None:
+    """GET /openapi.json lists /v1/chat/completions with a GET only and /v1/embeddings with a
+    POST: the NIM has no chat POST, so the kind is embedding (a probe, so the guard stays and no
+    chat request is sent). An advertised chat POST keeps the kind unknown."""
+    def document(chat: dict[str, Any]) -> dict[str, Any]:
+        return {"/openapi.json": (200, {"openapi": "3.1.0", "paths": {
+            "/v1/chat/completions": chat, "/v1/embeddings": {"post": {}}}})}
+
+    with kit.FakeNim(UNKNOWN, routes=document({"get": {}})) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "get", "--checks", "health,models,chat")
+        assert chat_posts(nim) == []
+    assert code == 0, payload
+    target = payload["facts"]["target"]
+    assert (target["kind"], target["kind_how"]) == ("embedding", "probe")
+    with kit.FakeNim(UNKNOWN, routes=document({})) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "empty", "--checks", "health,models,chat")
+        assert chat_posts(nim) == []
+    assert payload["facts"]["target"]["kind"] == "embedding"
+    with kit.FakeNim(UNKNOWN, routes=document({"post": {}})) as nim:
+        code, payload, _ = smoke(nim, tmp_path / "post", "--checks", "health,models,chat")
+        assert len(chat_posts(nim)) == 1
+    assert code == 0, payload
+    target = payload["facts"]["target"]
+    assert (target["kind"], target["kind_how"]) == ("llm", "default")
+
+
 def test_a_run_in_which_no_check_passed_or_failed_is_not_tested(tmp_path: Path) -> None:
     """--kind other with only chat selected: health is not selected, chat is not applicable and
     a 404 on /v1/models is only evidence. Nothing ran, so the NIM is not said to be up."""

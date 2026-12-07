@@ -1735,6 +1735,7 @@ KIND_404_HINT = ("no kind was given, so this is read as a chat NIM: if it is not
 
 
 MODEL_OPTIONAL_KINDS = ("bionemo", "other")  # no request of these kinds names a served model
+DEFERRED_REASONS = ("no_models", "model_ambiguous", "http_error")  # see check_models
 
 
 def _no_models_error(url: str, result: Result) -> nsc.ScriptError:
@@ -1748,27 +1749,73 @@ def _no_models_error(url: str, result: Result) -> nsc.ScriptError:
     )
 
 
+def _ambiguous_error(url: str, base: list[str], ids: list[str]) -> nsc.ScriptError:
+    shown = ", ".join((base or ids)[:20])
+    return nsc.ScriptError(
+        "model_ambiguous",
+        f"{url} serves {len(base or ids)} models ({shown})",
+        "Ask the user which served model to test, then rerun with --model ID for each id "
+        "they pick; if they do not know, test none",
+        nsc.EXIT_PRECONDITION,
+        {"served_models": ids[:50], "base_models": base[:50]},
+    )
+
+
 def deferred_no_models(result: Result) -> bool:
-    """Whether `result` is the no_models that check_models(defer_no_models=True) returned."""
-    return result.reason == "no_models" and bool(result.details.get("deferred"))
+    """Whether `result` is a result that check_models(defer_no_models=True) left for the
+    caller to settle once the kind is known: no_models (an empty list), model_ambiguous (more
+    than one base model) or http_error 404 (no /v1/models route)."""
+    return bool(result.details.get("deferred")) and result.reason in DEFERRED_REASONS
 
 
 def models_error(result: Result) -> nsc.ScriptError:
-    """The no_models error check_models raises, built from its deferred result."""
+    """The error check_models raises for a deferred no_models or model_ambiguous, built from
+    its deferred result."""
     kept = {key: value for key, value in result.details.items()
             if key not in ("deferred", "url", "status", "shape")}
+    if result.reason == "model_ambiguous":
+        return _ambiguous_error(str(result.details.get("url")), result.details["base_models"],
+                                result.details["served"])
     return _no_models_error(str(result.details.get("url")),
                             dataclasses.replace(result, details=kept))
 
 
 def models_evidence(result: Result) -> tuple[Result, None, list]:
     """The models result of a kind that takes no model id from /v1/models (bionemo, other) for
-    a deferred no_models: the GET stays as evidence, nothing is judged (not_applicable)."""
+    a deferred result: the GET stays as evidence, nothing is judged (not_applicable)."""
     shown = dataclasses.replace(
         result, status=NOT_APPLICABLE, reason="not_this_kind", message=MODELS_EVIDENCE_ONLY,
+        hint=None,
         details={"status": result.details.get("status"), "shape": result.details.get("shape")},
     )
     return shown, None, []
+
+
+def settle_models(
+    result: Result, chosen: str | None, cards: list[dict[str, Any]], kind: str
+) -> tuple[Result, str | None, list[dict[str, Any]]]:
+    """The models result of a run once its kind is known, for a result that check_models
+    returned as deferred (anything else comes back as it is). A kind that takes no served id
+    (MODEL_OPTIONAL_KINDS) keeps the GET as evidence only (models_evidence); other is judged
+    when the list is an OpenAI one, as it is when it is the known kind at the start. A kind that
+    needs one raises what check_models would have raised (no_models, model_ambiguous), and keeps
+    the failed result for a missing route (404): the same text as with no kind, with its hint."""
+    if not deferred_no_models(result):
+        return result, chosen, cards
+    if kind in MODEL_OPTIONAL_KINDS:
+        if kind == "other" and result.reason == "model_ambiguous":
+            served = result.details["served"]
+            return dataclasses.replace(
+                result, status=PASS, reason=OK, hint=None,
+                message=f"/v1/models lists {len(served)} model(s)",
+                details={"chosen": None, "card": None},
+            ), None, cards
+        return models_evidence(result)
+    if result.reason in ("no_models", "model_ambiguous"):
+        raise models_error(result)
+    details = {key: value for key, value in result.details.items()
+               if key not in ("deferred", "url", "status", "shape")}
+    return dataclasses.replace(result, details=details), chosen, cards
 
 
 def check_models(
@@ -1793,10 +1840,13 @@ def check_models(
     evidence only too (it is no chat NIM's: the caller reads details["shape"]); no other check
     changes.
 
-    `defer_no_models`: with no `kind`, an empty list is returned as a failed result (reason
-    no_models, details["deferred"]) instead of raised, because a probe the caller has not read
-    yet may show a kind that needs no served id (bionemo). The caller then raises
-    models_error(result) for a kind that does need one, or calls models_evidence(result).
+    `defer_no_models`: with no `kind`, an empty list (reason no_models), more than one base
+    model (model_ambiguous) and a 404 of the route (http_error) are returned as a failed result
+    with details["deferred"] instead of raised or settled, because a probe the caller has not
+    read yet may show a kind that needs no served id (bionemo, other). The caller then passes
+    the result to settle_models once it knows the kind: a kind that needs one served id raises
+    what would have been raised (models_error), any other keeps the GET as evidence. A 401, a
+    403 and a lost connection are not deferred: they are a real access problem for every kind.
 
     Returns (result, chosen id or None, cards: id, root, parent, owned_by, max_model_len).
     chosen is None when nothing can be tested (model_not_served, model_end_of_life, or a failed
@@ -1835,6 +1885,9 @@ def check_models(
         if reason == "http_error" and res.status == 404 and kind is None and not ep.hosted:
             hint = KIND_404_HINT  # the default kind is a chat NIM's; this route may not be served
             message = f"{message} ({hint})"
+            if defer_no_models:  # a kind that needs no model list may be shown by a probe
+                s.details = {**s.details, "deferred": True, "url": url, "status": res.status,
+                             "shape": _models_shape(res)}
         return s.result(FAIL, reason, message, hint=hint,
                         latency_ms=res.elapsed_ms), requested, []
     found = _body_problem(res)
@@ -1894,16 +1947,13 @@ def check_models(
         chosen = base[0]
     elif kind == "other":
         chosen = None  # no request names a model: nothing needs one
+    elif defer_no_models and kind is None:
+        s.details = {**s.details, "deferred": True, "url": url, "status": res.status,
+                     "shape": _models_shape(res)}
+        return s.result(FAIL, "model_ambiguous", f"{url} serves {len(base or ids)} models",
+                        latency_ms=res.elapsed_ms), None, cards
     else:
-        shown = ", ".join((base or ids)[:20])
-        raise nsc.ScriptError(
-            "model_ambiguous",
-            f"{url} serves {len(base or ids)} models ({shown})",
-            "Ask the user which served model to test, then rerun with --model ID for each id "
-            "they pick; if they do not know, test none",
-            nsc.EXIT_PRECONDITION,
-            {"served_models": ids[:50], "base_models": base[:50]},
-        )
+        raise _ambiguous_error(url, base, ids)
     card = next((card for card in cards if card["id"] == chosen), None)
     served = f"{chosen} is served" if chosen else f"/v1/models lists {len(ids)} model(s)"
     return s.result(PASS, OK, served, details={"chosen": chosen, "card": card},
@@ -2642,7 +2692,8 @@ def check_concurrency(
 
     `route_confirmed` False, on a target whose kind is only a guess (ep.route_guard): one
     request goes first, alone (request 1), and when it gets 404 or 405 (wrong_route) the batch
-    is not sent, so a NIM with no chat route sees one POST, not N; otherwise the N requests
+    is not sent, so a NIM with no chat route sees one POST, not N (the same for 429, rate_limited:
+    the batch is not sent into a rate limit); otherwise the N requests
     follow (numbers 2 to N + 1). The runner passes it False until a chat request of the run has
     shown that the route exists."""
     s = _Session(ep, ev, "concurrency", plan_entry)
@@ -2665,7 +2716,7 @@ def check_concurrency(
     if ep.route_guard and not route_confirmed:
         probe = s.post(body, role="route check", number=1, count=False)
         reason, text = _concurrency_reason(probe, ep)
-        if reason == "wrong_route":
+        if reason in ("wrong_route", "rate_limited"):  # the batch would meet the same answer
             s.attempts = 1
             return s.result(FAIL, reason, text, details={"n": count, "route_checked": True},
                             latency_ms=probe.res.elapsed_ms)

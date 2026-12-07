@@ -752,6 +752,7 @@ class Run:
         self.model: str | None = None
         self.target: dict[str, Any] = {}
         self.warnings: list[str] = []
+        self.openapi_ops: dict[str, list[str]] = {}  # methods of the routes in /openapi.json
         self.results: list[dict[str, Any]] = []
         self.out: Path | None = None
         self.plan: Mapping[str, Any] | None = None
@@ -889,8 +890,10 @@ class Run:
         assert self.ep is not None
         data = probe_get(self.ep, self.ev, "/openapi.json", "openapi")
         paths = data.get("paths") if isinstance(data, Mapping) else None
+        self.openapi_ops = {}
         if not isinstance(paths, Mapping):
             return []
+        self.openapi_ops = nf.probe_operations(paths)
         return [nsc.clip(path, 120) for path in nf.probe_routes(paths, OPENAPI_PATHS)]
 
     def resolve_kind(self, image: str | None, chosen: str | None, record: Any,
@@ -914,6 +917,7 @@ class Run:
         kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
         if how == "default" and not self.ep.hosted:
             probes["openapi_paths"] = self.openapi_paths()
+            probes["openapi_ops"] = self.openapi_ops
             kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
         if self.ep.hosted:
             hosted_kind_refused(kind)
@@ -974,10 +978,7 @@ class Run:
                 nsc.log(f"nim-smoke-check: warning: {mismatch}")
         kind, kind_how, frecord, probes, family_how = self.resolve_kind(image, chosen, record,
                                                                         models)
-        if nc.deferred_no_models(models):
-            if kind not in nc.MODEL_OPTIONAL_KINDS:
-                raise nc.models_error(models)
-            models, chosen, cards = nc.models_evidence(models)
+        models, chosen, cards = nc.settle_models(models, chosen, cards, kind)
         family = kind in nf.FAMILY_KINDS or kind == "other"
         served_id = None if kind == "bionemo" else chosen  # what /v1/models named, if anything
         if kind == "bionemo" or (kind == "other" and chosen is None):
@@ -1038,9 +1039,13 @@ class Run:
         if args.dry_run:
             self.emit_plan(plan)
         if chosen is None:
-            self.results = [r for r in (health, models_result) if r is not None]
+            # the GET stays as evidence; its verdict counts only when models was selected, and
+            # a selected check that needs the served id is listed as not run
+            asked = any(entry["check"] == "models" for entry in plan["checks"])
+            self.results = [r for r in (health, models_result if asked else None)
+                            if r is not None]
             self.warnings.append(f"No POST check ran: {models.message}")
-            self.finish(stopped=None)
+            self.finish(stopped=None, not_run=self.not_run())
         self.run_checks(plan, health, models_result)
 
     @staticmethod

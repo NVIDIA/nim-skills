@@ -91,7 +91,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but this deployment has it off), `parser_dropped_by_override` (a user `NIM_PASSTHROUGH_ARGS` replaced the image's value that enabled it), `not_enabled_in_deployment` (opt-in for this model; or nothing shows whether the image turns it on, and then a warning says so and names a deployment `NIM_PASSTHROUGH_ARGS` without parser flags as the likely cause when there is one: never call that case opt-in). The fix is a server argument from the hint, made with `nim-deploy`.
 
 ## On failure
-1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 ask the user, 4 the endpoint or a tool failed (or `checks_failed`), 5 refused, 130 interrupted. A run that stops early still writes the checks that ran: show `facts.report`. A stop while the script finds the model to test (`model_ambiguous`, `no_models`, or `endpoint_unreachable` on `/v1/models`) writes nothing and has no report.
+1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 ask the user, 4 the endpoint or a tool failed (or `checks_failed`), 5 refused, 130 interrupted. A run that stops early still writes the checks that ran: show `facts.report`. A stop while the script finds the model to test (`model_ambiguous`, `no_models`, or `endpoint_unreachable` on `/v1/models`) writes nothing and has no report. A failed `models` counts only when it was selected; a check that needs the id is `not_run`.
 2. Act on the code:
 
 | code | do |

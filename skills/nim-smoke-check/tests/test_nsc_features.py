@@ -2223,6 +2223,39 @@ def test_model_free_image_is_never_classified_by_name():
     assert nf.kind_of("nvcr.io/nim/nvidia/llm-nim:1.0")[0] == "llm"
 
 
+def test_probe_operations_keep_the_methods_of_the_deciding_routes():
+    paths = {"/v1/chat/completions": {"get": {}, "parameters": []},
+             "/v1/embeddings": {"POST": {}}, "/v1/ranking": {}, "/v1/other": {"post": {}},
+             "/v1/models": {"get": {}}}
+    assert nf.probe_operations(paths) == {
+        "/v1/chat/completions": ["get"], "/v1/embeddings": ["post"], "/v1/ranking": []}
+    assert nf.probe_operations({"/v1/ranking": None}) == {"/v1/ranking": []}
+    assert nf.probe_operations({}) == {}
+
+
+def test_an_advertised_chat_post_decides_but_a_chat_path_with_no_post_does_not():
+    def kind(paths, **ops):
+        return nf.kind_from_probes({"openapi_paths": paths, "openapi_ops": ops})
+
+    chat, emb, rank = "/v1/chat/completions", "/v1/embeddings", "/v1/ranking"
+    # GET-only or empty chat item, advertised embeddings or ranking POST: not a chat NIM
+    assert kind([chat, emb], **{chat: ["get"], emb: ["post"]}) == "embedding"
+    assert kind([emb, chat], **{chat: [], emb: ["post"]}) == "embedding"
+    assert kind([chat, rank], **{chat: ["get"], rank: ["post"]}) == "reranking"
+    # an advertised chat POST wins over the other routes
+    assert kind([emb, chat], **{chat: ["post"], emb: ["post"]}) is None
+    assert kind([chat, emb], **{chat: ["get", "post"], emb: ["post"]}) is None
+    # no POST anywhere (empty items, or no operations at all): the route names decide
+    assert kind([emb, chat], **{chat: [], emb: []}) is None
+    assert kind([emb, chat]) is None
+    assert kind([emb]) == "embedding"
+    assert kind([emb], **{emb: []}) == "embedding"
+    assert kind([chat]) is None
+    # a chat path with no POST and a biology route: the chat name still keeps the kind unknown
+    assert nf.kind_from_probes({"openapi_paths": [chat, "/biology/a/predict"],
+                                "openapi_ops": {chat: ["get"]}}) is None
+
+
 def test_kind_of_reads_probes_only_after_everything_else():
     assert nf.kind_of(probes={"openapi_paths": ["/v1/embeddings"]}) == ("embedding", "probe")
     assert nf.kind_of(probes={"openapi_paths": ["/v1/ranking", "/v1/models"]}) == (

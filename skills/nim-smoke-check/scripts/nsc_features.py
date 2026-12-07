@@ -384,6 +384,23 @@ def probe_routes(paths: Iterable[Any], limit: int) -> list[str]:
     return [*decisive, *rest][:max(limit, len(decisive))]
 
 
+HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+
+
+def probe_operations(paths: Mapping[Any, Any]) -> dict[str, list[str]]:
+    """The HTTP methods (lower case) that a GET /openapi.json document gives each of the
+    PROBE_ROUTES: {route: methods}, with no methods for an empty path item (OpenAPI allows
+    one). Only the routes the document lists are in the result."""
+    found: dict[str, list[str]] = {}
+    for path in PROBE_ROUTES:
+        if path in paths:
+            item = paths[path]
+            found[path] = sorted(key.lower() for key in item
+                                 if isinstance(key, str) and key.lower() in HTTP_METHODS
+                                 ) if isinstance(item, Mapping) else []
+    return found
+
+
 def kind_from_probes(probes: Mapping[str, Any] | None) -> str | None:
     """The kind two read-only probes show, or None: the routes of GET /openapi.json
     (/v1/embeddings, /v1/ranking, a /biology/ route), or a /v1/models answer in the
@@ -391,10 +408,27 @@ def kind_from_probes(probes: Mapping[str, Any] | None) -> str | None:
     sent to a NIM that has no chat route; it never makes a check apply (the run plans only
     health and models, and --kind confirms the kind). A NIM whose routes include
     /v1/chat/completions is not named by the other routes it lists (an OpenAI-compatible
-    server lists /v1/embeddings too): the kind stays unknown and the route guard applies."""
+    server lists /v1/embeddings too): the kind stays unknown and the route guard applies.
+    `openapi_ops` (probe_operations) tells which of those routes the document gives a POST: an
+    advertised chat POST decides first, but a chat path item with no POST (GET only, or empty)
+    does not hide an advertised POST of /v1/embeddings or /v1/ranking. Without operations, or
+    when no route has a POST, the route names decide as they did."""
     if not isinstance(probes, Mapping):
         return None
     paths = [path for path in probes.get("openapi_paths") or [] if isinstance(path, str)]
+    ops = probes.get("openapi_ops")
+    ops = ops if isinstance(ops, Mapping) else {}
+
+    def posted(path: str) -> bool:
+        methods = ops.get(path)
+        return path in paths and isinstance(methods, (list, tuple)) and "post" in methods
+
+    if posted("/v1/chat/completions"):
+        return None
+    if posted("/v1/embeddings"):
+        return "embedding"
+    if posted("/v1/ranking"):
+        return "reranking"
     if "/v1/chat/completions" in paths:
         return None
     if "/v1/embeddings" in paths:

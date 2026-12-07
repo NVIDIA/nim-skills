@@ -2476,6 +2476,33 @@ def test_concurrency_checks_the_route_with_one_request_unless_it_is_confirmed(
         assert len(nim.posts()) == 4
 
 
+def test_concurrency_does_not_send_the_batch_into_a_rate_limit_the_probe_met(
+    ev: nc.Evidence,
+) -> None:
+    """The route probe gets 429 (rate_limited): that is the result, with the probe's evidence,
+    and the N requests are not sent; a probe that passes is followed by the batch."""
+    with kit.FakeNim(MODEL, routes=chat_route((429, {"detail": "slow down"}))) as nim:
+        result = nc.check_concurrency(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                                      MODEL, entry("concurrency"), n=4, route_confirmed=False)
+        assert len(nim.posts()) == 1
+    expect(result, "fail", "rate_limited")
+    assert result.attempts == 1 and result.evidence == ["evidence/concurrency-1.json"]
+    assert result.details == {"n": 4, "route_checked": True}
+    # a confirmed route sends no probe: the batch meets the limit by itself, as before
+    with kit.FakeNim(MODEL, routes=chat_route((429, {"detail": "slow down"}))) as nim:
+        result = nc.check_concurrency(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                                      MODEL, entry("concurrency"), n=2)
+        assert len(nim.posts()) == 2
+    expect(result, "fail", "rate_limited")
+    # a probe that is answered goes on to the batch (the answers after it are the verdict)
+    with kit.FakeNim(MODEL, routes=chat_route(
+            (200, completion()), (429, {"detail": "slow down"}))) as nim:
+        result = nc.check_concurrency(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                                      MODEL, entry("concurrency"), n=2, route_confirmed=False)
+        assert len(nim.posts()) == 3
+    expect(result, "fail", "rate_limited")
+
+
 def test_an_empty_models_list_can_wait_for_the_kind(ev: nc.Evidence) -> None:
     empty = {"/v1/models": (200, {"object": "list", "data": []})}
     with kit.FakeNim(MODEL, routes=empty) as nim:
@@ -2499,6 +2526,58 @@ def test_an_empty_models_list_can_wait_for_the_kind(ev: nc.Evidence) -> None:
                 "not_applicable")
         with pytest.raises(nsc.ScriptError):  # llm needs a served id: not deferred
             nc.check_models(ep, None, ev, kind="llm", defer_no_models=True)
+
+
+def test_models_can_wait_for_the_kind_with_two_base_models_or_no_route(ev: nc.Evidence) -> None:
+    """Two base models, and a 404 of /v1/models, are returned deferred when no kind is known:
+    settle_models raises or keeps the failure for a kind that needs a served id, and keeps
+    the GET as evidence for a kind that needs none. 401 is no route problem: never deferred."""
+    with kit.FakeNim(MODEL, extra_models=("acme/other",)) as nim:
+        ep = endpoint(nim.url, loopback=True)
+        with pytest.raises(nsc.ScriptError) as raised:
+            nc.check_models(ep, None, ev)
+        assert (raised.value.code, raised.value.exit_code) == ("model_ambiguous", 3)
+        result, chosen, cards = nc.check_models(ep, None, ev, defer_no_models=True)
+        assert (result.status, result.reason, chosen) == ("fail", "model_ambiguous", None)
+        assert nc.deferred_no_models(result) and len(cards) == 2
+        for kind in ("llm", "vlm", "embedding", "reranking"):
+            with pytest.raises(nsc.ScriptError) as raised:
+                nc.settle_models(result, chosen, cards, kind)
+            assert raised.value.code == "model_ambiguous"
+            assert raised.value.facts["base_models"] == [MODEL, "acme/other"]
+        shown, chosen, _ = nc.settle_models(result, chosen, cards, "bionemo")
+        assert (shown.status, shown.reason, chosen) == ("not_applicable", "not_this_kind", None)
+        shown, chosen, _ = nc.settle_models(result, None, cards, "other")  # an OpenAI list
+        assert (shown.status, shown.reason, chosen) == ("pass", "ok", None)
+        assert "lists 2 model(s)" in shown.message and not nc.deferred_no_models(shown)
+        # an id the user named, or a known kind, is decided at once as before
+        assert nc.check_models(ep, MODEL, ev, defer_no_models=True)[1] == MODEL
+        with pytest.raises(nsc.ScriptError):
+            nc.check_models(ep, None, ev, kind="llm", defer_no_models=True)
+    missing = {"/v1/models": (404, {"detail": "Not Found"})}
+    with kit.FakeNim(MODEL, routes=missing) as nim:
+        ep = endpoint(nim.url, loopback=True)
+        result, chosen, cards = nc.check_models(ep, None, ev)
+        expect(result, "fail", "http_error")
+        assert not nc.deferred_no_models(result)
+        result, chosen, cards = nc.check_models(ep, None, ev, defer_no_models=True)
+        expect(result, "fail", "http_error")
+        assert nc.deferred_no_models(result) and nc.KIND_404_HINT in result.message
+        kept, chosen, _ = nc.settle_models(result, chosen, cards, "llm")
+        expect(kept, "fail", "http_error")
+        assert kept.details == {} and kept.hint == nc.KIND_404_HINT and chosen is None
+        for kind in ("bionemo", "other"):
+            shown, chosen, _ = nc.settle_models(result, None, [], kind)
+            assert (shown.status, shown.reason, shown.hint) == ("not_applicable",
+                                                                "not_this_kind", None)
+            assert shown.evidence == result.evidence
+    denied = {"/v1/models": (401, {"detail": "no key"})}
+    with kit.FakeNim(MODEL, routes=denied) as nim:
+        result, _, _ = nc.check_models(endpoint(nim.url, loopback=True), None, ev,
+                                       defer_no_models=True)
+        expect(result, "fail", "unauthorized")
+        assert not nc.deferred_no_models(result)
+        assert nc.settle_models(result, None, [], "bionemo")[0] is result
 
 
 def test_post_takes_a_route_a_timeout_and_can_keep_only_the_hash_of_a_body(

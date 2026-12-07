@@ -116,7 +116,7 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/resources/support-and-fa
 | | |
 |---|---|
 | sends | `GET /v1/models`; hosted with a model id: `GET /v1/models/ID`, which needs no key (the hosted list is a catalog subset) |
-| chooses | the requested id (`--model`) when it is served; with no `--model`, the one base model (a card whose `parent` is null: LoRA adapters name their base as `parent`); else it stops with `model_ambiguous`. A `--model` that is not served is never swapped for another model: however many base models are served, `models` fails with `model_not_served` (the served ids in the message) and no POST check runs |
+| chooses | the requested id (`--model`) when it is served; with no `--model`, the one base model (a card whose `parent` is null: LoRA adapters name their base as `parent`); else it stops with `model_ambiguous` (with no kind named, after the `/openapi.json` probe, as a kind that needs no served id takes none). A `--model` that is not served is never swapped for another model: however many base models are served, `models` fails with `model_not_served` (the served ids in the message) and no POST check runs |
 | pass | 200, a JSON list with the chosen id; the card's `id`, `root`, `parent`, `owned_by` (`vllm`, `sglang`: a hint to the backend) and `max_model_len` are recorded |
 | not applicable | a NIM with no OpenAI model list (a BioNeMo NIM, or a list in the `available_models` shape): the GET is kept as evidence and not judged (`not_this_kind`); `references/families.md` |
 
@@ -127,7 +127,7 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/resources/support-and-fa
 | `http_error`, `not_json`, `bad_response_shape` | the list cannot be read (also: no card has a text `id`; a card whose `id` is not text is left out with a warning); the other checks still run with the requested id |
 
 Errors that stop the run: `model_ambiguous` and `no_models` (exit 3, ask the user), `endpoint_unreachable` (exit 4). These write no
-results and no report, so the rerun can use the same `--out`. The served id is
+results and no report, so the rerun can use the same `--out`. A failed `models` with no served id counts as a result only when `models` is a selected check (`--checks health` ends on health alone); the GET stays as evidence, and the selected checks that need the id are listed in `not_run`. The served id is
 `NIM_SERVED_MODEL_NAME` when set; the docs say to read it, not assume it.
 
 Sources: https://docs.nvidia.com/nim/large-language-models/2.1.5/get-started/quickstart.html#find-the-model-name,
@@ -417,7 +417,7 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/about-nim-llm/release-no
 | pass | all N answer 200 with text; each latency and the wall time are recorded |
 | warnings | through a kubectl port-forward every request reaches one pod, so the Service's load balancing is not tested (https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/); answers with reasoning but no `content` and `finish_reason` `length`: reasoning used the budget |
 | not applicable | only an out-of-scope family |
-| route check | on a NIM whose kind is only the default (nothing named it) and no chat check of the run has passed yet, one request is sent alone first: HTTP 404 or 405 is `wrong_route` and the N requests are not sent; otherwise the N follow, so the NIM gets N + 1 requests (evidence 1 to N + 1). After a passed chat check, or for a known kind, the N go at once |
+| route check | on a NIM whose kind is only the default (nothing named it) and no chat check of the run has passed yet, one request is sent alone first: HTTP 404 or 405 is `wrong_route` and the N requests are not sent, and HTTP 429 is `rate_limited` with that request's evidence and no batch; otherwise the N follow, so the NIM gets N + 1 requests (evidence 1 to N + 1). After a passed chat check, or for a known kind, the N go at once |
 
 | fail reason | when |
 |---|---|
@@ -482,7 +482,7 @@ Check results (`status` is the one a check gives with the reason):
 | `health_route_not_served` | not_applicable | health | neither ready nor `/health` is served |
 | `health_port_not_reached` | not_applicable | health | `NIM_HEALTH_PORT` moved the health routes to a port this run cannot reach |
 | `hosted_no_health_route` | not_applicable | health | the hosted API has no health route |
-| `no_models` | error, exit 3 | models | `/v1/models` lists no model. With no kind named, the error waits for the `/openapi.json` probe: a BioNeMo NIM (it needs no served id) gets `models` `not_applicable` (`not_this_kind`) instead; every other kind keeps `no_models` |
+| `no_models` | error, exit 3 | models | `/v1/models` lists no model. With no kind named, the error waits for the `/openapi.json` probe: a BioNeMo NIM (it needs no served id) gets `models` `not_applicable` (`not_this_kind`) instead; every other kind keeps `no_models`. The same wait applies to `model_ambiguous` and to a 404 of `/v1/models` |
 | `empty_completion` | fail | chat, concurrency | no generated text, or zero completion tokens |
 | `control_tokens_in_content` | fail | chat, reasoning_on | raw control tokens in `content` |
 | `rejected_503` | fail | concurrency | a queue limit rejected a request |
