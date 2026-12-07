@@ -6,7 +6,9 @@
 
   ready   poll /v1/health/ready (NIM; 503 while loading, 200 when ready) or /health (when the
           first path is 404), then GET /v1/models; a run that pins a profile also reads
-          GET /v1/metadata to confirm the active profile (see profile_check)
+          GET /v1/metadata to confirm the active profile (see profile_check); a Docker run whose
+          container has exited ends the wait at once (see container_problem); a run with a startup
+          budget (a model-free run) is waited out in chunks of at most 480 s
   smoke   one chat completion with max_tokens 1
   triage  match container or pod logs against log-triage.json and print the fixes
 
@@ -32,8 +34,10 @@ from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nd_common as nd
+import nd_contract
 import nextstep
 import nimdeploy
+import runners
 
 TRIAGE_RULES = Path(__file__).resolve().parent / "log-triage.json"
 NIM_HEALTH, FALLBACK_HEALTH = "/v1/health/ready", "/health"
@@ -116,6 +120,15 @@ def served_ids(base: str) -> tuple[int, list[str], str]:
     )
 
 
+def served_max_len(base: str) -> int | None:
+    """`max_model_len` of the first served model (an integer from 1 to 67,108,864), else None."""
+    _, models, _ = get_json(f"{base}/v1/models")
+    items = (models or {}).get("data", []) if isinstance(models, dict) else []
+    value = items[0].get("max_model_len") if items and isinstance(items[0], dict) else None
+    ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 67_108_864
+    return value if ok else None
+
+
 # Keys that name the one profile the server runs. The public NIM API reference says /v1/metadata
 # returns the active profile, model info and license; its exact JSON shape is not verified against
 # a live NIM, so any of these keys at any depth counts. A plural key ("profiles") lists what the
@@ -154,24 +167,53 @@ def active_profiles(data: Any) -> list[str]:
     return found
 
 
+def model_url(data: Any) -> str | None:
+    """`modelInfo[0].modelUrl` of /v1/metadata, clipped (an untrusted answer), else None."""
+    info = data.get("modelInfo") if isinstance(data, dict) else None
+    first = info[0] if isinstance(info, list) and info else None
+    url = first.get("modelUrl") if isinstance(first, dict) else None
+    return nd.clip(url) if isinstance(url, str) and url else None
+
+
 def profile_check(state: dict[str, Any] | None, base: str) -> dict[str, Any] | None:
     """Compare the run's pinned profile with the one the server reports (None: nothing pinned).
 
-    status: confirmed, mismatch (the server names another profile), or not_confirmed (no
-    /v1/metadata, or no active-profile field in it): a visible warning, never a silent pass."""
+    status: confirmed, mismatch (the server names another profile), not_confirmed (no
+    /v1/metadata, or no active-profile field in it): a visible warning, never a silent pass, or
+    not_applicable (the recorded mode is `args` or `automatic`: the NIM chose by itself; the active
+    profile is only reported). `found`, `detail` and `model_url` pass through clip: they are
+    untrusted answers."""
     expected = nd.input_value(state, "model_profile") if state else None
     if not expected:
-        return None
+        mode = nd_contract.recorded_mode(state) if state else None
+        if mode not in ("args", "automatic"):
+            return None  # nothing pinned and no mode recorded (a catalog run without a hand-off)
+        status, data, _ = get_json(f"{base}/v1/metadata")
+        found = [nd.clip(item) for item in active_profiles(data)] if status == 200 else []
+        shown = f"; the server reports {found}" if found else ""
+        return {
+            "expected": None,
+            "expected_name": None,
+            "found": found,
+            "status": "not_applicable",
+            "detail": f"no profile is pinned (mode {mode}){shown}",
+            "model_url": model_url(data) if status == 200 else None,
+        }
     name = ((state or {}).get("handoff") or {}).get("profile", {}).get("name")
     check: dict[str, Any] = {"expected": expected, "expected_name": name}
     status, data, detail = get_json(f"{base}/v1/metadata")
     if status != 200 or not isinstance(data, (dict, list)):
-        reason = f"GET /v1/metadata -> {status or detail or 'no JSON'}"
+        reason = f"GET /v1/metadata -> {status or nd.clip(detail) or 'no JSON'}"
         return {**check, "status": "not_confirmed", "detail": reason}
-    found = active_profiles(data)
+    found = [nd.clip(item) for item in active_profiles(data)]
     check["found"] = found
+    if (url := model_url(data)) is not None:
+        check["model_url"] = url
     if expected in found:
         return {**check, "status": "confirmed", "detail": "/v1/metadata names the pinned profile"}
+    if found and not PROFILE_ID.match(str(expected)):
+        # a NAME is compared with the name the server reports: another name is another profile
+        return {**check, "status": "mismatch", "detail": f"/v1/metadata names {found}"}
     # A coarse name (vllm-bf16-tp1-pp1) is shared by several profiles, so it only counts when the
     # server gave no id: a found id that is not the pinned one is a mismatch.
     ids = [value for value in found if PROFILE_ID.match(value)]
@@ -244,9 +286,84 @@ def port_problem(state: dict[str, Any] | None) -> dict[str, str] | None:
     return nd.error("port_mismatch", message, fix)
 
 
+CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
+def container_problem(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A Docker run whose container is gone: {status, exit_code, restarts}, else None.
+
+    Read-only (`docker inspect`, 10 s, never printed as a command for the agent). A start of a
+    model-free NIM that fails (missing repository, gated repository, tensor parallel above the
+    visible GPUs) ends with the container exiting with code 1 after 10 to 20 seconds: waiting on
+    is pointless. Only for the docker runner on a host that has docker."""
+    if state is None or state["target"] != "docker" or runners.name_of(state) != "docker":
+        return None
+    if not shutil.which("docker"):
+        return None
+    name = nextstep.container_name(state)
+    if not CONTAINER_NAME.fullmatch(name):
+        return None
+    try:
+        proc = subprocess.run(
+            ["docker", "inspect", "--format",
+             "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}", "--", name],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    parts = proc.stdout.split()
+    if proc.returncode != 0 or len(parts) != 3 or not all(p.lstrip("-").isdigit() for p in parts[1:]):
+        return None
+    status, exit_code, restarts = parts[0], int(parts[1]), int(parts[2])
+    gone = status in ("exited", "dead") or (status == "restarting" and exit_code != 0)
+    # RestartCount only counts past restarts: a container that is running now has recovered
+    # (readiness decides on its health), so only a container that is not running can be a crash loop
+    if gone or (restarts >= 2 and status != "running"):
+        return {"status": nd.clip(status, 20), "exit_code": exit_code, "restarts": restarts}
+    return None
+
+
+def budget_exhausted(state: dict[str, Any] | None) -> str | None:
+    """Why a run with a startup budget may not wait any longer (checked BEFORE polling: `advance`
+    swallows the visit-cap error), else None. A clock, not a counter, ends such a run."""
+    if state is None:
+        return None
+    left = nd_contract.budget_left_seconds(state, nd.utc_now())
+    if left is None:
+        return None
+    minutes, _ = nd_contract.startup_minutes(nd.run_inputs(state))
+    if left <= 0:
+        return f"the startup budget of {minutes} minutes is spent"
+    cap = nd.visit_cap(state, "wait_ready")
+    if state.get("attempts", {}).get("wait_ready", 0) >= cap:
+        return f"wait_ready was entered {cap} times (startup budget {minutes} minutes)"
+    return None
+
+
+def stop_if_budget_spent(args: argparse.Namespace) -> None:
+    """A run with a startup budget whose clock or visit cap is spent asks the user instead of
+    polling (checked BEFORE the first poll: `advance` swallows the visit-cap error)."""
+    state = nimdeploy.load_or_fail(args.run) if args.run else None
+    spent = budget_exhausted(state)
+    if not spent:
+        return
+    facts = {"ready": False, "url": args.url, "startup_budget_left_min": 0}
+    remember(state, "ready", facts)
+    fix = (
+        "Stop waiting and ask the user: the first start did not finish in the budget. Run "
+        "verify.py triage (read-only) and show the matches; raise the budget with "
+        "nimdeploy.py set RUN startup_timeout_min=N (at most 240) only if the user agrees"
+    )
+    finish(state, False, "ask_user", facts, [nd.error("not_ready", spent, fix)])
+
+
 def cmd_ready(args: argparse.Namespace) -> None:
+    stop_if_budget_spent(args)
     state = nimdeploy.load_or_fail(args.run) if args.run else None
     advance(state, "wait_ready")
+    dead = container_problem(state)  # before the port: an exited container has no port mapping
+    if dead:
+        container_exited(state, args.url, dead, 0)
     mismatch = port_problem(state)
     if mismatch:
         remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]})
@@ -258,21 +375,27 @@ def cmd_ready(args: argparse.Namespace) -> None:
     deadline, polls, last = time.monotonic() + args.timeout, 0, ""
     while True:
         polls += 1
+        dead = container_problem(state)  # a container that exited will not start by itself
+        if dead:
+            container_exited(state, args.url, dead, polls)
         status, _, detail = get_json(f"{base}{health}")
         if status == 404 and auto and health == NIM_HEALTH:  # some servers only serve GET /health
             health = FALLBACK_HEALTH
             status, _, detail = get_json(f"{base}{health}")
-        last = f"{health} -> {status or detail}"
+        last = nd.clip(f"{health} -> {status or detail}", 300)  # an untrusted answer
         if status == 200:
             status, ids, detail = served_ids(base)
             if status == 200 and ids:
                 facts = {
                     "ready": True,
-                    "models": ids,
+                    "models": [nd.clip(item) for item in ids],  # untrusted: control characters, credentials
                     "polls": polls,
                     "url": base,
                     "health_path": health,
                 }
+                length = served_max_len(base)
+                if length is not None:
+                    facts["max_model_len"] = length  # /v1/models carries it per model
                 check = profile_check(state, base)
                 if check:
                     facts.update(profile_check=check, warnings=profile_warning(check))
@@ -281,13 +404,17 @@ def cmd_ready(args: argparse.Namespace) -> None:
                 remember(state, "ready", facts)
                 advance(state, "verify")
                 finish(state, True, "verify", facts)
-            last = f"/v1/models -> {status or detail}"
+            last = nd.clip(f"/v1/models -> {status or detail}", 300)
         if time.monotonic() + args.interval > deadline:
             break
         time.sleep(args.interval)
     facts = {"ready": False, "polls": polls, "url": base, "last": last, "health_path": health}
     remember(state, "ready", facts)
     advance(state, "diagnose")
+    if state is not None:
+        facts.update(nextstep.budget_facts(state))
+        if "startup_budget_left_min" in facts and facts["startup_budget_left_min"] > 0:
+            facts["then_command"] = nextstep.ready_command(state)  # keep waiting, then triage
     fix = (
         "Run verify.py triage (--docker NAME or --k8s NS/POD --context CTX) "
         "and show the matches to the user"
@@ -305,6 +432,30 @@ def cmd_ready(args: argparse.Namespace) -> None:
         facts,
         [nd.error("not_ready", f"{base} not ready after {args.timeout:g}s ({last})", fix)],
     )
+
+
+def container_exited(
+    state: dict[str, Any] | None, url: str, dead: dict[str, Any], polls: int
+) -> NoReturn:
+    """End the wait at once: the container stopped. Its own message says neither why nor a guess:
+    triage reads the log and decides (a missing and a private repository look the same)."""
+    facts = {"ready": False, "polls": polls, "url": url, "container": dead}
+    remember(state, "ready", facts)
+    advance(state, "diagnose")
+    code = dead["exit_code"]
+    message = f"the container exited with code {code}; it will not start by itself"
+    if dead["status"] not in ("exited", "dead"):
+        message = (
+            f"the container keeps stopping (exit code {code}, {dead['restarts']} restarts); it "
+            "will not start by itself"
+        )
+    name = nextstep.container_name(state) if state is not None else "NAME"
+    fix = (
+        f"Run verify.py triage --docker {name} (read-only) to read the log, show the matches to "
+        "the user and ask; nothing is retried without a changed input. The rollback command is in "
+        "nimdeploy.py status RUN"
+    )
+    finish(state, False, "diagnose", facts, [nd.error("not_ready", message, fix)])
 
 
 def profile_mismatch(
@@ -330,17 +481,24 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
     _, ids, _ = served_ids(base)
+    warnings: list[str] = []
     if requested and (requested in ids or not ids):
         model = requested
     elif len(ids) == 1:
         model = ids[0]
+        if requested:  # the one served id is not the one asked for: say so, never switch silently
+            warnings.append(
+                f"MODEL ID SWITCHED: the run asks for {nd.clip(requested)!r} but {base}/v1/models "
+                f"serves only {nd.clip(model)!r}; the smoke test used {nd.clip(model)!r}. Tell the user."
+            )
     else:
-        message = f"{base}/v1/models serves {ids or 'no models'} and none is {requested!r}"
+        shown = [nd.clip(item) for item in ids]
+        message = f"{base}/v1/models serves {shown or 'no models'} and none is {requested!r}"
         finish(
             state,
             False,
             "ask_user",
-            {"requested": requested, "served_models": ids},
+            {"requested": requested, "served_models": shown},
             [
                 nd.error(
                     "model_ambiguous",
@@ -367,7 +525,10 @@ def cmd_smoke(args: argparse.Namespace) -> None:
         }
         check = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
         if check:  # repeated here so the final report shows it
-            facts.update(profile_check=check, warnings=profile_warning(check))
+            facts.update(profile_check=check)
+            warnings += profile_warning(check)
+        if warnings:
+            facts["warnings"] = warnings
         remember(state, "smoke", facts)
         if state is not None:  # smoke passed: the next step is to record, not to smoke again
             facts["next_command"] = nextstep.script(
@@ -375,6 +536,8 @@ def cmd_smoke(args: argparse.Namespace) -> None:
             )
         finish(state, True, "record", facts)
     facts = {"model": model, "latency_ms": latency, "status": status}
+    if warnings:
+        facts["warnings"] = warnings
     remember(state, "smoke", facts)
     advance(state, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]
@@ -458,12 +621,12 @@ def cmd_triage(args: argparse.Namespace) -> None:
                     "id": rule["id"],
                     "meaning": rule["meaning"],
                     "fix": nd.absolute_scripts(rule["fix"]),
-                    "line": line.strip()[:300],
+                    "line": nd.scrub(line.strip()[:300]),
                 }
             )
     facts: dict[str, Any] = {"matches": matches, "lines_scanned": len(lines)}
     if not matches:
-        facts["tail"] = [line[:300] for line in lines[-20:]]
+        facts["tail"] = [nd.scrub(line[:300]) for line in lines[-20:]]
     remember(state, "triage", {"matches": [match["id"] for match in matches]})
     advance(state, "diagnose")
     finish(state, True, "ask_user", facts)

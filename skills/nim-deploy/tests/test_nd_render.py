@@ -35,3 +35,11 @@ def test_whole_number_and_flag_input() -> None:
 def test_library_module_prints_a_contract_object_when_run() -> None:
     code, payload = run_cli("nd_render.py")
     assert (code, payload["state"]) == (0, "library")
+
+
+def test_a_credential_like_extra_arg_is_refused_without_echoing_its_value() -> None:
+    secret = "hf_" + "b" * 30  # a credential shape, built at run time
+    for text in (secret, f"--api-key={secret}", f"--token {secret}"):
+        with pytest.raises(nd_render.RenderError) as raised:
+            nd_render.parse_extra_args(text)
+        assert secret not in str(raised.value) and "looks like a credential" in str(raised.value)

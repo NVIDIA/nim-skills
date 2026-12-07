@@ -14,15 +14,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import re
 import shlex
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engineargs
 import handoff
+import modelsource
 import nd_common as nd
+import nd_contract
 import render_k8s
 import runners
 
@@ -122,6 +127,9 @@ def docs_summary(state: dict[str, Any]) -> dict[str, Any]:
         )
         else ""
     )
+    if is_model_free(state) and not any("model-free" in str(url) for url in check.get("urls", [])):
+        missed = "the docs check did not read the model-free page (deployment/model-free-nim.html)"
+        warning = f"{warning}; {missed}" if warning else missed
     urls = ", ".join(check.get("urls", []))
     read = f"{check.get('doc_version')} read {check.get('fetched_at')}"
     basis = f"NIM docs {read} from {urls}: {check.get('note')}"
@@ -210,6 +218,61 @@ def triage_command(state: dict[str, Any]) -> str:
     )
 
 
+def is_model_free(state: dict[str, Any]) -> bool:
+    inputs = nd.run_inputs(state)
+    return modelsource.is_model_free(inputs.get("image"), inputs)
+
+
+def served_name(state: dict[str, Any]) -> str | None:
+    """The served model name of a model-free run: the input, else the default of its source."""
+    inputs = nd.run_inputs(state)
+    if inputs.get("served_model_name"):
+        return str(inputs["served_model_name"])
+    try:
+        return modelsource.served_name_default(modelsource.parse_source(inputs.get("model_path")))
+    except ValueError:
+        return None
+
+
+def ready_command(state: dict[str, Any], now: datetime | None = None) -> str:
+    """`verify.py ready ...`; a run with a startup budget (a model-free run) prints one chunk of it:
+    `--timeout S --interval 5`, S = max(1, min(480, seconds left)), so one call stays below the
+    600 s hard limit of an agent tool call."""
+    url = shlex.quote(endpoint_url(state))
+    command = f"verify.py ready --url {url} --run {state['run_id']}"
+    left = nd_contract.budget_left_seconds(state, now or nd.utc_now())
+    if left is not None:
+        command += f" --timeout {nd_contract.chunk_seconds(left)} --interval 5"
+    return script(command)
+
+
+def smoke_model_flag(state: dict[str, Any]) -> str:
+    model = nd.input_value(state, "model")
+    if model:
+        return f" --model {shlex.quote(str(model))}"  # else: the one served id
+    served = served_name(state) if is_model_free(state) else None
+    if state.get("target") != "docker" and not nd.run_inputs(state).get("served_model_name"):
+        served = None  # Helm and the Operator only render a served name that was set: smoke reads the one served id
+    return f" --model={shlex.quote(served)}" if served else ""
+
+
+def budget_facts(state: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """What the agent needs to wait out a long first start (empty for a run without a budget)."""
+    left = nd_contract.budget_left_seconds(state, now or nd.utc_now())
+    if left is None:
+        return {}
+    facts: dict[str, Any] = {"startup_budget_left_min": math.ceil(left / 60)}
+    if state["state"] == "wait_ready":
+        chunk = nd_contract.chunk_seconds(left)
+        facts["tool_timeout_ms"] = (chunk + 60) * 1000
+        facts["tool_timeout_note"] = (
+            "run the ready command with this tool timeout, or in the background and read the "
+            "output when it exits; exit 4 with startup_budget_left_min above 0 means keep "
+            "waiting, not failure"
+        )
+    return facts
+
+
 def next_step(state: dict[str, Any]) -> tuple[str, str]:
     """(next, next_command) for the run's current state."""
     run, current = state["run_id"], state["state"]
@@ -225,13 +288,12 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
     if current == "render":
         return "render", script(RENDERERS[state["target"]].format(run=run))
     url = shlex.quote(endpoint_url(state))
-    model = nd.input_value(state, "model")
-    model_flag = f" --model {shlex.quote(str(model))}" if model else ""  # else: the one served id
+    model_flag = smoke_model_flag(state)
     table = {
         "validate": ("validate", script(f"validate.py --run {run}")),
         "approve": ("ask_user", script(f"nimdeploy.py approval-summary {run}")),
         "apply": ("apply", apply_command(state)),
-        "wait_ready": ("wait_ready", script(f"verify.py ready --url {url} --run {run}")),
+        "wait_ready": ("wait_ready", ready_command(state)),
         "verify": ("verify", script(f"verify.py smoke --url {url}{model_flag} --run {run}")),
         "diagnose": ("diagnose", triage_command(state)),
         "rollback": ("rollback", rollback_command(state)),
@@ -272,6 +334,13 @@ def status_facts(state: dict[str, Any]) -> dict[str, Any]:
     forward = port_forward(state)
     if forward and state["state"] in ("wait_ready", "verify"):
         facts["port_forward"] = forward
+    if state["state"] in ("wait_ready", "diagnose"):
+        facts.update(budget_facts(state))
+    if state["state"] == "diagnose" and "startup_budget_left_min" in facts:
+        last = (state.get("verify") or {}).get("ready") or {}
+        waiting = last.get("ready") is False and not last.get("port_mismatch")
+        if waiting and not last.get("container") and facts["startup_budget_left_min"] > 0:
+            facts["then_command"] = ready_command(state)  # the way back: diagnose -> wait_ready
     return facts
 
 
@@ -301,6 +370,11 @@ def instruction(state: dict[str, Any], rolling_back: bool = False) -> str:
             "Run approve only after the user replies with the token."
         )
     text = f"{INSTRUCTION} Show `run_basis`, and `docs_warning` first when it is not empty."
+    if is_model_free(state):
+        text += (
+            " For a model-free run show model_source, mounts, engine_args, pin, fit, warnings, "
+            "env_unreviewed and the credentials by name."
+        )
     if state.get("handoff"):
         text += (
             " Show `handoff`: the profile id and name, chosen in nim-select, and how it is "
@@ -342,6 +416,161 @@ def placement_summary(state: dict[str, Any]) -> dict[str, Any]:
     }
     summary["note"] = notes.get(status)
     return summary
+
+
+def family_summary(state: dict[str, Any]) -> dict[str, str]:
+    """{value, source}: the family and where it came from (user, select, default, ...)."""
+    inputs = nd.run_inputs(state)
+    entry = state.get("inputs", {}).get("family") or {}
+    origin = entry.get("source")
+    if origin == "select":
+        reported = (state.get("handoff") or {}).get("family_source")
+        source = reported if reported in FAMILY_SOURCES else "select"
+    else:
+        source = "user" if origin == "user" else "default"
+    return {"value": nd_contract.family_of(inputs), "source": source}
+
+
+FAMILY_SOURCES = (
+    "user", "select", "record", "checkpoint", "backend", "name", "label", "probe", "default",
+)  # fmt: skip
+
+
+def mounts_summary(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The host folders the container mounts (Docker), with the expanded cache path and, for a
+    model folder, what the container can read there."""
+    make = getattr(runners.runner_of(state), "mounts", None) if state["target"] == "docker" else None
+    if make is None:
+        return []
+    shown = []
+    for entry in make(nd.run_inputs(state)):
+        item = dict(entry)
+        if entry["role"] == "cache":
+            item["host_path"] = str(Path(entry["host"]).expanduser())
+        elif entry["role"] == "model":
+            item["note"] = modelsource.folder_note(entry["host"])
+        shown.append(item)
+    return shown
+
+
+def credentials_summary(state: dict[str, Any]) -> dict[str, list]:
+    """Credential NAMES the run needs (never values)."""
+    inputs = nd.run_inputs(state)
+    if state["target"] == "docker":
+        return nd_contract.required_keys(inputs)
+    optional = ["HF_TOKEN"] if inputs.get("hf_token_secret") else []
+    return {"required": ["NGC_API_KEY"], "any_of": [], "optional": optional}
+
+
+def startup_summary(state: dict[str, Any]) -> dict[str, Any]:
+    minutes, source = nd_contract.startup_minutes(nd.run_inputs(state))
+    chunk = nd_contract.CHUNK_SECONDS if minutes is not None else None
+    return {"timeout_min": minutes, "source": source, "chunk_s": chunk}
+
+
+def pin_summary(state: dict[str, Any]) -> dict[str, Any]:
+    inputs = nd.run_inputs(state)
+    pin = engineargs.engine_pin(inputs)
+    mode = nd_contract.profile_mode(state)
+    via, tp, pp = pin.via, pin.tp, pin.pp
+    if pin.mode == "automatic":
+        if nd.gpu_count(state) == 1:
+            via, tp, pp = "implicit_single_gpu", 1, 1
+        else:
+            via = "none"
+    return {"mode": mode, "profile": pin.profile, "via": via, "tp": tp, "pp": pp, "lora": pin.lora}
+
+
+def model_free_summary(state: dict[str, Any]) -> dict[str, Any]:
+    """The `model_free` block of the approval summary (the model-free run only)."""
+    inputs = nd.run_inputs(state)
+    source = None
+    try:
+        source = modelsource.parse_source(inputs.get("model_path"))
+    except ValueError:
+        pass
+    entry = state.get("inputs", {}).get("served_model_name") or {}
+    revision = "not pinned (main)"
+    if source is not None and source.kind in ("hf", "ngc", "modelscope"):
+        if source.revision:
+            revision = f"revision {source.revision}"
+    elif source is not None:
+        revision = "not applicable"
+    args = nd.parse_extra_args(inputs.get("extra_args")) if inputs.get("extra_args") else []
+    pin = pin_summary(state)
+    fit = nd_contract.fit_view(state)
+    remote = bool(source and source.kind != "local")
+    first = (
+        "downloads the model into the cache folder, then builds profiles; ready can take many minutes"
+        if remote
+        else "reads the model from the mounted folder, then builds profiles; ready can take several minutes"
+    )
+    block = {
+        "image": inputs.get("image"),
+        "engine": modelsource.engine_of(inputs.get("image")),
+        "model_source": inputs.get("model_path"),
+        "model_source_kind": source.kind if source else None,
+        "revision": revision,
+        "served_model_name": served_name(state),
+        "served_model_name_source": entry.get("source", "default") if entry else "default",
+        "engine_args": args,
+        "pin": pin,
+        "first_start": first,
+        "trust_remote_code": _trust_flag(args) or _trust_env(inputs),
+        "skip_fit_listing": fit["status"] == "skipped",
+        "fit": fit,
+        "env_unreviewed": engineargs.env_unreviewed(inputs.get("env")),
+    }
+    block["warnings"] = model_free_warnings(state, inputs, args, pin, fit)
+    return block
+
+
+def _trust_flag(args: list[str]) -> bool:
+    """True for every spelling of the flag (`--trust-remote-code=true`, `--TRUST_REMOTE_CODE`)."""
+    return any(engineargs.normalise_flag(token) == "--trust-remote-code" for token in args)
+
+
+def _trust_env(inputs: dict[str, Any]) -> bool:
+    env = inputs.get("env") if isinstance(inputs.get("env"), dict) else {}
+    return str(env.get(engineargs.CODE_LOADING_ENV, "")).lower() in engineargs.TRUE_TEXT
+
+
+def model_free_warnings(
+    state: dict[str, Any], inputs: dict[str, Any], args: list[str], pin: dict[str, Any],
+    fit: dict[str, Any],
+) -> list[str]:  # fmt: skip
+    """Red-line text the user must see before approving."""
+    found: list[str] = []
+    if _trust_flag(args) or _trust_env(inputs):
+        keys = nd_contract.required_keys(inputs)
+        held = ["HF_TOKEN"] if "HF_TOKEN" in keys["optional"] else []
+        held += ["NGC_API_KEY"] if "NGC_API_KEY" in keys["required"] else []
+        who = f" that holds {' and '.join(held)}" if held else ""
+        found.append(f"runs code from the model repository inside a container{who}")
+    found += [f"unreviewed engine argument: {name}" for name in engineargs.unreviewed_args(args)]
+    proxies = engineargs.proxy_names(inputs.get("env"))
+    if proxies:
+        found.append(f"proxy variables set ({', '.join(proxies)}): the model download goes through them")
+    if (inputs.get("gpus") == "all") and pin.get("tp"):
+        found.append(f"gpus=all: the container sees every GPU, the pin uses {pin['tp']}")
+    if modelsource.engine_of(inputs.get("image")) == "sglang":
+        found.append(handoff.SGLANG_WARNING)
+    if modelsource.is_end_of_support(inputs.get("image")):
+        found.append("the model-free repository model-free-nim is End of Support")
+    named = nd.gpu_count(state)
+    seen = fit.get("gpu_count_seen")
+    if seen is not None and named is not None and seen != named:
+        found.append(f"the listing saw {seen} GPU(s), the run names {named}")
+    if fit.get("status") == "low_memory" and fit.get("suggested_max_model_len"):
+        found.append(
+            f"the NIM lists this profile as low memory: it suggests --max-model-len="
+            f"{fit['suggested_max_model_len']}"
+        )
+    if fit.get("status") == "unparsed":
+        found.append("the listing could not be matched to the pin: fit not confirmed")
+    if fit.get("status") == "skipped":
+        found.append("fit check skipped by the user")
+    return found
 
 
 def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
@@ -387,6 +616,17 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         "model_profile": nd.input_value(state, "model_profile"),
         "extra_args": nd.input_value(state, "extra_args"),
         "env": nd.input_value(state, "env"),
+        "family": family_summary(state),
+        "profile_mode": nd_contract.profile_mode(state),
+        **(
+            {"profile_note": "no profile is pinned: the NIM chooses"}
+            if nd_contract.profile_mode(state) == "automatic" and not is_model_free(state)
+            else {}
+        ),
+        "mounts": mounts_summary(state),
+        "credentials": credentials_summary(state),
+        "startup": startup_summary(state),
+        **({"model_free": model_free_summary(state)} if is_model_free(state) else {}),
         "handoff": handoff.summary(state),
         "objects": describe_objects(state, artifacts),
         "artifacts": [

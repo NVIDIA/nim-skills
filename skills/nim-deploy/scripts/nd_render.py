@@ -78,6 +78,17 @@ class RenderError(ValueError):
     """An input value that cannot produce a valid manifest."""
 
 
+class ModelInputError(RenderError):
+    """A model source, folder, engine argument or env name that a model-free run refuses.
+
+    Carries its own error `code` and `fix` (the table in references/model-free.md); `reject_input`
+    reports them instead of the generic code of the renderer."""
+
+    def __init__(self, code: str, message: str, fix: str) -> None:
+        super().__init__(message)
+        self.code, self.fix = code, fix
+
+
 def flag_input(inputs: dict[str, Any], key: str, default: bool = False) -> bool:
     """Strict boolean run input (values set from the command line are text)."""
     try:
@@ -111,8 +122,9 @@ def parse_extra_args(value: Any) -> list[str]:
     args = shlex.split(value) if isinstance(value, str) else [str(arg) for arg in value]
     for arg in args:
         if CREDENTIAL_ARG.search(arg):
-            raise RenderError(
-                f"extra_args {arg!r} looks like a credential; pass secrets by Secret reference"
+            shown = arg.split("=", 1)[0] if arg.startswith("-") else "a value"
+            raise RenderError(  # never the value itself
+                f"extra_args {shown[:60]!r} looks like a credential; pass secrets by Secret reference"
             )
         if not arg or any(ord(char) < 32 for char in arg):
             raise RenderError("extra_args must be non-empty text without control characters")
@@ -173,6 +185,8 @@ def open_run(
 
 def reject_input(state: dict[str, Any], code: str, exc: Exception) -> NoReturn:
     fix = "Correct the input with nimdeploy.py set RUN key=value, then render again."
+    if isinstance(exc, ModelInputError):
+        code, fix = exc.code, exc.fix
     _stop(state["state"], "ask_user", code, str(exc), fix)
 
 

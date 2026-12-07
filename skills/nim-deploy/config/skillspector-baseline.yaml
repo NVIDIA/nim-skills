@@ -299,4 +299,28 @@ rules:
     Reviewed 2026-11-24: The matched text is the fix field of the no-gpu triage entry. It is
     advice shown to the user ("Ask the user to install the NVIDIA Container Toolkit and run: ...")
     and the skill never executes it. The user runs the privileged commands themselves.
+- id: PE3
+  path: scripts/modelsource.py
+  message: .netrc
+  reason: >-
+    Reviewed 2026-12-07: The matched text is a folder name in the deny list of host folders the skill refuses to mount. The code only compares path strings; it never
+    opens, reads or exports a credential file.
+- id: PE3
+  path: scripts/modelsource.py
+  message: .npmrc
+  reason: >-
+    Reviewed 2026-12-07: The matched text is a folder name in the deny list of host folders the skill refuses to mount. The code only compares path strings; it never
+    opens, reads or exports a credential file.
+- id: PE3
+  path: tests/test_modelsource.py
+  message: /.netrc
+  reason: >-
+    Reviewed 2026-12-07: The matched text is a row of the mount-safety table that asserts the folder is refused. The code only compares path strings; it never
+    opens, reads or exports a credential file.
+- id: PE3
+  path: tests/test_modelsource.py
+  message: /.npmrc
+  reason: >-
+    Reviewed 2026-12-07: The matched text is a row of the mount-safety table that asserts the folder is refused. The code only compares path strings; it never
+    opens, reads or exports a credential file.
 fingerprints: []

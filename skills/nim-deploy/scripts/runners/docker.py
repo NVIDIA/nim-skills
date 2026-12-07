@@ -5,8 +5,10 @@
 
 It implements the runner contract in runners/__init__.py.
 
-The script has GPUs, /dev/shm, NGC_API_KEY passed by name only, a host model cache mounted at
-/opt/nim/.cache and the OpenAI API on the container port. That port is not assumed: it comes from
+The script has GPUs, /dev/shm, the credentials the run needs (NGC_API_KEY for a catalog NIM or an
+ngc:// source, HF_TOKEN when asked) passed by name only, a host model cache mounted at
+/opt/nim/.cache, a local model folder mounted read-only (model-free runs) and the OpenAI API on
+the container port. That port is not assumed: it comes from
 the user, the image's own metadata, docs-supplied facts or, last, the documented NIM default (8000),
 and the source is recorded as `port_source`. It is rendered into the run folder,
 hashed at approval and run exactly as `bash <run folder>/docker-run.sh`.
@@ -24,7 +26,9 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import modelsource
 import nd_common as nd
+import nd_contract
 from nd_common import RenderError, whole_number
 
 from runners.imageinfo import inspect_image, resolve_container_port
@@ -32,25 +36,31 @@ from runners.imageinfo import inspect_image, resolve_container_port
 DEFAULT_GPUS = "all"
 CONTAINER_CACHE = "/opt/nim/.cache"
 RESTART_POLICIES = ("no", "always", "unless-stopped", "on-failure")
+_RESTART = re.compile(r"(no|always|unless-stopped|on-failure(:([1-9]|10))?)")
 SCRIPT = "docker-run.sh"
 INPUT_HELP = """\
-docker run inputs (required: image; a model-free image also needs model_path):
+docker run inputs (required: image; a model-free image also needs model_path and gpus):
   image              NIM image, e.g. nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8
-  name               container name (default: the image name without registry path, tag, digest)
+  name               container name (default: the image name without registry path, tag, digest;
+                     a model-free image: engine and served name)
   container_port     the port the container serves on (default: from the image metadata, else 8000)
   port               host port mapped to container_port (default: container_port)
-  gpus               all (default) | a count (2) | device ids ("0,1")
+  gpus               all (default; a model-free image has no default) | a count (2) | device ids ("0,1")
   cache_dir          host model cache mounted at /opt/nim/.cache (default ~/.cache/nim)
   shm_size           /dev/shm size (default 16g)
-  model_profile      NIM_MODEL_PROFILE (default: unset, NIM auto-selects)
-  model_path         NIM_MODEL_PATH for a model-free NIM, e.g. hf://org/model (default: unset)
-  served_model_name  NIM_SERVED_MODEL_NAME (default: unset)
+  model_profile      NIM_MODEL_PROFILE (default: unset, NIM auto-selects; a model-free NIM: the
+                     generated profile name, for example vllm-tp1-pp1)
+  model_path         NIM_MODEL_PATH for a model-free NIM: hf://org/model, ngc://..., or an absolute
+                     folder (mounted read-only at the same path)
+  served_model_name  NIM_SERVED_MODEL_NAME (default: unset; a model-free image: ORG/NAME of the source)
   pass_hf_token      also pass HF_TOKEN by name from your environment (default false)
   env                extra non-secret environment, {NAME: value} (default: none)
   extra_args         engine arguments after the image, e.g. "--max-num-seqs 64" (default: none)
+  confirm_remote_code  yes only after the user agreed to --trust-remote-code (model-free)
   run_as_host_user   add -u "$(id -u):0" so the cache stays writable (default true)
-  restart            docker restart policy (default unless-stopped)
-The NGC_API_KEY value is never read from the run or written to the script; export it first.
+  restart            docker restart policy (default unless-stopped; model-free on-failure:3);
+                     on-failure:N takes N from 1 to 10
+Credential values are never read from the run or written to the script; export them first.
 """
 _CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _SHM = re.compile(r"[1-9][0-9]*([kmg]b?)?", re.IGNORECASE)
@@ -70,17 +80,17 @@ def required_inputs() -> tuple[str, ...]:
     return ("image",)  # the model is inside a regular NIM image; name, port and gpus default
 
 
-def is_model_free(image: Any) -> bool:
-    return "model-free" in str(image or "").rsplit("/", 1)[-1].lower()
+def is_model_free(image: Any, inputs: dict[str, Any] | None = None) -> bool:
+    """The one test lives in modelsource (the repository name decides, never a label)."""
+    return modelsource.is_model_free(image, inputs)
 
 
 def missing_inputs(inputs: dict[str, Any]) -> list[str]:
-    """A model-free image has no model inside: the user names the source (hf://org/model)."""
-    missing = (
-        ["model_path"]
-        if is_model_free(inputs.get("image")) and not inputs.get("model_path")
-        else []
-    )
+    """A model-free image has no model inside: the user names the source (hf://org/model) and the
+    GPUs (a model-free run has no GPU default: the pin must match them)."""
+    missing: list[str] = []
+    if is_model_free(inputs.get("image"), inputs):
+        missing = [key for key in ("model_path", "gpus") if not inputs.get(key)]
     several = "," in str(inputs.get("image_ports") or "") and not inputs.get("container_port")
     return missing + (["container_port"] if several else [])
 
@@ -92,6 +102,25 @@ def default_name(image: str) -> str:
     return leaf or "nim"
 
 
+def default_served_name(inputs: dict[str, Any]) -> str | None:
+    """The served name of a model-free source (ORG/NAME of the source), else None."""
+    try:
+        return modelsource.served_name_default(modelsource.parse_source(inputs.get("model_path")))
+    except ValueError:
+        return None
+
+
+def model_free_name(image: str, inputs: dict[str, Any]) -> str:
+    """The container name: the image leaf, except for a model-free image, whose leaf is the same
+    for every model (a second deployment would collide): `<engine>-<slug of the served name>`."""
+    served = inputs.get("served_model_name") or default_served_name(inputs)
+    if not (is_model_free(image, inputs) and served):
+        return default_name(image)
+    slug = re.sub(r"[^a-z0-9]+", "-", str(served).lower()).strip("-")
+    engine = modelsource.engine_of(image) or "vllm"
+    return re.sub(r"[^a-z0-9_.-]+", "-", f"{engine}-{slug}")[:128].strip("-._") or default_name(image)
+
+
 def default_inputs(
     inputs: dict[str, Any], previous: dict[str, Any] | None = None
 ) -> dict[str, dict[str, str]]:
@@ -99,10 +128,17 @@ def default_inputs(
 
     `inputs` holds the user-given and docs-supplied values; `previous` the recorded entries, so an
     unchanged image is not looked up again."""
-    found = {"gpus": {"value": DEFAULT_GPUS, "source": "default"}}
     image = str(inputs.get("image") or "")
+    model_free = is_model_free(image, inputs)
+    # A model-free run has no default for gpus.
+    found: dict[str, dict[str, str]] = {}
+    if not model_free:
+        found["gpus"] = {"value": DEFAULT_GPUS, "source": "default"}
     if image:
-        found["name"] = {"value": default_name(image), "source": "default"}
+        found["name"] = {"value": model_free_name(image, inputs), "source": "default"}
+    served = default_served_name(inputs)
+    if model_free and served and not inputs.get("served_model_name"):
+        found["served_model_name"] = {"value": served, "source": "default"}
     container = inputs.get("container_port")
     if image:
         recorded = (previous or {}).get("image_ports") or {}
@@ -217,6 +253,41 @@ def _env_pair(variable: str, value: Any) -> str:
     return shlex.quote(f"{variable}={text}")
 
 
+def mounts(inputs: dict[str, Any]) -> list[dict[str, str]]:
+    """Every host folder the container mounts, one entry each: {host, container, mode, role}.
+
+    The cache entry is first; its `host` is the input string as the user wrote it (`~/...` stays),
+    so the catalog goldens do not change. A model-free local source adds the `model` entry: the
+    REAL path of the folder (links resolved), mounted read-only at the same path. The renderer,
+    the validation, the listing step and the approval summary all read this one function."""
+    found = [
+        {
+            "host": str(inputs.get("cache_dir") or "~/.cache/nim"),
+            "container": CONTAINER_CACHE,
+            "mode": "rw",
+            "role": "cache",
+        }
+    ]
+    if is_model_free(inputs.get("image"), inputs) and inputs.get("model_path"):
+        try:
+            entry = modelsource.mount_for(modelsource.parse_source(inputs["model_path"]))
+        except ValueError:
+            entry = None
+        if entry:
+            found.append({**entry, "host": modelsource.real_path(entry["host"])})
+    return found
+
+
+def _restart(inputs: dict[str, Any], model_free: bool) -> str:
+    default = nd_contract.MODEL_FREE_RESTART if model_free else "unless-stopped"
+    restart = str(inputs.get("restart", default))
+    if not _RESTART.fullmatch(restart):
+        raise RenderError(
+            f"restart must be one of {', '.join(RESTART_POLICIES)} (on-failure:N takes N from 1 to 10)"
+        )
+    return restart
+
+
 def render_text(inputs: dict[str, Any]) -> str:
     image, name = inputs.get("image"), inputs.get("name")
     if not isinstance(image, str) or not nd.IMAGE_REFERENCE.fullmatch(image):
@@ -229,20 +300,26 @@ def render_text(inputs: dict[str, Any]) -> str:
     shm = str(inputs.get("shm_size", "16g"))
     if not _SHM.fullmatch(shm):
         raise RenderError("shm_size must look like 16g")
-    restart = inputs.get("restart", "unless-stopped")
-    if restart not in RESTART_POLICIES:
-        raise RenderError(f"restart must be one of {', '.join(RESTART_POLICIES)}")
-    cache = _cache_expression(str(inputs.get("cache_dir", "~/.cache/nim")))
+    model_free = is_model_free(image, inputs)
+    restart = _restart(inputs, model_free)
+    nd_contract.check_inputs(inputs, "docker")  # model-free runs only: source, arguments, env
+    cache_path = str(inputs.get("cache_dir", "~/.cache/nim"))
+    cache = _cache_expression(cache_path)
+    problem = modelsource.mount_problem(cache_path, must_exist=False)
+    if problem:
+        raise RenderError(f"cache_dir {cache_path!r} cannot be mounted: {problem}")
+    keys = nd_contract.required_keys(inputs)
     pass_hf_token = nd.flag_input(inputs, "pass_hf_token")
-    env = ["NGC_API_KEY", *(["HF_TOKEN"] if pass_hf_token else [])]
-    for key, variable in (
-        ("model_profile", "NIM_MODEL_PROFILE"),
-        ("model_path", "NIM_MODEL_PATH"),
-        ("served_model_name", "NIM_SERVED_MODEL_NAME"),
+    env = [*keys["required"], *keys["optional"]]
+    served = inputs.get("served_model_name") or (default_served_name(inputs) if model_free else None)
+    for key, variable, value in (
+        ("model_profile", "NIM_MODEL_PROFILE", inputs.get("model_profile")),
+        ("model_path", "NIM_MODEL_PATH", inputs.get("model_path")),
+        ("served_model_name", "NIM_SERVED_MODEL_NAME", served),
     ):
-        if inputs.get(key):
-            env.append(_env_pair(variable, inputs[key]))
-    extra_env = inputs.get("env") or {}
+        if value:
+            env.append(_env_pair(variable, value))
+    extra_env = (nd_contract.merged_env(inputs) if model_free else inputs.get("env")) or {}
     if not isinstance(extra_env, dict):
         raise RenderError("env must be a mapping of NAME to value")
     env += [_env_pair(variable, extra_env[variable]) for variable in sorted(extra_env)]
@@ -255,19 +332,52 @@ def render_text(inputs: dict[str, Any]) -> str:
     if nd.flag_input(inputs, "run_as_host_user", True):
         flags.append('-u "$(id -u):0"')
     flags += [f"-e {item}" for item in env]
-    flags += [f"-v {cache['volume']}", f"-p {port}:{container_port}", f"--restart {restart}"]
+    if keys["any_of"]:
+        flags.append('"${KEY_ARGS[@]}"')  # the one name per group that is set, chosen at run time
+    flags.append(f"-v {cache['volume']}")
+    guards: list[str] = []
+    for mount in mounts(inputs)[1:]:  # the cache is the first entry
+        problem = modelsource.mount_problem(mount["host"], must_exist=False)
+        if problem:
+            raise nd.ModelInputError(
+                "model_source_invalid",
+                f"model_path {mount['container']!r} cannot be mounted: {problem}",
+                modelsource.SOURCE_FIX,
+            )
+        spec = shlex.quote(f"{mount['host']}:{mount['container']}:{mount['mode']}")
+        flags.append(f"-v {spec}")
+        shown = shlex.quote("model folder missing: " + mount["host"])
+        guards.append(f"[ -d {shlex.quote(mount['host'])} ] || {{ echo {shown} >&2; exit 1; }}")
+    flags += [f"-p {port}:{container_port}", f"--restart {restart}"]
     flags.append(shlex.quote(image))
     flags += [shlex.quote(arg) for arg in nd.parse_extra_args(inputs.get("extra_args"))]
+    names = keys["required"] or keys["optional"] or [n for group in keys["any_of"] for n in group][:1]
+    note = (
+        f"# {names[0]} is read from your environment; its value is never written to this file."
+        if names
+        else "# This run passes no credential."
+    )
     lines = [
         "#!/usr/bin/env bash",
         f"# Rendered by nim-deploy for run {inputs.get('run_id', '')}. Starts one NIM container.",
-        "# NGC_API_KEY is read from your environment; its value is never written to this file.",
+        note,
         "set -euo pipefail",
-        ': "${NGC_API_KEY:?export NGC_API_KEY before running this script}"',
     ]
+    lines += [f': "${{{key}:?export {key} before running this script}}"' for key in keys["required"]]
+    if keys["any_of"]:
+        # least privilege: of each group of names only the FIRST one that is set is passed (by name)
+        lines.append("KEY_ARGS=()")
+        for group in keys["any_of"]:
+            listed = " ".join(group)
+            lines.append('found=""')
+            lines.append(
+                f'for key in {listed}; do if [ -n "${{!key:-}}" ]; then KEY_ARGS+=(-e "$key"); '
+                'found=1; break; fi; done'
+            )
+            lines.append(f'[ -n "$found" ] || {{ echo "export one of: {listed}" >&2; exit 1; }}')
     if pass_hf_token:
         lines.append(': "${HF_TOKEN:?export HF_TOKEN before running this script}"')
-    lines += [f"mkdir -p {cache['dir']}", "docker run -d \\"]
+    lines += [f"mkdir -p {cache['dir']}", *guards, "docker run -d \\"]
     lines += [f"  {flag} \\" for flag in flags[:-1]]
     lines.append(f"  {flags[-1]}")
     return "\n".join(lines) + "\n"
@@ -301,11 +411,45 @@ def _tool(argv: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+FOLDER_FIX = (
+    "Check model_path: the folder must exist and be readable on this host, hold real files (not "
+    "links that leave the folder), hold a config.json, and it is mounted read-only at the same path"
+)
+SYMLINK_FIX = (
+    FOLDER_FIX + ". A Hugging Face cache snapshots folder is the usual case: its files are links "
+    "into ../../blobs, so copy it with real files (cp -L, or huggingface-cli download --local-dir)"
+)
+FOLDER_FIXES = {"local_model_symlink_escape": SYMLINK_FIX}
+
+
+def model_folder_errors(inputs: dict[str, Any]) -> list[dict[str, str]]:
+    """The host checks of a local model folder: refused mount, missing, no config.json, a link
+    that leaves the folder, not a regular file, too large. Read-only; never opens a file."""
+    if not (is_model_free(inputs.get("image"), inputs) and inputs.get("model_path")):
+        return []
+    try:
+        source = modelsource.parse_source(inputs["model_path"])
+    except ValueError:
+        return []
+    if source.kind != "local":
+        return []
+    folder = str(source.path)
+    problem = modelsource.mount_problem(folder, must_exist=False)
+    if problem:
+        return [nd.error("model_source_invalid", f"{folder} cannot be mounted: {problem}", FOLDER_FIX)]
+    found, _, _ = modelsource.check_model_folder(folder)
+    if found is None:
+        return []
+    code, message = found
+    return [nd.error(code, message, FOLDER_FIXES.get(code, FOLDER_FIX))]
+
+
 def preflight(state: dict[str, Any], offline: bool) -> tuple[str, list[dict[str, str]]]:
-    """Free host port, docker reachable with an NVIDIA runtime, and no container of that name."""
+    """Free host port, docker reachable with an NVIDIA runtime, and no container of that name;
+    a model-free run also checks its local model folder."""
     if offline:
         return "skipped", []
-    errors: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = model_folder_errors(nd.run_inputs(state))
     port, name = nd.input_value(state, "port"), nd.input_value(state, "name")
     if port and not port_free(port):
         fix = "Ask the user for a free port: nimdeploy.py set RUN port=NNNN, then re-render"

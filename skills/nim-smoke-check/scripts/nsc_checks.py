@@ -318,6 +318,10 @@ NA_MESSAGES: dict[str, str] = {
                                "cannot reach; pass --health-url to check them.",
 }
 
+# The same reason on a model-free NIM: no model-specific default exists, the parser is an argument.
+MODEL_FREE_NOT_ENABLED = ("This is a model-free NIM: the parser this check needs is a server "
+                          "argument of the deployment, and none was found in this deployment.")
+
 
 # --- results -------------------------------------------------------------------------------------
 
@@ -1455,6 +1459,8 @@ class _Session:
     def not_applicable_result(self) -> Result:
         reason = str(self.entry.get("reason") or "not_documented")
         message = NA_MESSAGES.get(reason, f"Not applicable: {reason}.")
+        if reason == "not_enabled_in_deployment" and self.entry.get("model_free"):
+            message = MODEL_FREE_NOT_ENABLED
         return self.result(NOT_APPLICABLE, reason, message, hint=self.entry.get("hint"))
 
 
@@ -1846,7 +1852,8 @@ def _parser_missing(ex: _Exchange) -> bool:
 def _parser_missing_result(s: _Session, ex: _Exchange) -> Result:
     """D5: what the plan says a missing tool parser means for this model and deployment. A
     not_enabled_in_deployment plan with a warning is the unknown default (the docs do not say
-    whether the image turns the parser on); without one, the record says it is opt-in."""
+    whether the image turns the parser on); without one, the record says it is opt-in. A plan
+    with "model_free" is a model-free NIM, where the parser is always the deployment's choice."""
     plan = dict(s.entry.get("if_parser_missing") or DEFAULT_PARSER_MISSING)
     status = plan.get("status") if plan.get("status") in (FAIL, NOT_APPLICABLE) else NOT_APPLICABLE
     reason = str(plan.get("reason") or "not_enabled_in_deployment")
@@ -1860,7 +1867,11 @@ def _parser_missing_result(s: _Session, ex: _Exchange) -> Result:
                                      "this deployment has no tool parser (vLLM 400 \"tool "
                                      "choice requires ...\")",
     }
-    if reason == "not_enabled_in_deployment" and plan.get("warning"):
+    if reason == "not_enabled_in_deployment" and plan.get("model_free"):
+        texts[reason] = ("this is a model-free NIM: the tool parser is a server argument of the "
+                         "deployment, and this deployment has none (vLLM 400 \"tool choice "
+                         "requires ...\")")
+    elif reason == "not_enabled_in_deployment" and plan.get("warning"):
         texts[reason] = ("tool calling is documented for this model, and this deployment has no "
                          "tool parser (vLLM 400 \"tool choice requires ...\"); whether this "
                          "image turns it on by default is not known (see the warning)")

@@ -29,7 +29,7 @@ BASE: dict[str, Any] = {
     "model": "meta/llama-3.1-8b-instruct",
 }
 MODEL_FREE: dict[str, Any] = {
-    "image": "nvcr.io/nim/nvidia/llm-nim:2.0.0",
+    "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
     "model_path": "hf://Qwen/Qwen3-0.6B",
 }
 
@@ -153,7 +153,7 @@ def test_placement_none_renders_no_placement(renderer: Any) -> None:
                 "gpus": 2,
                 "served_model_name": "qwen3",
                 "hf_token_secret": "hf-token",
-                "model_profile": "vllm-bf16-tp2",
+                "model_profile": "vllm-tp2-pp1",
                 "cache_size": "100Gi",
                 "storage_class": "nfs",
                 "env": {"NIM_MAX_MODEL_LEN": "32768"},
@@ -279,3 +279,11 @@ def test_cli_kind_must_match_the_run_target_and_bad_input_exits_2() -> None:
     make_run({**{k: v for k, v in BASE.items() if k != "run_id"}, "gpus": "all"}, target="helm")
     code, payload = run_cli("render_k8s.py", "--run", "run1", env=env)
     assert (code, payload["errors"][0]["code"]) == (2, "k8s_input")
+
+
+def test_helm_renders_the_served_name_env_only_for_a_model_free_run() -> None:
+    catalog, _ = render_k8s.render_helm({**BASE, "served_model_name": "mine"})
+    assert "NIM_SERVED_MODEL_NAME" not in {item["name"] for item in catalog.get("env", [])}  # as on main
+    free_inputs = {**BASE, **MODEL_FREE, "served_model_name": "mine", "model_profile": "vllm-tp1-pp1", "hf_token_secret": "hf"}
+    free, _ = render_k8s.render_helm(free_inputs)
+    assert {"name": "NIM_SERVED_MODEL_NAME", "value": "mine"} in free["env"]

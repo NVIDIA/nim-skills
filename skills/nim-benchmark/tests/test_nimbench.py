@@ -337,6 +337,98 @@ def test_bad_performance_flags_are_refused_before_any_work(
     assert code_word in payload["errors"][0]["message"] + payload["errors"][0]["fix"]
 
 
+def test_perf_refuses_an_hf_uri_tokenizer_before_any_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install_perf(monkeypatch, 40, 40)
+    args = perf_args(tmp_path / "a", "--dry-run")
+    args[args.index("--tokenizer") + 1] = "hf://Qwen/Qwen3-32B"
+    code, payload = run(args, capsys)
+    assert code == 2 and payload["state"] == "bad_arguments"
+    assert [e["code"] for e in payload["errors"]] == ["bad_input"]
+    assert "Qwen/Qwen3-32B" in payload["errors"][0]["fix"]
+    assert "plan_id" not in payload["facts"] and fake.calls == []
+    assert not (tmp_path / "a").exists()
+
+
+def test_perf_refuses_a_host_folder_tokenizer_for_the_docker_client(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = perf_args(tmp_path / "a", "--dry-run")
+    args[args.index("--tokenizer") + 1] = "/mnt/models/acme-7b"
+    code, payload = run(args, capsys)
+    assert code == 2 and payload["errors"][0]["code"] == "tokenizer_not_reachable"
+    assert "--client local" in payload["errors"][0]["fix"]
+
+
+def test_perf_local_client_refuses_a_relative_tokenizer_folder_and_a_missing_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The folder exists relative to the current folder, but the local client runs in the run folder.
+    (tmp_path / "tok").mkdir()
+    monkeypatch.chdir(tmp_path)
+    fake = install_perf(monkeypatch, 40, 40)
+    for value in ("./tok", "../" + tmp_path.name + "/tok", str(tmp_path / "nope")):
+        args = perf_args(tmp_path / "runs" / "a", "--client", "local", "--dry-run")
+        args[args.index("--tokenizer") + 1] = value
+        code, payload = run(args, capsys)
+        assert code == 2 and payload["state"] == "bad_arguments"
+        assert [e["code"] for e in payload["errors"]] == ["tokenizer_not_found"]
+        assert "plan_id" not in payload["facts"]
+    assert fake.calls == [] and not (tmp_path / "runs").exists()
+
+
+def test_perf_local_client_accepts_an_absolute_tokenizer_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tok").mkdir()
+    monkeypatch.setattr(nb_common, "check_endpoint", lambda base, model, key=None: ([model], []))
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        nb_common,
+        "run_command",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "AIPerf 0.13.0", ""),
+    )
+    args = perf_args(tmp_path / "runs" / "a", "--client", "local", "--dry-run")
+    args[args.index("--tokenizer") + 1] = str(tmp_path / "tok")
+    code, payload = run(args, capsys)
+    assert code == 0 and payload["state"] == "planned"
+    assert payload["facts"]["plan"]["tokenizer"] == str(tmp_path / "tok")
+
+
+def test_perf_refuses_an_empty_tokenizer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = perf_args(tmp_path / "a", "--dry-run")
+    args[args.index("--tokenizer") + 1] = ""
+    code, payload = run(args, capsys)
+    assert code == 2 and [e["code"] for e in payload["errors"]] == ["bad_input"]
+
+
+def test_perf_collects_the_tokenizer_error_with_the_other_flag_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = perf_args(tmp_path / "a", "--repeats", "2", "--dry-run")
+    args[args.index("--tokenizer") + 1] = "hf://org/model"
+    code, payload = run(args, capsys)
+    assert code == 2 and [e["code"] for e in payload["errors"]] == ["bad_input", "bad_input"]
+
+
+def test_perf_dry_run_accepts_a_path_style_served_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A model-free NIM started from a folder serves the container path as its model id.
+    served = "/models/acme-7b"
+    monkeypatch.setattr(nb_common, "check_endpoint", lambda base, model, key=None: ([served], []))
+    args = perf_args(tmp_path / "a", "--dry-run")
+    args[args.index("--model") + 1] = served
+    args[args.index("--tokenizer") + 1] = "acme/acme-7b-base"
+    code, payload = run(args, capsys)
+    assert code == 0 and payload["state"] == "planned"
+    assert payload["facts"]["plan"]["model"] == served
+    assert payload["facts"]["plan"]["tokenizer"] == "acme/acme-7b-base"
+
+
 def test_bad_accuracy_flags_are_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     unpinned = acc_args(tmp_path / "a", "--dry-run")
     unpinned[unpinned.index("--gym-image") + 1] = "nvcr.io/nvidia/nemo-gym:latest"

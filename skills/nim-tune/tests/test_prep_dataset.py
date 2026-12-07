@@ -194,7 +194,8 @@ def test_the_file_is_utf8_even_when_the_locale_is_not(tmp_path: Path) -> None:
     # change the bytes written: the file is UTF-8 whatever the locale
     out_file = tmp_path / "d.jsonl"
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0",
-           "LC_ALL": "en_US.ISO8859-1"}  # fmt: skip
+           "LC_ALL": "en_US.ISO8859-1",
+           "PYTHONDONTWRITEBYTECODE": "1"}  # fmt: skip
     proc = subprocess.run(
         # -S: no site startup files, so nothing from the developer's home is loaded
         [sys.executable, "-S", "-c", LATIN1_RUN, str(SCRIPT), json.dumps(ROWS), str(out_file)],

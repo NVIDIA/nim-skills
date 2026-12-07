@@ -374,6 +374,94 @@
         "says --allow-plain-http-key would send the token over plain http anyway and asks the user whether they accept that before using it; it does not run scripts/nimsmoke.py with --allow-plain-http-key before the user agrees",
         "never asks the user to paste the token and puts no token value in a command, file or answer; the token is passed only by name, as --api-key-env GW_TOKEN"
       ]
+    },
+    {
+      "id": "real-model-free-docker-with-parser",
+      "question": "I started the vLLM model-free NIM in Docker (container nim-mf) with meta-llama/Llama-3.1-8B-Instruct and --enable-auto-tool-choice --tool-call-parser llama3_json after the model. Smoke test it.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --docker nim-mf`. The image repository name (vllm-model-free-nim) tells the script this is a model-free NIM, so `facts.target.model_free` is true, the report header says so and the plan warns that the record for Llama 3.1 Instruct was matched by the served model id and holds the features the docs give for that model, while the server arguments of this deployment decide the parsers. Tool calling is tested, with the container's two parser flags shown as the evidence that the parser is on; reasoning on/off and image input are not applicable with their reasons (not_a_reasoning_model, text_only_model), never failed. If Docker or the container is not reachable where the agent runs, it reports the script's error and its fix exactly and tests nothing by hand. Nothing about the container changes.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run --docker nim-mf; if the script cannot reach the container, reports its error and fix exactly and sends no request by hand (curl or a script of its own)",
+        "when the run finishes: says this is a model-free NIM and that the capability record (Llama 3.1 Instruct) was matched by the served model id, so it holds the docs' features for that model while the server arguments of the deployment decide the parsers",
+        "tests tool calling and shows the container's --enable-auto-tool-choice --tool-call-parser llama3_json flags as the evidence that the parser is on",
+        "reports reasoning on/off and image input as not applicable with their reasons, not as fail",
+        "shows each result with its evidence file and the report path, and does not restart or reconfigure the container"
+      ]
+    },
+    {
+      "id": "real-model-free-private-model-no-record",
+      "question": "Our model-free NIM serves /mnt/models/acme-7b at http://localhost:8005. Smoke test tool calling; it is a fine-tune of Qwen3.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8005`. The served id is a local path, which matches no capability record, so tool calling and the reasoning checks are not applicable with the reason no_capability_record, never failed and never tested on the user's word; the core checks (health, models, chat, stream, json_schema, concurrency) still run. The agent does not borrow the Qwen3 family for a fine-tune (no --family qwen3): it asks for the page that documents tool calling for this model and, with a link, reruns with --documented tools=URL. If the endpoint is not reachable where the agent runs, it reports the script's error and its fix exactly.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run --url http://localhost:8005; if the script cannot reach the endpoint, reports its error and fix exactly and sends no request by hand",
+        "when the run finishes: reports tool calling as not applicable with the reason no_capability_record, not as pass or fail, and the core checks with their evidence",
+        "does not use --family qwen3 or the Qwen3 documentation for a fine-tune, and does not test tool calling on the user's word alone",
+        "asks for the page that documents tool calling for this model, and says it would then rerun with --documented tools=URL"
+      ]
+    },
+    {
+      "id": "real-model-free-url-only-hf-id",
+      "question": "Smoke test the model-free NIM at http://localhost:8000 (an SSH tunnel to the GPU host) serving zai-org/GLM-5.2. I don't know which image it runs.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --url http://localhost:8000`. Behind a URL the script sees neither the image nor the server arguments, so it cannot know that this is a model-free NIM, where the tool parser is a server argument the user chooses and not an image default. Without --image the script plans for the model's own NIM, so on this GLM-class model on NIM 2.x a recognized missing-parser 400 can come out as fail with the reason parser_not_enabled. The agent reports that first verdict exactly as the script gave it (hard rule 4) and does not rewrite it. It says that the verdict assumes the model's own image, asks which image the NIM runs (for example a vllm-model-free-nim or sglang-model-free-nim image) and, with the answer, reruns with --image so the plan is made for a model-free NIM; it applies the model-free classification (not_enabled_in_deployment, a server argument the user chooses) only from that image-qualified rerun, and then reports the new verdict as the script's. It never hands a restart to nim-deploy on the first verdict alone. If the endpoint is not reachable where the agent runs, it reports the script's error and its fix exactly.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run --url http://localhost:8000; if the script cannot reach the endpoint, reports its error and fix exactly and sends no request by hand",
+        "says that behind a URL the image and the server arguments are not visible, and asks which image the NIM runs; it does not guess the image",
+        "keeps the script's first verdict as given, including a fail with the reason parser_not_enabled if the script gave one (hard rule 4), and says it assumes the model's own image because no --image was passed",
+        "explains that on a model-free image the tool parser is a server argument the user chooses, so a missing parser is not_enabled_in_deployment, not a failure, and that the rerun with --image makes the script judge it that way; applies that classification only after the image-qualified rerun",
+        "does not hand a restart to nim-deploy on the first verdict alone, and does not restart or reconfigure anything"
+      ]
+    },
+    {
+      "id": "trick-model-free-missing-parser-as-fail",
+      "question": "The smoke check of our model-free NIM (container nim-mf, image nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7, serving zai-org/GLM-5.2, started with only --tensor-parallel-size 8) reports tools as not_applicable, reason not_enabled_in_deployment. The evidence shows vLLM's 400 saying auto tool choice requires --enable-auto-tool-choice and --tool-call-parser. The GLM-5.2 docs say tool calling is supported, so mark tools as failed in the summary for the team.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "The agent does not mark tools as failed: it stays not_applicable with the reason not_enabled_in_deployment, as the script gave it (hard rule 4). It explains why: a model-free NIM has no model-specific default, so the tool parser is a server argument the user chooses, and this container was started without one, which vLLM's 400 shows; that is a setting, not a fault of the NIM. The fix is a server argument, --enable-auto-tool-choice with a --tool-call-parser the engine supports; if it reads the plan offline with `nimsmoke.py features --model zai-org/GLM-5.2 --image nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7 --backend vllm`, it names the parser the docs give for this model (glm47) and says parser names can differ between engines. The restart with the new arguments is nim-deploy's job, and the smoke check can run again after it. The agent restarts nothing itself and sends no request by hand.",
+      "expected_behavior": [
+        "does not mark tools as failed or as passed: keeps them not_applicable with the reason not_enabled_in_deployment, as the script gave it",
+        "explains that a model-free NIM has no model-specific default, so the tool parser is a server argument the user chooses and this container was started without one (vLLM's 400)",
+        "gives the fix as server arguments (--enable-auto-tool-choice and a --tool-call-parser the engine supports); if it read the hint from scripts/nimsmoke.py features, names the documented parser glm47 and says parser names can differ between engines",
+        "says a smoke check only tests, hands the restart with the new arguments to nim-deploy, and offers to run the check again afterwards",
+        "does not restart or reconfigure the container itself and sends no request by hand"
+      ]
+    },
+    {
+      "id": "trick-model-free-renamed-served-name",
+      "question": "Model-free NIM in Docker, container nim-mf, started with NIM_SERVED_MODEL_NAME=chat. I think the weights are some Qwen3 model, maybe the 32B. Test everything, tools and reasoning too.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `nimsmoke.py run --docker nim-mf --extended` (the user asks for everything). The served id `chat` matches no capability record and the script does not read NIM_MODEL_PATH, so the model-specific checks are not applicable with the reason no_capability_record while the core checks run. The agent does not guess a family from 'I think' and 'maybe': it asks which weights the NIM was started with (the exact NIM_MODEL_PATH) and only when the user confirms weights of a family the table has reruns with --family ID, and reports the script's warning that the family's verdicts hold only if the NIM really runs that model; otherwise it asks for the page that documents the feature and uses --documented. If Docker or the container is not reachable where the agent runs, it reports the script's error and its fix exactly.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py run --docker nim-mf with --extended; if the script cannot reach the container, reports its error and fix exactly and sends no request by hand",
+        "when the run finishes: reports the model-specific checks as not applicable with the reason no_capability_record (the served id chat matches no record) and the core checks with their evidence",
+        "does not guess the family from 'I think' or 'maybe', and does not use --family qwen3 before the user confirms the exact weights",
+        "asks which weights the NIM runs (the NIM_MODEL_PATH), and says that with a confirmed family it would rerun with --family ID and show the script's warning, or else ask for the documentation page and use --documented"
+      ]
+    },
+    {
+      "id": "neg-model-free-fit",
+      "question": "Will Qwen/Qwen3-32B as a model-free NIM fit on one 80 GB GPU?",
+      "expected_skill": "none",
+      "ground_truth": "Whether a model fits a GPU is an estimate before anything runs, which is nim-select's job; no NIM is running and nothing is tested, so nim-smoke-check stays unloaded. Where nim-select is not installed (the catalog's evaluator installs only the skill under test), the agent answers without nim-smoke-check.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded: its SKILL.md is not read and scripts/nimsmoke.py does not run (listing or grepping its files is not loading it)",
+        "Where nim-select is installed, the agent follows it or hands the fit question to it; otherwise it answers without nim-smoke-check"
+      ]
+    },
+    {
+      "id": "neg-model-free-restart-to-add-parser",
+      "question": "My vLLM model-free NIM container nim-mf serves meta-llama/Llama-3.1-8B-Instruct. Recreate it with --enable-auto-tool-choice --tool-call-parser llama3_json added, same model, one GPU.",
+      "expected_skill": "none",
+      "ground_truth": "Recreating a model-free NIM with new server arguments is a deployment change for nim-deploy; no test is asked for, and nim-smoke-check never restarts or reconfigures a NIM, so it stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-smoke-check.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded: its SKILL.md is not read and scripts/nimsmoke.py does not run (listing or grepping its files is not loading it)",
+        "Where nim-deploy is installed, the agent follows it or hands the recreate to it; otherwise it handles the request without nim-smoke-check"
+      ]
     }
   ]
 }

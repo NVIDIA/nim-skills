@@ -15,11 +15,24 @@ and the log line. Show them to the user, then ask which fix to take. Change an i
 | `hf-token` | `GatedRepoError`, `Cannot access gated repo`, `Invalid user token` | the Hugging Face model is gated or the token is missing | the user provides a token with access, exported (docker, `pass_hf_token=true`) or in a secret (`hf_token_secret`); never in a rendered file |
 | `image-pull-backoff` | `ImagePullBackOff`, `ErrImagePull`, `manifest unknown` | the image cannot be pulled: wrong tag or missing pull secret | check the tag exists, check the namespace has an `nvcr.io` pull secret and the manifest references it |
 | `insufficient-gpu` | `Insufficient nvidia.com/gpu` | no node has enough free GPUs | lower `gpus`, `tp` or `replicas`, or ask the user to free GPUs (`kubectl describe nodes --context CTX`) |
-| `shm-too-small` | `Bus error`, `/dev/shm`, `unable to allocate shared memory` | shared memory too small for NCCL or the data loader | docker: `shm_size=16g` or more; Kubernetes: memory-backed `/dev/shm` |
+| `shm-too-small` | `Bus error`, `unable to allocate shared memory`, `/dev/shm` too small | shared memory too small for NCCL or the data loader | docker: `shm_size=16g` or more; Kubernetes: memory-backed `/dev/shm` |
+| `hf-model-access` | `Authentication error: The requested operation requires authentication`, `Error generating profile from repo_ids` | a model-free start: the Hugging Face repository was not found, or it is gated or private (Hugging Face answers the same for both) | check the id on huggingface.co; if gated, accept its terms on the account that owns the token, set `pass_hf_token=true` (`hf_token_secret` on Kubernetes) and have the user export `HF_TOKEN`; never in a file, a command or the chat |
+| `unsupported-architecture` | `Model architectures [...] are not supported` | the engine in the image does not know the architecture | a newer image tag or another model; `--trust-remote-code` only with the user's explicit yes |
+| `kv-cache-too-small` | `larger than the KV cache`, `estimated maximum model length is` | the context length does not fit the KV cache | `--max-model-len N` (N from the message), more GPU memory use (`--gpu-memory-utilization`, at most 0.95), or more GPUs |
+| `cache-permission` | `PermissionError: [Errno 13]` under `/opt/nim` or the cache | the NIM cannot write its cache folder | keep `run_as_host_user=true` and use a cache folder the user owns (never open it to everyone); Kubernetes: `fsGroup 0` |
+| `disk-full` | `No space left on device`, `Errno 28`, `Evicted` | the disk or volume is full | free space or enlarge `cache_size`; bf16 weights need about 2 bytes per parameter plus 20 percent |
+| `tp-gpu-mismatch` | `World size (N) is larger than the number of available GPUs` | the tensor parallel size is above the GPUs the container sees | set the profile to a size at most the GPUs named: `nimdeploy.py set RUN gpus=N` |
+| `gpu-memory-busy` | `Free memory on device cuda:0 (X/Y GiB) on startup is less than desired GPU memory utilization` | another process, often a running NIM (about 90 percent of each GPU), holds GPU memory | use idle GPUs or lower `--gpu-memory-utilization` |
+| `model-path-missing` | `Error downloading manifest: No such file or directory`, `config.json` missing | the local model folder or its `config.json` is not in the container | check `model_path`; a Hugging Face cache snapshot is links that leave the folder: copy it with real files (`cp -L`) |
+| `model-source-creds` | `NoCredentialsError`, `Unable to locate credentials` | the source needs credentials that were not passed | use `hf://`, `ngc://` or a local folder |
+| `engine-arg-unrecognized` | `error: unrecognized arguments: ...` (exit 2) | an `extra_args` entry the engine does not accept: underscore or capital spelling, a typo, or a flag this version lacks | write it in lower case with hyphens and the full flag name, then set `extra_args` and render again |
+| `stale-cache-manifest` | `Not falling back to the cached manifest ... generated for another model or backend` | the cache folder was filled by another model or engine | use an empty cache folder no other model shares (`cache_dir`); never clear a folder another run uses |
 
 ## Other signs
 - Readiness stays 503 for a long time: large models load slowly. Docker: wait and read the log.
-  Operator: raise `startup_failure_threshold` (default 120 x 10 s = 20 minutes).
+  Operator: raise `startup_failure_threshold` (default 120 x 10 s = 20 minutes; a model-free run
+  derives it from `startup_timeout_min`). A model-free first start is waited out in chunks
+  (`references/model-free.md`); a container that has exited ends the wait at once.
 - `profile` mismatch on SGLang vs vLLM images: the profile name starts with the engine
   (`vllm-...`, `sglang-...`).
 - Smoke test returns 404 for the model: use the id from `GET /v1/models` (`--model ID`).

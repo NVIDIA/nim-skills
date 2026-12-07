@@ -1,0 +1,38 @@
+{
+ "canGuestPull": true,
+ "description": "**End of Support** This container no longer receives new versions. For version 2.1.4 and later, use the [vLLM Model-Free NIM container](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/vllm-model-free-nim).\n\nTags `2.0.1` through `2.0.13` remain available for this container. The `latest` tag",
+ "displayName": "vLLM Model-Free NIM (End of Support)",
+ "isPublic": true,
+ "labels": [
+  "Experimental"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 12825561811,
+ "latestTag": "2.0.13",
+ "name": "model-free-nim",
+ "namespace": "nim/nvidia",
+ "shortDescription": "End of Support : For vLLM Model-Free NIM version 2.1.4 and later, use nim/nvidia/vllm-model-free-nim.",
+ "tags": [
+  "2.0.13",
+  "2.0.12",
+  "2.0.11",
+  "2.0.10",
+  "2.0.9",
+  "2.0.7",
+  "2.0.6",
+  "2.0.5",
+  "2.0.3",
+  "2.0.2",
+  "latest",
+  "2.0.1"
+ ]
+}

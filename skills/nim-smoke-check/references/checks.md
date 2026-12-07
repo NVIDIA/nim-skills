@@ -211,11 +211,15 @@ No parser in the deployment (D5), from the plan entry:
 | the image turns the parser on by default (the record's `default_on`, or the image's own `NIM_PASSTHROUGH_ARGS`); a NIM 1.x `default_on` counts only for the model's own image, as 1.x enables tool calling by itself only in LLM-specific containers | `fail` `parser_not_enabled` | nemotron-3.5-super-vl on 2.x; Llama 3.1 in `nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.0` |
 | the deployment's `NIM_PASSTHROUGH_ARGS` replaced an image default that set it (on vLLM both `--enable-auto-tool-choice` and `--tool-call-parser`; an override that keeps only the parser dropped it too) | `fail` `parser_dropped_by_override` | a tuned `--max-num-seqs N` that dropped the parser flags |
 | opt-in for this model | `not_applicable` `not_enabled_in_deployment` | Kimi K3.1 Pro; 1.x variant images whose container-variants section says `TOOL_CALL_PARSER: Set to 1 to turn tool calling on` (Nemotron 3 Nano, Qwen3-32B, Qwen3 Next 80B A3B Thinking, the Nemotron Nano 9B v2 DGX Spark image) |
+| a model-free image (`facts.target.model_free`): no model-specific default exists, so the record's `default_on` is not used; a default or drop that tier B read still fails | `not_applicable` `not_enabled_in_deployment`; the message says the parser is a server argument of the deployment (the plan's one model-free note replaces the image-default note) | GLM-5.2 on `vllm-model-free-nim` started with only `--tensor-parallel-size 8` |
 | unknown default | `not_applicable` `not_enabled_in_deployment` and a warning; the message never says opt-in. When the deployment sets `NIM_PASSTHROUGH_ARGS` without both tool flags and the image default cannot be read (the image is not on this machine), the warning names that override as the likely cause. On NIM 1.x with the image unknown (a `--url` run without `--image`) or another image (the multi-LLM NIM `nvcr.io/nim/nvidia/llm-nim`, which serves the same ids), the warning says so; pass `--image` | Llama 3.1 on 2.x; Llama 3.1 on 1.x behind a URL; Nemotron 3 Nano Omni on VLM NIM 1.7 (no VLM page names a switch) |
 
 Each gets the documented switch as `hint`: 2.x vLLM `--enable-auto-tool-choice --tool-call-parser <parser>`, 2.x SGLang
 `--tool-call-parser <parser>`, 1.x `NIM_ENABLE_AUTO_TOOL_CHOICE=1` and `NIM_TOOL_CALL_PARSER`, 1.x variants `TOOL_CALL_PARSER=1`.
 A user `NIM_PASSTHROUGH_ARGS` replaces the whole image default. Changing it is `nim-deploy`'s job.
+On a model-free NIM the hint names the parser the record documents, as the argument of the engine
+(`/v1/models`, else the repository name; both forms when it is not known), and says the choice is
+the user's. A reasoning check there gets the same style (`--reasoning-parser P`).
 
 No call:
 
@@ -295,7 +299,7 @@ https://docs.nvidia.com/nim/large-language-models/1.15.0/reasoning-model.html#re
 | sends | "A shop sells pens for 3 dollars each. Ana buys 4 pens and pays with a 20 dollar bill. How much change does she get? Think it through, then give only the number." with the family's on switch (a system prompt, `chat_template_kwargs` or `reasoning_effort`; gpt-oss `"low"`), its on sampling (none: the server's defaults), `max_tokens` 4096 (GLM-5.3-Flash 8192), `stream: false` |
 | pass | 8 or more characters of reasoning, `finish_reason` `stop`, and an answer outside the reasoning; the answer 8 is recorded, not required |
 | warnings | reasoning inline in `content` (with the reasoning-parser hint); reasoning in another place than the record expects |
-| not applicable | `not_a_reasoning_model`, `no_documented_switch`, `reasoning_not_detectable` (Phi-4-mini: no `<think>` markers), `not_enabled_in_deployment` (Kimi K3.1 Pro without `--reasoning-parser`), `no_capability_record` |
+| not applicable | `not_a_reasoning_model`, `no_documented_switch`, `reasoning_not_detectable` (Phi-4-mini: no `<think>` markers), `not_enabled_in_deployment` (Kimi K3.1 Pro without `--reasoning-parser`; any model on a model-free image without it), `no_capability_record` |
 
 | fail reason | when |
 |---|---|
@@ -483,7 +487,7 @@ Check results (`status` is the one a check gives with the reason):
 | `empty_stream` | fail | stream | the stream carried no text |
 | `parser_not_enabled` | fail | tools checks | no tool parser here, but the image or the docs turn it on by default |
 | `parser_dropped_by_override` | fail | tools checks | `NIM_PASSTHROUGH_ARGS` replaced the image default that set it |
-| `not_enabled_in_deployment` | not_applicable | tools checks, reasoning_on | documented, but not enabled here: opt-in, or the image default is unknown (a warning) |
+| `not_enabled_in_deployment` | not_applicable | tools checks, reasoning_on | documented, but not enabled here: opt-in, the image default is unknown (a warning), or a model-free NIM (the parser is a server argument) |
 | `no_tool_call` | fail | tools checks | no call (`tools`: after one retry and the named diagnostic) |
 | `model_did_not_call_tool_with_auto` | fail | tools | no call with `auto`, but a named call works |
 | `tool_call_in_content` | fail | tools checks | call markup in `content` |
@@ -532,7 +536,7 @@ Plan reasons (`scripts/nsc_features.py`), given before any request:
 | `text_only_profile` | not_applicable | the active profile takes text only |
 | `information_only` | not_applicable | parallel tool calls: the sources disagree |
 | `pipeline_parallel_unsupported` | not_applicable | NIM LLM 1.x with pipeline parallelism above 1 (never a vlm record) |
-| `not_enabled_in_deployment` | not_applicable | not enabled in this deployment: opt-in, or the image default is unknown |
+| `not_enabled_in_deployment` | not_applicable | not enabled in this deployment: opt-in, the image default is unknown, or a model-free NIM |
 
 Errors that stop a run (`errors[0].code`):
 

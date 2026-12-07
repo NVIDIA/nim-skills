@@ -92,6 +92,23 @@ def approve(target: str, values: dict[str, Any], run_id: str = "r1") -> dict[str
         (f"echo {FAKE_NVAPI}", "secret-on-argv"),
         ("docker system prune -af", "docker-system-prune"),
         ("docker volume prune", "docker-system-prune"),
+        ("docker run --rm AWS_SECRET_ACCESS_KEY=abc img", "secret-on-argv"),
+        # a hand-typed model-free listing pulls an 11 GB image and uses the GPUs: profiles.py asks
+        (
+            "docker run --rm --gpus all -e NIM_MODEL_PATH=hf://org/model "
+            "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7 list-model-profiles",
+            "model-free-listing",
+        ),
+        (
+            "docker run --rm -e HF_TOKEN nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7 "
+            "list-model-profiles",
+            "model-free-listing",
+        ),
+        (
+            "docker run --rm registry.example/mirror/model-free-nim-pb6@sha256:" + "a" * 64
+            + " list-model-profiles",
+            "model-free-listing",
+        ),
     ],
 )
 def test_deny_rules(command: str, rule: str) -> None:
@@ -122,7 +139,7 @@ def test_deny_reasons_say_how_to_fix() -> None:
         "docker run --rm --gpus all -e NGC_API_KEY "
         "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8 list-model-profiles",
         "docker run --rm -e HF_TOKEN -v /data/cache:/opt/nim/.cache "
-        "nvcr.io/nim/nvidia/model-free-nim:2.1.4 list-model-profiles",
+        "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8 list-model-profiles",
         "echo hello | grep h",
         "git status",
         "bash scripts/other.sh",

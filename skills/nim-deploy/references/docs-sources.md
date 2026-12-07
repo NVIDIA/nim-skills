@@ -38,15 +38,24 @@ say the image needs it. Secrets are passed by name only, never as values.
 | `NIM_CACHE_PATH` | model cache inside the container, default `/opt/nim/.cache` | the host `cache_dir` is mounted there; it must be writable by group 0 |
 | `NIM_SERVER_PORT` | external API port, default 8000 | read into `container_port` |
 | `NIM_HEALTH_PORT` | port of the health endpoints, default `NIM_SERVER_PORT` | not set by this skill; `verify.py ready` checks the API port, so note a separate health port |
-| `NIM_MODEL_PROFILE` | model profile, chosen from the GPU by default | `model_profile` |
+| `NIM_MODEL_PROFILE` | model profile, chosen from the GPU by default | `model_profile` (a model-free NIM: the generated name, for example `vllm-tp1-pp1`) |
 | `NIM_MODEL_PATH` | model source (`hf://`, `ngc://`, `modelscope://`, a local folder) for a model-free image | `model_path` |
 | `NIM_SERVED_MODEL_NAME` | the name shown by `/v1/models` | `served_model_name` |
-| `NIM_MAX_MODEL_LEN`, `NIM_TENSOR_PARALLEL_SIZE`, `NIM_PIPELINE_PARALLEL_SIZE`, `NIM_KVCACHE_PERCENT` | context length, parallelism and GPU memory share; the profile sets the defaults | `nimdeploy.py set RUN env.NAME=value` |
+| `NIM_MAX_MODEL_LEN`, `NIM_TENSOR_PARALLEL_SIZE`, `NIM_PIPELINE_PARALLEL_SIZE`, `NIM_KVCACHE_PERCENT` | context length, parallelism and GPU memory share; the profile sets the defaults | `nimdeploy.py set RUN env.NAME=value`; for a pinned run the profile name sets the parallel sizes, so the two parallel-size variables are set only for a run pinned by arguments (Kubernetes, `references/model-free.md`) |
+| `HF_HOME` | Hugging Face cache folder inside the container | never through `env` (refused for a model-free run): the host `cache_dir` is the cache |
 | `NIM_PASSTHROUGH_ARGS` | extra engine flags; setting it replaces the image's own value instead of adding to it | never through `env`: Helm `customArgs`, Operator `spec.args` |
 
 Priority, highest first: container arguments, `NIM_PASSTHROUGH_ARGS`, `NIM_*` variables,
 `runtime_config.json`, profile tags, internal values, defaults. `NIM_HTTP_API_PORT` is not on the
 2.1.4 environment page; some images set it, so keep reading the port from the image (`container_port`).
+
+## model-free NIM (every target)
+Read these pages as well when the image name contains `model-free`, and record what you took in `--note`.
+Base: `https://docs.nvidia.com/nim/large-language-models/latest/`
+| page | extract |
+|---|---|
+| `deployment/model-free-nim.html` | the `NIM_MODEL_PATH` sources and the credentials each needs, the generated profile names, the arguments the image takes, the docs version |
+| `deployment/model-download.html` | the `hf://ORG/NAME[:REVISION]` and `ngc://` source syntax and what each source reads |
 
 ## helm (nim-llm chart)
 | page | extract |

@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import modelsource
 import nd_common as nd
+import nd_contract
 import nextstep
 import nimdeploy
 import placement
@@ -47,7 +49,23 @@ USER_ERRORS = {
     "nim_missing",
     "placement_no_nodes",
     "placement_other_nodes",
+    # model-free: choices and host problems the user resolves, not the renderer
+    "model_does_not_fit",
+    "profile_not_listed",
+    "engine_not_pinned",
+    "parallel_size_mismatch",
+    "parallel_size_unsupported",
+    "model_free_end_of_support",
+    "model_source_credentials_unsupported",
+    "model_source_invalid",
+    "local_model_missing",
+    "local_model_no_config",
+    "local_model_symlink_escape",
+    "local_model_not_regular",
+    "local_model_too_large",
 }
+# Stops without leaving validate: the listing step runs next and no render visit is spent.
+STAY_ERRORS = {"fit_listing_required"}
 # Errors where going on would destroy something the run does not own: refuse (exit 5).
 REFUSE_ERRORS = {"name_collision"}
 NO_CLUSTER = placement.NO_CLUSTER
@@ -216,13 +234,57 @@ def validate_local(
     return found, live, files
 
 
+def model_free_errors(state: dict[str, Any], inputs: dict[str, Any]) -> Errors:
+    """The refusals of a model-free run, offline-safe: the end-of-support repository, a source the
+    skill cannot pass credentials for, the pin against the GPUs, and the fit gate of the listing
+    step (Docker: no current check and no `skip_fit_listing` is `fit_listing_required`)."""
+    image, target = inputs.get("image"), state["target"]
+    if modelsource.is_end_of_support(image):
+        message = "nvcr.io/nim/nvidia/model-free-nim stopped at 2.0.13 and does not redirect"
+        fix = "Use nvcr.io/nim/nvidia/vllm-model-free-nim:<version> (nim-select resolve names it)"
+        return [nd.error("model_free_end_of_support", message, fix)]
+    try:
+        source = modelsource.check_source(inputs.get("model_path"), target)
+    except nd.ModelInputError as exc:
+        return [nd.error(exc.code, str(exc), exc.fix)]
+    if source.kind in ("s3", "gs", "modelscope"):
+        names = " and ".join(modelsource.credentials_for(source))
+        message = f"a {source.kind}:// source needs {names}, which nim-deploy cannot pass by name"
+        fix = (
+            "Use hf://, ngc:// or a local folder, or start the NIM yourself with the variables "
+            f"({names})"
+        )
+        return [nd.error("model_source_credentials_unsupported", message, fix)]
+    problems = nd_contract.pin_problems(state)
+    if problems:
+        return [nd.error(code, message, fix) for code, message, fix in problems[:1]]
+    fit = nd_contract.fit_view(state)
+    run = state["run_id"]
+    if fit["status"] == "not_checked":
+        message = "a model-free Docker run needs the listing check before approval"
+        fix = (
+            f"Run profiles.py command --run {run}, show it to the user and wait for the token, "
+            f"then profiles.py run --run {run} --token T. If the user declines: nimdeploy.py set "
+            f"{run} skip_fit_listing=yes, render again"
+        )
+        return [nd.error("fit_listing_required", message, fix)]
+    if fit["status"] in nd_contract.FIT_REFUSALS:
+        code, fix = nd_contract.FIT_REFUSALS[fit["status"]]
+        return [nd.error(code, str(fit.get("detail")), fix)]
+    return []
+
+
 def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str, str], list[Path]]:
     folder, target = nd.run_dir(state["run_id"]), state["target"]
     inputs, checks = nd.run_inputs(state), {"live": "skipped"}
-    if state.get("handoff") and not inputs.get("model_profile"):
+    if nd_contract.pin_required(state) and not inputs.get("model_profile"):
         message = "this run came from nim-select or nim-tune results but has no pinned model_profile"
         fix = "Never drop model_profile. Set it with set RUN model_profile=ID, then render again"
         return [nd.error("profile_not_pinned", message, fix)], checks, []
+    if modelsource.is_model_free(inputs.get("image"), inputs):
+        found = model_free_errors(state, inputs)
+        if found:
+            return found, checks, []
     live: Errors = []
     try:
         if target == "docker":
@@ -284,6 +346,11 @@ def main(argv: list[str] | None = None) -> None:
         "checks": checks,
         "files": [str(p) for p in files],
     }
+    if errors and all(error["code"] in STAY_ERRORS for error in errors):
+        run = state["run_id"]
+        facts = {**facts, **nextstep.status_facts(state)}
+        facts["next_command"] = nextstep.script(f"profiles.py command --run {run}")
+        nd.emit(False, state["state"], "fit_listing", facts, errors, nd.EXIT_PRECONDITION)
     if errors:
         next_ = "ask_user" if any(error["code"] in USER_ERRORS for error in errors) else "render"
         try:

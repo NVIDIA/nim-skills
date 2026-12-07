@@ -40,7 +40,7 @@ commands they ran.
 ## What it does
 | class | rule |
 |---|---|
-| always denied | `chmod`/`chown` of the docker socket, `curl ... \| sh`, deleting a namespace, changing the kubeconfig or `KUBECONFIG`/`DOCKER_HOST`, `helm` without `-n`, any `helm --set`, a secret value on a command line, `docker system prune` |
+| always denied | `chmod`/`chown` of the docker socket, `curl ... \| sh`, deleting a namespace, changing the kubeconfig or `KUBECONFIG`/`DOCKER_HOST`, `helm` without `-n`, any `helm --set`, a secret value on a command line, `docker system prune`, a hand-typed `list-model-profiles` of a model-free image (use `profiles.py command`: it needs the user's token) |
 | hidden forms denied | a program built from `$VAR` or a glob, a shell or interpreter fed `kubectl`/`helm`/`docker` text on stdin, `xargs` or `find -exec` running one of them |
 | gated | `kubectl` apply, delete and other mutations; `helm` install, upgrade, uninstall; `docker` mutations; `nim stop` and `nim rm`; a script inside a run folder; the programs the run's runner starts with |
 

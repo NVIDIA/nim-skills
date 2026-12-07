@@ -1,0 +1,23 @@
+{
+ "gated": false,
+ "id": "TheBloke/Llama-2-7B-GPTQ",
+ "safetensors": {
+  "parameters": {
+   "F16": 263770112,
+   "F32": 2048,
+   "I32": 6476005376
+  },
+  "total": 6739777536
+ },
+ "sha": "60b5c75d47a7d925782e74d16b6686cf0abbd052",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 784
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 3896726136
+  }
+ ]
+}

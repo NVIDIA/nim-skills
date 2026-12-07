@@ -61,4 +61,39 @@ rules:
       Reviewed 2026-11-23: the Credential Type(s) field discloses that
       Kubernetes targets use the user's kubeconfig. This states a credential
       requirement; it does not direct credential-file reading or export.
+  - id: PE3
+    path: scripts/tune_source.py
+    message: .netrc
+    reason: >-
+      Reviewed 2026-12-07: _CREDENTIAL_PATHS is a deny list of folder names
+      under a home folder that a model-free campaign never mounts into a NIM
+      container. The module compares path components; it never opens, reads or
+      sends a credential file.
+  - id: PE3
+    path: scripts/tune_source.py
+    message: .npmrc
+    reason: >-
+      Reviewed 2026-12-07: same deny list as the .netrc entry above: a name that
+      mount_problem refuses, never a file the skill reads.
+  - id: PE3
+    path: tests/test_tune_source.py
+    message: /.netrc
+    reason: >-
+      Reviewed 2026-12-07: a row of the mount-safety table that asserts a path
+      through this credential file name is refused. The test calls mount_problem
+      with strings; it opens no file.
+  - id: PE3
+    path: tests/test_tune_source.py
+    message: /.npmrc
+    reason: >-
+      Reviewed 2026-12-07: a row of the mount-safety table (see the /.netrc
+      entry): a path string that mount_problem must refuse.
+  - id: PE5
+    path: tests/test_model_free.py
+    message: --privileged
+    reason: >-
+      Reviewed 2026-12-07: the negative test supplies --privileged in
+      docker.extra_run_args and asserts bad_run_args with exit code 2, as the
+      test in test_docker_target.py does. The fixture uses a fake Docker
+      executable.
 fingerprints: []

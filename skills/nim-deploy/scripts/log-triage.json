@@ -21,7 +21,7 @@
     "id": "profile-not-found",
     "pattern": "[Nn]o compatible profile|Could not find a profile|[Pp]rofile .* (not found|is not compatible|not supported)|No matching profile|NIM_MODEL_PROFILE.*(invalid|not (found|valid|compatible))",
     "meaning": "No model profile matches the GPUs, or NIM_MODEL_PROFILE names a profile this image does not have.",
-    "fix": "Stop and ask the user; never unset the profile so that NIM picks one. List profiles (read-only; the guard allows exactly this form, with no -d, -p or extra mounts) with: docker run --rm --gpus all -e NGC_API_KEY IMAGE list-model-profiles. A profile chosen in nim-select (approval summary handoff.profile) that is missing means the image or GPUs differ from what was selected: run nim-select again. Otherwise, with the user, set a profile marked compatible or change the GPU count; then re-render."
+    "fix": "Stop and ask the user; never unset the profile so that NIM picks one. List profiles (read-only; the guard allows exactly this form, with no -d, -p or extra mounts) with: docker run --rm --gpus all -e NGC_API_KEY IMAGE list-model-profiles. A profile chosen in nim-select (approval summary handoff.profile) that is missing means the image or GPUs differ from what was selected: run nim-select again. Otherwise, with the user, set a profile marked compatible or change the GPU count; then re-render. A model-free NIM generates its profile names per start (vllm-tp1-pp1): pin a name that the profiles.py listing printed, or check that the image tag is the one the listing ran on."
   },
   {
     "id": "port-in-use",
@@ -30,10 +30,16 @@
     "fix": "Ask the user for a free port, run nimdeploy.py set RUN port=NNNN, and re-render. Find the owner with: docker ps --filter publish=PORT or ss -ltnp."
   },
   {
+    "id": "hf-model-access",
+    "pattern": "Authentication error: The requested operation requires authentication|Model download failed: .*Authentication error|Error generating profile from repo_ids",
+    "meaning": "The Hugging Face repository was not found, or it is gated or private: Hugging Face answers the same for both.",
+    "fix": "Check the id on huggingface.co (a typo and a private repository look the same). If the model is gated, accept its terms on the account that owns your token, set pass_hf_token=true (hf_token_secret on Kubernetes) and export HF_TOKEN in the shell that runs the script; never put the token in a file, a command or the chat. Then nimdeploy.py set RUN ... and render again."
+  },
+  {
     "id": "hf-token",
     "pattern": "GatedRepoError|Cannot access gated repo|Access to model .* is restricted|HF_TOKEN.*(not set|missing|invalid)|Invalid user token|401 Client Error.*(huggingface|hf\\.co)|(huggingface|hf\\.co).*401",
     "meaning": "The Hugging Face model is gated or the HF token is missing or invalid.",
-    "fix": "Ask the user for an HF token with access to the model; pass it as HF_TOKEN from the environment or a Kubernetes secret (hf_token_secret input), never in a rendered file."
+    "fix": "Ask the user for an HF token with access to the model; pass it as HF_TOKEN from the environment (docker: pass_hf_token=true, exported by the user) or a Kubernetes secret (hf_token_secret input), never in a rendered file."
   },
   {
     "id": "image-pull-backoff",
@@ -49,8 +55,68 @@
   },
   {
     "id": "shm-too-small",
-    "pattern": "Bus error|/dev/shm|[Ss]hared memory.*(too small|exhausted|No space)|shm size|No space left on device.*shm|unable to (mmap|allocate) shared memory",
+    "pattern": "Bus error|[Ss]hared memory.*(too small|exhausted|No space)|shm size.*(too|small|low|insufficient)|No space left on device.*shm|unable to (mmap|allocate) shared memory|/dev/shm.*(too small|No space|full)",
     "meaning": "Shared memory (/dev/shm) is too small for NCCL or the data loader.",
     "fix": "Docker: add --shm-size=16g. Kubernetes: mount an emptyDir with medium: Memory at /dev/shm. Then re-render."
+  },
+  {
+    "id": "unsupported-architecture",
+    "pattern": "Model architectures? \\[.*\\] (are|is) not supported|does not recognize this architecture|Unsupported model architecture",
+    "meaning": "The engine in this image does not know the model architecture.",
+    "fix": "The engine in this image does not support it: try a newer image tag or another model. Add --trust-remote-code only with the user's explicit yes (it runs code from the model repository inside the container), never silently."
+  },
+  {
+    "id": "kv-cache-too-small",
+    "pattern": "larger than the (available )?KV cache|estimated maximum model length is|maximum number of tokens that can be stored in KV cache",
+    "meaning": "The context length does not fit the KV cache left on the GPUs.",
+    "fix": "Set --max-model-len N (N from the message) or NIM_MAX_MODEL_LEN, raise --gpu-memory-utilization (at most 0.95), or use more GPUs (a larger tensor parallel size). Then nimdeploy.py set RUN ... and render again."
+  },
+  {
+    "id": "cache-permission",
+    "pattern": "PermissionError: \\[Errno 13\\].*(/opt/nim|\\.cache|huggingface)|Permission denied.*/opt/nim|Read-only file system.*(/opt/nim|\\.cache)",
+    "meaning": "The NIM cannot write its cache folder.",
+    "fix": "Keep run_as_host_user=true and recreate the cache folder owned by the user (a dedicated empty folder; never chmod it open to everyone); on Kubernetes use fsGroup 0 and a writable volume."
+  },
+  {
+    "id": "disk-full",
+    "pattern": "No space left on device(?!.*shm)|OSError: \\[Errno 28\\]|insufficient disk space|ephemeral-storage|Evicted",
+    "meaning": "The disk or the volume is full.",
+    "fix": "Free space or enlarge the cache volume (cache_size on Kubernetes); weights need about 2 bytes per parameter in bf16 plus 20 percent."
+  },
+  {
+    "id": "tp-gpu-mismatch",
+    "pattern": "tensor[ _-]parallel[ _-]size.*(larger|greater|exceeds).*(GPUs|devices)|World size .* larger than|(attention heads|num_key_value_heads).*divisible by tensor",
+    "meaning": "The tensor parallel size does not fit the GPUs the container sees or the head count of the model.",
+    "fix": "Set the profile (or --tensor-parallel-size) to a size that divides the head count and is at most the GPUs named; nimdeploy.py set RUN gpus=N, then render again."
+  },
+  {
+    "id": "model-path-missing",
+    "pattern": "No such file or directory.*(config\\.json|/models?/)|Model directory does not exist|Model path .* does not exist|Error downloading manifest: No such file or directory",
+    "meaning": "The local model folder or its config.json was not found inside the container.",
+    "fix": "Check model_path: the folder is mounted read-only at the same path on the host that runs Docker. If the folder is a Hugging Face cache snapshot, its files are links that leave the folder: copy it with real files (for example cp -L, or huggingface-cli download --local-dir) and use that folder."
+  },
+  {
+    "id": "model-source-creds",
+    "pattern": "NoCredentialsError|Unable to locate credentials|InvalidAccessKeyId|AccessDenied|DefaultCredentialsError",
+    "meaning": "The model source needs credentials that were not passed.",
+    "fix": "This source needs variables nim-deploy cannot pass by name; use hf://, ngc:// or a local folder."
+  },
+  {
+    "id": "gpu-memory-busy",
+    "pattern": "Free memory on device .* is less than desired GPU memory utilization|Decrease GPU memory utilization or reduce GPU memory used by other processes",
+    "meaning": "The GPU has less free memory than the engine wants (a share of the whole GPU, 90 percent or more by default): another process holds it, often a NIM that is still running.",
+    "fix": "Use idle GPUs (nvidia-smi shows what is free; a running NIM holds about 90 percent of each GPU it uses) or lower --gpu-memory-utilization in extra_args. Then nimdeploy.py set RUN ... and render again."
+  },
+  {
+    "id": "engine-arg-unrecognized",
+    "pattern": "error: unrecognized arguments",
+    "meaning": "The engine's argument parser did not accept one of the extra_args (a typo, an underscore or capital spelling, or a flag this engine version does not have).",
+    "fix": "Read the argument the log names after 'unrecognized arguments'. Write it in lower case with hyphens and the full flag name (--max-model-len, not --max_model_len), check it against the engine documentation for this image tag, then nimdeploy.py set RUN extra_args=... and render again."
+  },
+  {
+    "id": "stale-cache-manifest",
+    "pattern": "Not falling back to the cached manifest|generated for another model or backend",
+    "meaning": "The cache folder holds files that were made for another model or engine, and the NIM refuses to reuse them.",
+    "fix": "Use an empty cache folder that no other model shares (nimdeploy.py set RUN cache_dir=NEW_FOLDER, owned by the user), or ask the user to clear this run's own cache folder; never clear a folder another run uses. Then render again."
   }
 ]

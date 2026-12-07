@@ -53,6 +53,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare_aiperf
 import targets
+import tune_source as ts
 from targets import ClientLostError, KubeError, RefusedError, make_target
 
 EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL, EXIT_REFUSED = 0, 2, 3, 4, 5
@@ -224,6 +225,9 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
         bad("campaign_field", "gpu_budget must be a positive integer", "Set it.")
     if c.get("node") is not None and not isinstance(c["node"], str):
         bad("bad_field_type", "node must be a node name (string)")
+    for key in ("model_free", "confirm_remote_code"):
+        if key in c and not isinstance(c[key], bool):
+            bad("bad_field_type", f"{key} must be true or false")
 
     devices = 0
     if c["target"] == "docker":
@@ -237,6 +241,10 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
             d.setdefault("env", {})
             d.setdefault("env_from_host", [])
             d.setdefault("extra_run_args", [])
+            if "allow_cold_start" in d and not isinstance(d["allow_cold_start"], bool):
+                bad("bad_field_type", "docker.allow_cold_start must be true or false")
+            if "model_dir" in d and not isinstance(d["model_dir"], str):
+                bad("bad_field_type", "docker.model_dir must be an absolute folder path (string)")
             version = d.get("aiperf_version", "0.13.0")
             if not isinstance(version, str) or not targets.AIPERF_VERSION.fullmatch(version):
                 bad("bad_field_type", "docker.aiperf_version must be a version such as 0.13.0")
@@ -498,6 +506,456 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
     elif c.get("baseline") not in ids:
         bad("baseline_missing", f"baseline {c.get('baseline')!r} is not a candidate", "Add it.")
     return c, errors
+
+
+# ------------------------------------------------------------------ model-free campaigns
+
+SOURCE_REASONS = {
+    "empty": "is empty",
+    "too_long": "is longer than 512 characters",
+    "characters": "holds a character the grammar forbids (? # @ %, a backslash, a space)",
+    "leading_dash": "starts with a dash",
+    "scheme": "uses a scheme that is not a model source here (file, http, https, ssh, ...)",
+    "relative": "is a relative path",
+    "bare": "is a bare ORG/NAME (write hf://ORG/NAME)",
+    "grammar": "does not match the model-source grammar",
+    "reserved_path": "is a folder the image keeps for itself",
+}
+SOURCE_FIX = (
+    "Use hf://ORG/NAME[:REVISION], ngc://ORG[/TEAM]/NAME:VERSION or an absolute folder; no "
+    "query strings or credentials (references/model-free.md)."
+)
+REMOTE_CODE_FIX = (
+    "--trust-remote-code and NIM_TRUST_CUSTOM_CODE run code from the model repository in a "
+    "container that holds your tokens: set confirm_remote_code true in the campaign only after "
+    "the user said yes in words, and pin the source to a 40-hex commit (hf://ORG/NAME:SHA)."
+)
+# a docker run option that adds a mount: the model folder has docker.model_dir for that
+MOUNT_ARG = re.compile(r"^(-v.*|--volume(=.*)?|--mount(=.*)?|--volumes-from(=.*)?|--tmpfs(=.*)?)$")
+
+
+def base_spec(base: Any) -> dict[str, Any]:
+    """The spec of a base NIMService ({} when it has none)."""
+    spec = base.get("spec") if isinstance(base, dict) else None
+    return spec if isinstance(spec, dict) else {}
+
+
+def image_of(c: dict[str, Any], base: Any = None) -> str | None:
+    """The image the campaign runs: docker.image, or the base NIMService's repository."""
+    if c.get("target") == "docker":
+        d = c.get("docker")
+        return d.get("image") if isinstance(d, dict) else None
+    image = base_spec(base).get("image")
+    return image.get("repository") if isinstance(image, dict) else None
+
+
+def is_model_free(c: dict[str, Any], base: Any = None) -> bool:
+    """Whether the campaign tunes a model-free NIM: `model_free` when set, else the image rule."""
+    if isinstance(c.get("model_free"), bool):
+        return c["model_free"]
+    return ts.is_model_free_image(image_of(c, base))
+
+
+def shared_env(c: dict[str, Any], base: Any = None) -> dict[str, str | None] | None:
+    """The variables every candidate gets: docker.env, or the base NIMService's spec.env.
+
+    A variable set by `valueFrom` maps to None. None for a Kubernetes campaign whose base
+    manifest has not been read yet.
+    """
+    if c.get("target") == "docker":
+        d = c.get("docker")
+        env = d.get("env") if isinstance(d, dict) else None
+        return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    if not isinstance(base, dict):
+        return None
+    items = base_spec(base).get("env")
+    out: dict[str, str | None] = {}
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            out[item["name"]] = str(item["value"]) if "value" in item else None
+    return out
+
+
+def model_free_review(
+    c: dict[str, Any], base: Any = None, planning: bool = False
+) -> dict[str, Any]:
+    """What the contract of a model-free campaign says about this file.
+
+    Returns {"errors", "warnings", "facts"}; `facts` is None unless `planning` and model-free.
+    The file alone decides the errors (the source, the pin, the served name, the arguments and
+    variables, the model folder); `base` (the Kubernetes base NIMService) adds what only it shows.
+    With `planning` the checks of a plan are added: the shared model cache and the warnings.
+    A campaign that is not model-free, and sets no docker.model_dir, is not looked at, so old
+    campaigns run unchanged.
+    """
+    d = c.get("docker") if isinstance(c.get("docker"), dict) else {}
+    docker = c.get("target") == "docker"
+    model_dir = d.get("model_dir") if docker else None
+    out: dict[str, Any] = {"errors": [], "warnings": [], "facts": None}
+    if not (is_model_free(c, base) or model_dir):
+        return out
+    errors: list[dict[str, str]] = out["errors"]
+    warnings: list[dict[str, str]] = out["warnings"]
+
+    def bad(code: str, message: str, fix: str) -> None:
+        """Record one contract error."""
+        errors.append(err(code, message, fix))
+
+    def warn(code: str, message: str, fix: str) -> None:
+        """Record one warning: shown with the plan, never a refusal."""
+        warnings.append(err(code, message, fix))
+
+    image, env = image_of(c, base), shared_env(c, base)
+    cands = [x for x in (c.get("candidates") or []) if isinstance(x, dict)]
+    model = (c.get("workload") or {}).get("model")
+    if ts.image_backend(image) == "sglang":
+        bad(
+            "backend_unsupported",
+            "the image is an SGLang model-free NIM; nim-tune tunes vLLM NIMs only",
+            "Use nim-deploy to run it and nim-benchmark to measure it; tune a vLLM image "
+            "(vllm-model-free-nim).",
+        )
+    if ts.is_end_of_support(image):
+        bad(
+            "model_free_end_of_support",
+            "the image repository model-free-nim stopped at 2.0.13",
+            "Use nvcr.io/nim/nvidia/vllm-model-free-nim:<version>.",
+        )
+
+    # -- the source: one string in the shared env, valid, and mounted when it is a folder
+    source = env.get("NIM_MODEL_PATH") if env is not None else None
+    kind = None
+    if env is not None and "NIM_MODEL_PATH" not in env:
+        bad(
+            "model_source_missing",
+            "the shared environment has no NIM_MODEL_PATH, so the NIM would not know the model",
+            "Set NIM_MODEL_PATH to hf://ORG/NAME or an absolute folder (references/model-free.md).",
+        )
+    places = [("the shared environment", source)] + [
+        (f"candidate {x.get('id')}", (x.get("env") or {}).get("NIM_MODEL_PATH")) for x in cands
+    ]
+    for where, value in places:
+        if value is None:
+            continue
+        found, why = ts.classify_source(str(value))
+        if found is None or targets.TOKEN_SHAPES.search(str(value)):
+            bad(
+                "model_source_invalid",
+                f"NIM_MODEL_PATH in {where} "
+                + ("looks like a credential" if found else SOURCE_REASONS.get(why, "is invalid")),
+                SOURCE_FIX,
+            )
+        elif where == "the shared environment":
+            kind = found
+        elif source is not None and str(value) != str(source):
+            bad(
+                "model_source_invalid",
+                f"NIM_MODEL_PATH in {where} differs from the shared one: the model is the "
+                "constant of the study",
+                "Keep NIM_MODEL_PATH in the shared environment only. A candidate changes one "
+                "engine setting; another model is a separate study.",
+            )
+    if model_dir is not None:
+        shape, why = ts.classify_source(model_dir)
+        reason = ts.mount_problem(model_dir, local=False, must_exist=False) if shape else None
+        if shape != "local" or reason:
+            bad(
+                "model_dir_invalid",
+                "docker.model_dir "
+                + (reason or SOURCE_REASONS.get(why, "is not an absolute folder path")),
+                "Set docker.model_dir to the folder that holds the model (absolute, letters, "
+                "digits and . _ + - only); it is mounted read-only at the same path.",
+            )
+        elif kind == "local" and not ts.source_under(str(source), model_dir):
+            bad(
+                "local_model_not_mounted",
+                "NIM_MODEL_PATH is a folder outside docker.model_dir, so the container cannot "
+                "see it",
+                "Set docker.model_dir to that folder or its parent; it is mounted read-only at "
+                "the same path.",
+            )
+    elif kind == "local" and docker:
+        bad(
+            "local_model_not_mounted",
+            "NIM_MODEL_PATH is a folder but the campaign has no docker.model_dir",
+            "Set docker.model_dir to that folder or its parent; it is mounted read-only at the "
+            "same path.",
+        )
+    if docker and isinstance(d.get("extra_run_args"), list):
+        extra = [a for a in d["extra_run_args"] if isinstance(a, str) and MOUNT_ARG.match(a)]
+        if extra:
+            bad(
+                "model_dir_extra_mount",
+                "docker.extra_run_args adds a mount, which skips the folder checks",
+                "Mount the model folder with docker.model_dir and the cache with "
+                "docker.cache_dir; do not add another mount.",
+            )
+
+    # -- the remote-code rule, shared by arguments and variables
+    allow_code = c.get("confirm_remote_code") is True and ts.pinned_revision(source)
+    code_used: list[str] = []
+
+    def check_args(args: list[str], where: str) -> None:
+        """Refuse a positional model and every refused engine argument in one list."""
+        lead = ts.positional_values(args)
+        if any(ts.looks_like_source(t) for t in lead) or ts.source_valued(args):
+            bad(
+                "model_source_positional",
+                f"{where}: the model is given as the first argument",
+                "Put the model in NIM_MODEL_PATH. The runner checks every token before the "
+                "first option as a flag, the engagement check cannot find a model in the launch "
+                "line, and a positional model beats NIM_MODEL_PATH silently.",
+            )
+        elif lead:
+            bad(
+                "engine_arg_refused",
+                f"{where}: the first argument is not an option",
+                "Start the arguments with an option such as --max-num-seqs.",
+            )
+        for token in args:
+            hit = ts.arg_refusal(token)
+            if hit is not None and hit[0] == "refused":
+                bad(
+                    "engine_arg_refused",
+                    f"{where}: {hit[1]} is refused for a model-free NIM",
+                    "Remove it; write the full flag (an abbreviation is refused too). "
+                    "references/model-free.md lists what is refused and why.",
+                )
+                continue
+            problem = ts.spelling_problem(token)
+            if problem:
+                spelled = str(token).partition("=")[0][:60]
+                bad(
+                    "engine_arg_refused",
+                    f"{where}: {spelled} uses {problem}: the NIM rejects that spelling",
+                    f"Write the option in lower case with hyphens ({spelled.replace('_', '-').lower()}), "
+                    "as references/nim-knobs.md does.",
+                )
+                continue
+            if hit is None:
+                continue
+            if allow_code and hit[1] != ts.REMOTE_CODE_ARG:
+                # an abbreviation is never confirmed: the full flag is the only spelling allowed
+                bad(
+                    "engine_arg_refused",
+                    f"{where}: {hit[1]} is refused for a model-free NIM",
+                    "Remove it; write the full flag (an abbreviation is refused too). "
+                    "references/model-free.md lists what is refused and why.",
+                )
+            elif allow_code:
+                code_used.append(hit[1])
+            else:
+                bad("engine_arg_refused", f"{where}: {hit[1]} needs confirmation", REMOTE_CODE_FIX)
+
+    def check_env(names: list[str], values: dict[str, Any], where: str) -> None:
+        """Refuse every refused variable name in one environment."""
+        for name in names:
+            hit = ts.env_refusal(name)
+            if hit == "refused":
+                bad(
+                    "env_refused",
+                    f"{where}: {name} is refused for a model-free NIM",
+                    "Set it yourself outside the skill, or ask the user "
+                    "(references/model-free.md lists what is refused and why).",
+                )
+            elif hit == "remote_code" and ts.truthy(values.get(name)):
+                if allow_code:
+                    code_used.append(name)
+                else:
+                    bad("env_refused", f"{where}: {name} needs confirmation", REMOTE_CODE_FIX)
+
+    if env is not None:
+        check_env(list(env), env, "the shared environment")
+    if docker and isinstance(d.get("env_from_host"), list):
+        # a variable read from the host reaches the container as surely as one written here
+        host_names = [n for n in d["env_from_host"] if isinstance(n, str)]
+        check_env(host_names, dict.fromkeys(host_names, "1"), "docker.env_from_host")
+    base_args = base_spec(base).get("args")
+    if isinstance(base_args, list) and all(isinstance(a, str) for a in base_args):
+        check_args(base_args, "the base manifest spec.args")
+    for x in cands:
+        who = f"candidate {x.get('id')}"
+        if isinstance(x.get("args"), list) and all(isinstance(a, str) for a in x["args"]):
+            check_args(x["args"], who)
+        if isinstance(x.get("env"), dict):
+            check_env(list(x["env"]), x["env"], who)
+
+    # -- the profile: pinned by NAME in the shared env, and not changed by a candidate
+    pin = env.get("NIM_MODEL_PROFILE") if env is not None else None
+    layout = ts.profile_layout(pin)
+    base_cand = next((x for x in cands if x.get("id") == c.get("baseline")), None)
+
+    def own_pin(x: dict[str, Any]) -> str | None:
+        """The pin a candidate carries in its own env (None when it has none)."""
+        cenv = x.get("env") if isinstance(x.get("env"), dict) else {}
+        return str(cenv["NIM_MODEL_PROFILE"]) if cenv.get("NIM_MODEL_PROFILE") else None
+
+    for x in cands:
+        who = f"candidate {x.get('id')}"
+        cenv = x.get("env") if isinstance(x.get("env"), dict) else {}
+        # the profile this candidate runs on: the shared pin, else the one in its own env
+        effective = pin or own_pin(x)
+        cand_layout = layout if pin else ts.profile_layout(effective)
+        moved = [t for t in (x.get("args") or []) if isinstance(t, str) and ts.pins_profile(t)]
+        moved += [n for n in cenv if str(n).upper() in PIN_ENV]
+        # a pin in only one candidate is measured evidence; a second pin that differs is not
+        if "NIM_MODEL_PROFILE" in cenv and env and "NIM_MODEL_PROFILE" in env:
+            if str(cenv["NIM_MODEL_PROFILE"]) != pin:
+                moved.append("NIM_MODEL_PROFILE")
+        if moved:
+            names = sorted({ts.normalise_flag(m) or m for m in moved})
+            bad(
+                "profile_selection_in_candidate",
+                f"{who} sets {', '.join(names)}, which chooses the profile",
+                "Changing TP, PP, LoRA or the profile is profile selection, a separate study; "
+                "keep the pin in the shared environment (docker.env or the base spec.env).",
+            )
+        if (
+            not pin
+            and env is not None
+            and base_cand is not None
+            and x is not base_cand
+            and effective
+            and own_pin(base_cand)
+            and effective != own_pin(base_cand)
+        ):
+            # no shared pin: two pins that differ are two layouts, not one tuned NIM; a pin on
+            # one side only stays measured evidence (the unpinned side is the NIM's choice)
+            bad(
+                "profile_selection_in_candidate",
+                f"{who} is pinned to profile {effective} but the baseline's is "
+                f"{own_pin(base_cand)}",
+                "Pin the same NIM_MODEL_PROFILE for the baseline and every candidate, in the "
+                "shared environment (docker.env or the base spec.env); another profile is a "
+                "separate study.",
+            )
+        if (
+            cand_layout
+            and isinstance(x.get("gpus"), int)
+            and x["gpus"] != cand_layout[0] * cand_layout[1]
+        ):
+            bad(
+                "parallel_size_mismatch",
+                f"{who} uses {x['gpus']} GPUs per replica but the profile {effective} needs "
+                f"{cand_layout[0] * cand_layout[1]} (tp {cand_layout[0]} x pp {cand_layout[1]})",
+                "Set the candidate's gpus to TP x PP of the pinned profile, or pin another "
+                "profile and measure it as a separate study.",
+            )
+
+    # -- the served name: the smoke test and AIPerf send workload.model
+    served = env.get("NIM_SERVED_MODEL_NAME") if env is not None else None
+    names = [("the shared environment", served)] + [
+        (f"candidate {x.get('id')}", (x.get("env") or {}).get("NIM_SERVED_MODEL_NAME"))
+        for x in cands
+    ]
+    for where, value in names:
+        if value is not None and (
+            not ts.SERVED_NAME.fullmatch(str(value)) or (model is not None and str(value) != model)
+        ):
+            bad(
+                "served_name_mismatch",
+                f"NIM_SERVED_MODEL_NAME in {where} differs from workload.model "
+                "(or is not a valid served name)",
+                "Make workload.model equal NIM_SERVED_MODEL_NAME; the smoke test sends "
+                "workload.model.",
+            )
+
+    if planning:
+        remote = kind in ts.REMOTE_KINDS
+        if docker and remote and not d.get("cache_dir") and d.get("allow_cold_start") is not True:
+            bad(
+                "model_cache_missing",
+                "a remote model source with no docker.cache_dir: every candidate would "
+                "download the model again",
+                "Set docker.cache_dir (a host folder mounted at /opt/nim/.cache) so the model "
+                "downloads once for all candidates, or set docker.allow_cold_start true to "
+                "accept one download per candidate.",
+            )
+        if env is not None and not pin:
+            base_env = (next((x for x in cands if x.get("id") == c.get("baseline")), {})).get("env")
+            if not (isinstance(base_env, dict) and base_env.get("NIM_MODEL_PROFILE")):
+                warn(
+                    "model_free_unpinned",
+                    "no NIM_MODEL_PROFILE in the shared environment: the NIM picks the profile "
+                    "and no result can be written",
+                    "Set NIM_MODEL_PROFILE in docker.env (or the base spec.env) to the profile "
+                    "name nim-select handed off (facts.handoff.model_profile), and the same "
+                    "value as model_profile; the runner never guesses it. Without it the NIM may "
+                    "auto-select and write_recommended.py refuses the result.",
+                )
+        if env is not None and served is None:
+            warn(
+                "served_name_unset",
+                "NIM_SERVED_MODEL_NAME is not set: the served name depends on the NIM version",
+                "Set NIM_SERVED_MODEL_NAME to the value of workload.model so the name does not "
+                "depend on the image.",
+            )
+        if not docker and isinstance(base, dict):
+            spec = base_spec(base)
+            if spec.get("args"):
+                warn(
+                    "base_args_dropped",
+                    f"the base manifest's spec.args {spec['args']} is dropped by every "
+                    "candidate (each candidate replaces spec.args)",
+                    "Put the pin and the model in spec.env, and the settings to try in the "
+                    "candidates' args.",
+                )
+            storage = spec.get("storage") if isinstance(spec.get("storage"), dict) else {}
+            pvc = storage.get("pvc") if isinstance(storage.get("pvc"), dict) else {}
+            shared = "nimCache" in storage or (pvc.get("create") is False and pvc.get("name"))
+            if remote and not shared:
+                warn(
+                    "model_cache_not_shared",
+                    "each candidate would get its own volume and download the model again",
+                    "Use an existing claim (storage.pvc with create false and a name) or a "
+                    "NIMCache so the model downloads once.",
+                )
+        out["facts"] = {
+            "engine": ts.image_backend(image),
+            "source": source,
+            "source_kind": kind,
+            "served_name": served,
+            "profile": (
+                {"name": pin, "tp": layout[0], "pp": layout[1], "lora": layout[2]}
+                if layout
+                else {"name": pin}
+                if pin
+                else None
+            ),
+            "model_cache": (
+                "local folder"
+                if kind == "local"
+                else d.get("cache_dir")
+                if docker and d.get("cache_dir")
+                else "none: one download per candidate"
+                if docker
+                else "see the base manifest's storage"
+            ),
+            "model_dir": model_dir,
+            "unreviewed_args": ts.unreviewed_args(
+                [t for x in cands for t in (x.get("args") or []) if isinstance(t, str)]
+            ),
+            "unreviewed_env": ts.unreviewed_env(
+                [*(env or {}), *(n for x in cands for n in (x.get("env") or {}))]
+            ),
+            "remote_code": (
+                f"{', '.join(sorted(set(code_used)))} lets the container run code from the "
+                "model repository, with the secrets it was given"
+                if code_used
+                else None
+            ),
+            "ready_timeout_advice": (
+                "a first start downloads the model: use --ready-timeout 3600 in the dry run and "
+                "in the run (the default is 2700 s)"
+                if remote
+                else None
+            ),
+        }
+    return out
+
+
+# the variables that choose the layout; a candidate may not set them (checked upper-case)
+PIN_ENV = ("NIM_TENSOR_PARALLEL_SIZE", "NIM_PIPELINE_PARALLEL_SIZE")
 
 
 def positive_int(x: Any) -> bool:
@@ -2646,6 +3104,11 @@ def main(argv: list[str] | None = None) -> None:
     # the secrets this campaign passes from the host are masked too, read by name
     d = c.get("docker") or {}
     SCRUB.add_env([*d.get("env_from_host", []), *d.get("client_env_from_host", [])])
+    review: dict[str, Any] = {"errors": [], "warnings": [], "facts": None}
+    if c["target"] == "docker":  # a Kubernetes campaign needs its base manifest: see the dry run
+        review = model_free_review(c, planning=True)
+        if review["errors"]:
+            emit(False, "error", "fix_errors", errors=review["errors"], code=EXIT_INPUT)
     unknown = [i for i in args.only if i not in {x["id"] for x in c["candidates"]}]
     if unknown:
         emit(
@@ -2697,6 +3160,10 @@ def main(argv: list[str] | None = None) -> None:
             # the client pod's create, checked by the API server (RBAC, PodSecurity, quota)
             # before approval; a client that exists is reused, so there is nothing to check
             client_checked = t.dry_run_client()
+            if c["target"] == "nim-operator":
+                review = model_free_review(c, t.base(), planning=True)
+                if review["errors"]:
+                    emit(False, "error", "fix_errors", errors=review["errors"], code=EXIT_INPUT)
             for cand in cands:
                 reason = prune(c, cand)
                 missing = unsupported_flags(cand["args"], help_text) if help_text else []
@@ -2729,6 +3196,14 @@ def main(argv: list[str] | None = None) -> None:
                     "env": targets.redact({"env": cand["env"]})["env"],
                     "needs_accuracy_check": needs_accuracy_check(cand),
                 }
+        except targets.PreconditionError as exc:
+            emit(
+                False,
+                "error",
+                "fix_errors",
+                errors=[err(exc.code, str(exc), exc.fix)],
+                code=exc.exit_code,
+            )
         except KubeError as exc:
             emit(
                 False,
@@ -2738,6 +3213,9 @@ def main(argv: list[str] | None = None) -> None:
                 code=EXIT_EXTERNAL,
             )
         w = c["workload"]
+        mf_facts = review["facts"]
+        if mf_facts and args.ready_timeout >= 3600:
+            mf_facts["ready_timeout_advice"] = None  # the plan already allows a long first start
         runnable = [x for x in rendered.values() if "skipped" not in x]
         runs = len(runnable) * len(w["concurrency"]) * w["repeats"]
         emit(
@@ -2759,6 +3237,8 @@ def main(argv: list[str] | None = None) -> None:
                 "plan_id": plan,
                 "plan_options": options,
                 "run_with": f"--approved {plan}",
+                **({"model_free": mf_facts} if mf_facts else {}),
+                **({"warnings": review["warnings"]} if review["warnings"] else {}),
             },
         )
 
@@ -2783,6 +3263,21 @@ def main(argv: list[str] | None = None) -> None:
             ],
             EXIT_REFUSED,
         )
+
+    if c["target"] == "nim-operator":
+        # the base NIMService is read here too (kubectl, client side): the dry run is only a
+        # rule of the agent, so the model-free checks must hold on the approved run as well
+        try:
+            review = model_free_review(
+                c, make_target(c, args.campaign.resolve().parent, lambda m: None).base(),
+                planning=True,
+            )  # fmt: skip
+        except KubeError as exc:
+            emit(False, "error", "fix_errors",
+                 errors=[err("dry_run_failed", str(exc), "Fix the campaign file or the target.")],
+                 code=EXIT_EXTERNAL)  # fmt: skip
+        if review["errors"]:
+            emit(False, "error", "fix_errors", errors=review["errors"], code=EXIT_INPUT)
 
     if args.supervise:
         supervise(argv, args, c, plan)

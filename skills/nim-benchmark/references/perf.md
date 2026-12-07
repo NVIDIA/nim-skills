@@ -107,6 +107,44 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 | It can exit 0 with a short export, or exit 1 on a valid run | the exit code is never used |
 | The server may reject `cache_salt` | the script drops it, says so in the manifest, and goes on |
 
+## Model-free NIM
+A model-free NIM (a generic vLLM or SGLang NIM that serves a Hugging Face model or a local folder
+chosen when it starts) is an OpenAI-compatible endpoint, so `check` and `perf` work as for any NIM.
+Three things differ.
+
+- **The served name.** Copy it from `check`, never from the start command. It is the Hugging Face
+  id without `hf://` (`hf://org/model` is served as `org/model`), the container path when the
+  NIM started from a mounted folder (for example `/models/acme-7b`), or the value of
+  `NIM_SERVED_MODEL_NAME` when the owner set one. `--model` takes any of them. `check` needs
+  `--model`: when the name is unknown pass a placeholder such as `unknown`, expect
+  `model_not_served` (exit 3), and read the names in `facts.served_models`. The placeholder is
+  only a probe; never use it, or a guess, in a plan. If `check` cannot reach the endpoint
+  (`endpoint_unreachable`), report its error and ask; never guess a name.
+- **The tokenizer.** `--tokenizer` is a Hugging Face id that matches the model, for example
+  `org/model`. Never `hf://org/model`: `hf://` is a model source for the NIM, not a tokenizer id,
+  and the script refuses it (`bad_input`; a `:revision` suffix cannot be pinned by the plan). A
+  value that is empty, starts with `-`, or has a scheme (`hf:org/model` too) is refused
+  (`bad_input`). A folder path (`/`, `./`, `../` or `~` first) has no id. The Kubernetes client
+  cannot see a path on this host or inside its pod, and the Docker client cannot see the host:
+  `tokenizer_not_reachable`; nothing in the pod is checked, so use the Hugging Face id there.
+  Ask for the Hugging Face id of the base model (the tokenizer of a fine-tune is usually the
+  base model's), or use `--client local`, where the folder must be an absolute path that exists
+  (`tokenizer_not_found` otherwise, also for `./`, `../` and `~`: AIPerf runs in the run folder
+  and the shell does not expand a quoted `~`); the path is passed to `aiperf --tokenizer`. Whether AIPerf accepts a tokenizer folder, or a pinned tokenizer
+  revision, is not verified. A tokenizer that differs from the served model changes the token
+  counts, so say which one was used.
+- **What the report cannot see.** The report knows the endpoint and the served name. It does
+  not know the engine arguments (tensor parallel size, context length, memory share) or the
+  profile that the NIM started with. A comparison between a model-free NIM and a model-specific
+  NIM of the same model is allowed (`--baseline-model` names the other served name), but the
+  report cannot show that it is like-for-like: the engine arguments, the profile and the default
+  context may differ, and their equivalence is unverified. Say so next to the numbers. Ask the
+  user for the settings of both NIMs before you state a specific difference, and name only the
+  differences the user gave you.
+
+This skill never restarts a NIM or changes its arguments. To measure another setting, the user
+changes it with `nim-deploy`, and the benchmark runs again.
+
 ## Errors
 | code | exit | fix |
 |---|---|---|
@@ -117,6 +155,8 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
 | `tool_failed` | 4 | follow `errors[].fix`: stop an unstopped client before rerunning, restore folder or pod access after cleanup failures, or investigate a client timeout; read the saved log when the fix names one |
 | `run_had_request_errors` | 0 | the run is not counted; lower the load or ask the endpoint owner |
-| `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable |
+| `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable; a tokenizer with a scheme (`hf://org/model`) takes the plain id (`org/model`) |
+| `tokenizer_not_reachable` | 2 | `--tokenizer` is a host folder and the Docker or Kubernetes client cannot see it: use the Hugging Face id of the base model, or `--client local` |
+| `tokenizer_not_found` | 2 | with `--client local`, the tokenizer folder is not an absolute path or does not exist: give the absolute path or use the Hugging Face id |
 | `not_approved` | 5 | run `--dry-run` again, show the plan, use the plan id the user approves |
 | `baseline_mismatch` | 5 | run the baseline again with this setup, or report without a verdict |

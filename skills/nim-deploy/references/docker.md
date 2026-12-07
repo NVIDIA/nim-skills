@@ -21,8 +21,22 @@ docker run -d \
   nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8
 ```
 
+A model-free run (`references/model-free.md`) renders no `NGC_API_KEY` line and no `-e NGC_API_KEY`
+unless its source is `ngc://`; a local model folder adds `-v DIR:DIR:ro` after the cache mount and a
+check that the folder exists before `docker run`; the restart policy is `on-failure:3`, so a start
+that fails ends by itself and the container stays `exited`:
+
+```bash
+docker run -d \
+  --name vllm-qwen-qwen3-0-6b --gpus '"device=0"' --shm-size=16g -u "$(id -u):0" \
+  -e NIM_MODEL_PROFILE=vllm-tp1-pp1 -e NIM_MODEL_PATH=hf://Qwen/Qwen3-0.6B \
+  -e NIM_SERVED_MODEL_NAME=Qwen/Qwen3-0.6B \
+  -v "$HOME/.cache/nim:/opt/nim/.cache" -p 8000:8000 --restart on-failure:3 \
+  nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7
+```
+
 Only `image` is required. A regular NIM image already contains its model, so there is no model input; a
-model-free image also needs `model_path`. Values the user did not give are recorded with source
+model-free image also needs `model_path` and `gpus`. Values the user did not give are recorded with source
 `default`, listed in `facts.defaulted` and shown in the approval summary. Inputs the runner reads
 (`nimdeploy.py set RUN key=value`):
 
@@ -32,12 +46,14 @@ model-free image also needs `model_path`. Values the user did not give are recor
 | `name` | container name | image name without registry path, tag and digest |
 | `container_port` | the port the container serves on | the image metadata (see below), else 8000 flagged as unverified |
 | `port` | host port mapped to `container_port` | the container port |
-| `gpus` | `all`, a count, or device ids such as `0,1` | `all` |
+| `gpus` | `all`, a count, or device ids such as `0,1` | `all` (a model-free image: none, ask) |
 | `cache_dir` | host model cache | `~/.cache/nim` |
 | `shm_size` | `/dev/shm` size | `16g` |
-| `model_profile` | sets `NIM_MODEL_PROFILE` | unset: NIM picks |
-| `model_path` | sets `NIM_MODEL_PATH` for a model-free image | unset |
-| `served_model_name` | sets `NIM_SERVED_MODEL_NAME` | unset |
+| `model_profile` | sets `NIM_MODEL_PROFILE` (a model-free image: the generated name, for example `vllm-tp1-pp1`) | unset: NIM picks |
+| `model_path` | sets `NIM_MODEL_PATH` for a model-free image: `hf://`, `ngc://` or an absolute folder | unset |
+| `served_model_name` | sets `NIM_SERVED_MODEL_NAME` | unset (a model-free image: `ORG/NAME` of the source) |
+| `startup_timeout_min` | minutes the first start may take (1 to 240) | model-free: 60, local folder 20 |
+| `restart` | `no`, `always`, `unless-stopped`, `on-failure` or `on-failure:N` (N 1 to 10) | `unless-stopped` (a model-free image: `on-failure:3`) |
 | `pass_hf_token` | also pass `HF_TOKEN` by name | false |
 | `env` | extra non-secret variables | none |
 | `run_as_host_user` | add `-u "$(id -u):0"` | true |
@@ -52,16 +68,22 @@ model-free image also needs `model_path`. Values the user did not give are recor
   `-u $(id -u):0`. A root-owned cache folder gives permission errors at download time.
 - `NGC_API_KEY` is passed by NAME only (`-e NGC_API_KEY`); the value stays in the user's shell. A
   key is optional for eligible public-catalog images and required for production-branch images
-  (tag suffix `-pb<version>`) and releases before 2.0.10. Never write the value anywhere.
+  (tag suffix `-pb<version>`) and releases before 2.0.10. A model-free `hf://` or local start needs
+  none (the public model-free image pulls without a login); an `ngc://` source does. Never write the
+  value anywhere.
 - Shared memory is 16g (`--shm-size=16g`); a smaller `/dev/shm` ends in "Bus error" or NCCL failures.
 - NIM picks a profile for the detected GPUs. Override with `NIM_MODEL_PROFILE` (the `model_profile`
-  input). To see the profiles, ask the user to list them with the engine image's
+  input). To see the profiles of a catalog image, ask the user to list them with the engine image's
   `list-model-profiles` command, or use the read-only form the guard allows: `docker run --rm
-  --gpus all -e NGC_API_KEY IMAGE list-model-profiles` with no `-d`, `-p` or extra mounts.
-- Model-free images (`nvcr.io/nim/nvidia/model-free-nim`) need `NIM_MODEL_PATH`: `hf://`,
-  `ngc://`, `s3://`, `gs://` or `modelscope://` (or an absolute local folder). Gated Hugging Face
-  models also need `HF_TOKEN` (set `pass_hf_token=true`, token exported by the user). S3 needs the
-  `AWS_*` variables, GCS needs `GOOGLE_APPLICATION_CREDENTIALS`.
+  --gpus all -e NGC_API_KEY IMAGE list-model-profiles` with no `-d`, `-p` or extra mounts. A
+  model-free image is different: its listing needs the model source and the user's token, so use
+  `profiles.py command` (`references/model-free.md`); the guard denies the hand-typed form.
+- Model-free images (`nvcr.io/nim/nvidia/vllm-model-free-nim`) need `NIM_MODEL_PATH`: `hf://`,
+  `ngc://` or an absolute local folder (`s3://`, `gs://` and `modelscope://` need variables this
+  skill cannot pass: it refuses them). Gated Hugging Face models also need `HF_TOKEN` (set
+  `pass_hf_token=true`, token exported by the user). The image has no HEALTHCHECK: Docker's health
+  column says nothing, readiness is the HTTP answer. Pin it by profile name; see
+  `references/model-free.md`.
 - `NIM_PASSTHROUGH_ARGS` replaces the value baked into the image; it does not append. Do not set it
   through `env`. For extra engine flags use `customArgs` on Helm or `spec.args` on the Operator
   (`references/kubernetes.md`).
@@ -69,7 +91,8 @@ model-free image also needs `model_path`. Values the user did not give are recor
 
 ## Before the start
 `validate.py` checks: Docker answers, an NVIDIA runtime exists, the host port is free and no
-container has the same name. A busy port or name is a question for the user, not something to
+container has the same name; for a local model folder also that it exists, holds `config.json` and
+real files only, and may be mounted. A busy port or name is a question for the user, not something to
 remove or kill.
 
 ## Which container port, and why
