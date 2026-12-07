@@ -133,8 +133,8 @@
   },
   {
     "id": "ngc-weights-auth",
-    "pattern": "Error downloading manifest: Authentication Error",
-    "meaning": "NGC refused the weight download because no valid NGC key reached the container. Seen on a BioNeMo NIM: image 2.7.0 downloaded its weights without a key, image 2.5.0 did not (it exited after a few seconds with an empty cache folder).",
+    "pattern": "Error downloading manifest: (Authentication Error|The requested operation requires an API key)|requires an API key, but none was found",
+    "meaning": "NGC refused the weight download because no valid NGC key reached the container. Seen on a BioNeMo NIM: image 2.7.0 downloaded its weights without a key, image 2.5.0 did not (it exited after a few seconds with an empty cache folder, with 'Authentication Error' on one start and 'requires an API key, but none was found' on another).",
     "fix": "Ask the user to export NGC_API_KEY in the shell that runs the script (by name only, never a value in the chat, a file or a command), then re-render and approve again. Or mount a cache folder that already holds the weights (cache_dir)."
   },
   {
@@ -142,6 +142,6 @@
     "pattern": "registered [0-9]+ alphafold2 pTM models",
     "meaning": "The first start is still preparing its per-model kernels: slow, not a failure. This rule only counts when no error rule matched.",
     "only_if_no_other_match": true,
-    "fix": "No error yet. Check that no other job shares this GPU (nvidia-smi), then keep waiting inside the startup budget (facts.startup_budget_left_min); a slow first start was seen once on a shared GPU and its cold start on an idle GPU is not measured. If the log stops after the 'processor built' lines and the GPU stays busy with flat memory for about 15 minutes on an idle GPU, it is not a slow start: check the host driver against the minimum on the NIM's Prerequisites page first."
+    "fix": "No error yet. Check that no other job shares this GPU (nvidia-smi), then keep waiting inside the startup budget (facts.startup_budget_left_min); a cold start that also downloads the weights was not timed, and image 2.5.0 with the weights in the cache folder was ready in 83 seconds. If the log stops after the 'processor built' lines and the GPU stays busy with flat memory for about 15 minutes on an idle GPU, it is not a slow start: check the host driver against the minimum on the NIM's Prerequisites page first."
   }
 ]

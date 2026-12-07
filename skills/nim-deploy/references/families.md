@@ -81,14 +81,16 @@ A NIM's row is keyed by its NGC repository. Rows (the first start of each row wa
   `cache_mode=world_writable` makes the final folder writable by every local user (`mkdir -m 0777
   -p`, an approval line and a warning); nothing proves a NIM needs it. Never `chmod` an existing
   folder.
-- The OpenFold2 budget is provisional: its first start was not measured on an idle GPU (documented
-  as under 3 minutes; one start shared its GPU with another job). If ready takes long and no error
-  appears, check `nvidia-smi` for another job (triage rule `first-start-still-building`). A wait is
-  `ceil(minutes x 60 / 480)` calls of `verify.py ready`: 6 for 45 minutes. Do not stop at the third.
+- The OpenFold2 budget is provisional: the page says under 3 minutes, and image 2.5.0 was ready in 83
+  seconds with its weights already in the cache folder; a cold download of the weights was not timed.
+  If ready takes long and no error appears, check `nvidia-smi` for another job and the host driver
+  (the list below; triage rule `first-start-still-building`). A wait is `ceil(minutes x 60 / 480)`
+  calls of `verify.py ready`: 6 for 45 minutes. Do not stop at the third.
 - OpenFold2 takes `NGC_API_KEY` as an optional key: it is passed by name only when it is set in the
   shell that runs the script, and a start without it stays allowed. Image 2.7.0 downloaded its
   weights without a key; image 2.5.0 with an empty cache folder and no key exited after about 5
-  seconds with `Error downloading manifest: Authentication Error` (triage rule `ngc-weights-auth`:
+  seconds with `Error downloading manifest: Authentication Error` (on a later start of the same
+  case the text was `... requires an API key, but none was found`; triage rule `ngc-weights-auth`:
   export `NGC_API_KEY` by name, or mount a cache folder that already holds the weights with
   `cache_dir`). With the weights in the cache folder, 2.5.0 was ready in 83 seconds.
 - `/v1/models` is optional here: ready is HTTP 200 on the health route; the smoke result names the

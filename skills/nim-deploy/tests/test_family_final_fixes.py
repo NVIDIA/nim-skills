@@ -170,6 +170,16 @@ def test_a_failing_bionemo_start_is_the_key_problem_not_a_missing_profile(tmp_pa
     assert "sk-" not in json.dumps(rule) and "nvapi-" not in json.dumps(rule)  # a name, never a value
 
 
+def test_the_second_wording_of_the_missing_key_is_the_same_problem(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The same empty-cache start without a key also ended with this wording on a later start."""
+    second = FAILED_START[:-1] + [
+        "Exception: The requested operation requires an API key, but none was found",
+        "ManifestDownloadError: Error downloading manifest: The requested operation requires an API key, but none was found",
+    ]
+    assert triage_ids(tmp_path, capsys, second) == ["ngc-weights-auth"]
+    assert triage_ids(tmp_path, capsys, ["Exception: The requested operation requires an API key, but none was found"]) == ["ngc-weights-auth"]
+
+
 def test_a_healthy_bionemo_start_log_matches_no_error_rule(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert triage_ids(tmp_path, capsys, HEALTHY_START) == []
     assert triage_ids(tmp_path, capsys, [INFO_PROFILE, SELECTED]) == []
