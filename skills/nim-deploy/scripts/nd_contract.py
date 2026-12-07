@@ -299,6 +299,22 @@ NOT_CHECKED_DETAIL = (
 )
 
 
+FIT_REFUSALS = {
+    "incompatible": (
+        "model_does_not_fit",
+        "The NIM's own listing says this profile is incompatible on the GPUs it saw. Ask the "
+        "user: more or larger GPUs, a larger tensor parallel size, a shorter --max-model-len "
+        "(see fit.detail) or another model",
+    ),
+    "not_listed": (
+        "profile_not_listed",
+        "The listing printed profiles but not the pinned name. Pin a name the listing prints "
+        "(set model_profile=NAME), or check that the image tag is the one the name was "
+        "derived for",
+    ),
+}
+
+
 def fit_basis(inputs: dict[str, Any]) -> str:
     """sha256 over what the listing depends on, so a later `set` makes the check stale."""
     import hashlib
@@ -308,6 +324,7 @@ def fit_basis(inputs: dict[str, Any]) -> str:
         key: inputs.get(key)
         for key in ("image", "model_path", "model_profile", "extra_args", "gpus")
     }
+    basis["env"] = merged_env(inputs)  # NIM_MAX_MODEL_LEN and the like change what the NIM loads
     return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode()).hexdigest()
 
 

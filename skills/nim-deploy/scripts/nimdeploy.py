@@ -417,6 +417,11 @@ def cmd_approve(args: argparse.Namespace) -> None:
     wrong_state(state, "approve")
     docs_gate(state)
     facts = summary_or_fail(state)
+    # a listing that says the model does not fit is a refusal here, whatever state it left the run in
+    fit = nd_contract.fit_view(state)
+    if state["state"] != "rollback" and fit["status"] in nd_contract.FIT_REFUSALS:
+        code, fix = nd_contract.FIT_REFUSALS[fit["status"]]
+        refuse(state["state"], code, str(fit.get("detail")), fix, nd.EXIT_PRECONDITION)
     if args.token != facts["token"]:
         show = ne.script(f"nimdeploy.py approval-summary {args.run}")
         fix = f"Run {show}, show it to the user and use the token they send"

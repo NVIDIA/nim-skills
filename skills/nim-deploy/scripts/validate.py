@@ -268,20 +268,9 @@ def model_free_errors(state: dict[str, Any], inputs: dict[str, Any]) -> Errors:
             f"{run} skip_fit_listing=yes, render again"
         )
         return [nd.error("fit_listing_required", message, fix)]
-    if fit["status"] == "incompatible":
-        fix = (
-            "The NIM's own listing says this profile is incompatible on the GPUs it saw. Ask the "
-            "user: more or larger GPUs, a larger tensor parallel size, a shorter --max-model-len "
-            "(see fit.detail) or another model"
-        )
-        return [nd.error("model_does_not_fit", str(fit.get("detail")), fix)]
-    if fit["status"] == "not_listed":
-        fix = (
-            "The listing printed profiles but not the pinned name. Pin a name the listing prints "
-            "(set model_profile=NAME), or check that the image tag is the one the name was "
-            "derived for"
-        )
-        return [nd.error("profile_not_listed", str(fit.get("detail")), fix)]
+    if fit["status"] in nd_contract.FIT_REFUSALS:
+        code, fix = nd_contract.FIT_REFUSALS[fit["status"]]
+        return [nd.error(code, str(fit.get("detail")), fix)]
     return []
 
 
