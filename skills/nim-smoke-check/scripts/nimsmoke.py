@@ -4,15 +4,19 @@
 
 """nim-smoke-check: check that a running NIM serves the features its docs promise.
 
-  run       reach the NIM (--url, --docker NAME or --k8s KIND/NAME), identify the model, match
-            its record in scripts/model_features.json, plan the checks and run them; write
-            results.json, report.md and evidence/ in a private --out folder
-  features  offline: the record that matches a model, image or family, how it matched, and
-            the plan of every check with its reason and sources
+  run       reach the NIM (--url, --docker NAME or --k8s KIND/NAME), identify the model and its
+            kind (llm, vlm, embedding, reranking, bionemo or other), match its record in
+            scripts/model_features.json or scripts/family_features.json, plan the checks and
+            run them; write results.json, report.md and evidence/ in a private --out folder
+  features  offline: the record that matches a model, image or family, its kind, how they
+            matched, and the plan of every check with its reason and sources
   report    print the summary of a finished run again, from its results.json
 
-Read-only: GET on the health, model, version and metadata routes and POST on
-/v1/chat/completions of the URL the user names, nothing else; no redirect is followed. On
+Read-only: GET on the health, model, version and metadata routes (and /openapi.json, once, when
+the kind of the NIM is not known) and POST on /v1/chat/completions of the URL the user names, or,
+for an embedding, reranking or BioNeMo NIM, on /v1/embeddings, /v1/ranking or the one documented
+route of its record, nothing else; no redirect is followed. A NIM known not to serve chat never
+gets a chat request, and one of unknown kind at most one (wrong_route). On
 Kubernetes and Docker only read-only kubectl and docker commands run (references/access.md),
 and the script owns its kubectl port-forward and stops it. A key is read only from the variable
 named with --api-key-env (NVIDIA_API_KEY for https://integrate.api.nvidia.com; plain http to it
@@ -66,6 +70,15 @@ EXIT_INTERRUPTED = 130  # 128 + SIGINT, as a shell reports a run stopped with Ct
 UNREACHABLE = ("endpoint_unreachable", "timeout")
 # health reasons that end a run with --wait-ready: the NIM still says it is not ready (or live)
 NOT_READY = ("not_ready", "not_live")
+# how the kind of the target was found, as the report header says it
+KIND_HOW = {
+    "user": "from --kind",
+    "record": "from the record",
+    "name": "from the image name or the served id",
+    "probe": "from a probe of the endpoint",
+    "default": "assumed: nothing says otherwise",
+}
+OPENAPI_PATHS = 200  # at most this many routes of GET /openapi.json are read
 # the tier B signals of the parser flags a deployment runs with (nsc_features.tier_b)
 IN_EFFECT = ("effective", "tools_in_deployment", "reasoning_parser_in_deployment")
 SLOW_DOC = (
@@ -74,6 +87,11 @@ SLOW_DOC = (
 )
 # reasons of a check whose requests a lost port-forward can explain: kubectl is then waited for
 FORWARD_LOSS = ("endpoint_unreachable", "connection_lost", "timeout", "health_timeout")
+WRONG_ROUTE_STOP = (
+    "{check} got HTTP 404 or 405 on its route (wrong_route): this NIM does not serve it, so the "
+    "kind of NIM may be wrong, and these checks were not sent: {rest}. Rerun with --kind "
+    "(llm, vlm, embedding, reranking or bionemo) when you know it."
+)
 FORWARD_LOST = (
     "The port-forward stopped during this check (kubectl exited), so its requests got no "
     "answer through it."
@@ -119,6 +137,29 @@ def fail(exc: nsc.ScriptError, facts: Mapping[str, Any] | None = None) -> NoRetu
 
 def bad_input(message: str, fix: str) -> nsc.ScriptError:
     return nsc.ScriptError("bad_input", message, fix, nsc.EXIT_INPUT)
+
+
+def hosted_kind_refused(kind: str | None) -> None:
+    """bad_input for a kind that does not serve chat on the hosted API: the routes of the
+    embedding, reranking and BioNeMo NIMs there are not verified, and the key would go to a
+    rate-limited public service."""
+    if kind not in (None, "llm", "vlm"):
+        raise bad_input(
+            f"the hosted API cannot be checked as a NIM of kind {kind}: this skill's requests "
+            "for that kind are those of a NIM you run, and the routes on the hosted API are not "
+            "verified",
+            "Check a NIM you run yourself (--url of it, --docker or --k8s) with --kind, or leave "
+            "--kind out to check the hosted chat model")
+
+
+def kind_conflict(user: str, record_kind: str, record: str | None) -> nsc.ScriptError:
+    return nsc.ScriptError(
+        "kind_conflict",
+        f"--kind {user} contradicts the record of this NIM ({record or 'the match'}), which is "
+        f"{record_kind}",
+        f"Drop --kind, or pass --kind {record_kind}: the image or record says {record_kind}",
+        nsc.EXIT_INPUT,
+    )
 
 
 def split_list(values: list[str] | None) -> list[str] | None:
@@ -299,6 +340,8 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
         hosted = nsa.from_url(args.url, args.health_url).place == "hosted"
     elif args.health_url is not None:
         nsa.from_url(args.health_url)
+    if hosted:
+        hosted_kind_refused(args.kind)
     tls = nsc.Tls(args.ca_file, args.client_cert, args.client_key)
     tls.context()  # a file that cannot be loaded is bad_input now, not a failed request later
     if args.concurrency is not None:
@@ -311,7 +354,11 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
     # --timeout given: every chat request gets that budget, up or down from the formula
     timeout = None if args.timeout is None else seconds(args.timeout, "--timeout", 1.0)
     wait = seconds(args.wait_ready, "--wait-ready", 0.0)
-    checks = nf.select_checks(split_list(args.checks), split_list(args.skip), args.extended)
+    listed, skipped = split_list(args.checks), split_list(args.skip)
+    # the kind is not known yet unless --kind says it: then a check of any kind is accepted, and
+    # probe_and_plan chooses again once the kind is
+    checks = nf.select_checks(listed, skipped, args.extended, kind=args.kind,
+                              any_kind=args.kind is None)
     if wait > 0 and "health" not in checks:
         raise bad_input("--wait-ready polls the health check, which --checks or --skip leave out",
                         "Keep health in the checks, or leave out --wait-ready")
@@ -336,8 +383,9 @@ def validate(args: argparse.Namespace) -> dict[str, Any]:
     else:
         check_default_out()
     return {"tls": tls, "timeout": timeout, "wait": wait, "checks": checks,
-            "documented": documented, "switches": switches, "table": table, "out": out,
-            "hosted": hosted}
+            "listed": listed, "skipped": skipped,
+            "documented": documented, "switches": switches, "table": table,
+            "family_table": nf.load_family_table(), "out": out, "hosted": hosted}
 
 
 def open_access(args: argparse.Namespace) -> tuple[nsa.Access, nsa.PortForward | None]:
@@ -545,6 +593,9 @@ def report_markdown(doc: Mapping[str, Any]) -> str:
         f"# nim-smoke-check: {md_text(doc.get('model') or 'unknown model')} at "
         f"{md_text(doc.get('url'))}",
         "",
+        *([f"Kind: {md_text(target['kind'])} "
+           f"({md_text(KIND_HOW.get(str(target.get('kind_how')), target.get('kind_how')))})",
+           ""] if target.get("kind") else []),
         " · ".join([
             f"Run {md_text(doc.get('created'))}",
             f"NIM {md_text(target.get('version') or 'unknown')}",
@@ -817,6 +868,49 @@ class Run:
         self.follow_forward()
         return nc.check_health(self.ep, self.ev, None, wait=wait).as_dict()
 
+    def openapi_paths(self) -> list[str]:
+        """The routes of GET /openapi.json, at most OPENAPI_PATHS of them, clipped; empty when
+        the NIM serves none. A best-effort probe, evidence only: the routes can only keep chat
+        checks from being sent to a NIM that has no chat route."""
+        assert self.ep is not None
+        data = probe_get(self.ep, self.ev, "/openapi.json", "openapi")
+        paths = data.get("paths") if isinstance(data, Mapping) else None
+        if not isinstance(paths, Mapping):
+            return []
+        return [nsc.clip(path, 120) for path in list(paths)[:OPENAPI_PATHS]
+                if isinstance(path, str)]
+
+    def resolve_kind(self, image: str | None, chosen: str | None, record: Any,
+                     models: nc.Result) -> tuple[str, str, Any, dict[str, Any], str]:
+        """(kind, how, family record, probes, how the family record matched) of the target,
+        before any POST. The first hit of
+        nf.kind_of: --kind, the kind of the matched record (the chat table or the family table),
+        the image's name or the served id, what the probes show, else llm. When nothing but the
+        default is left, GET /openapi.json is probed once (best effort). --kind that contradicts
+        the kind of the record is kind_conflict (exit 2); a hosted API with a kind that does not
+        serve chat is bad_input."""
+        args = self.args
+        served = chosen or args.model
+        probes: dict[str, Any] = {"models_shape": models.details.get("shape"),
+                                  "openapi_paths": None}
+        family_table = self.inputs["family_table"]
+        frecord, fhow = nf.match_family(family_table, image=image, served_id=served)
+        record_kind = (record or {}).get("kind") or (frecord or {}).get("kind")
+        if nf.kinds_conflict(args.kind, record_kind):
+            raise kind_conflict(args.kind, record_kind, (record or frecord or {}).get("id"))
+        kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
+        if how == "default" and not self.ep.hosted:
+            probes["openapi_paths"] = self.openapi_paths()
+            kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
+        if self.ep.hosted:
+            hosted_kind_refused(kind)
+        if kind in nf.FAMILY_KINDS and (frecord is None or frecord["kind"] != kind):
+            frecord, fhow = nf.match_family(family_table, kind=kind, image=image,
+                                            served_id=served)
+        elif kind not in nf.FAMILY_KINDS:
+            frecord, fhow = None, "none"
+        return kind, how, frecord, probes, fhow
+
     def probe_and_plan(self) -> NoReturn:
         args, ep, access = self.args, self.ep, self.access
         assert ep is not None and access is not None
@@ -828,15 +922,18 @@ class Run:
                 and health.get("status") == nc.FAIL and health.get("reason") in NOT_READY):
             self.stop_not_ready(health)
         self.follow_forward()
-        models, chosen, cards = nc.check_models(ep, args.model, self.ev)
-        self.model = chosen
+        image, image_notes = pick_image(args.image, access.image)
+        # --kind, or a name that says a kind that does not serve chat: /v1/models is read as
+        # that kind's (the model is not needed, or is not the OpenAI list)
+        early, early_how = nf.kind_of(image, user=args.kind)
+        models, chosen, cards = nc.check_models(
+            ep, args.model, self.ev, kind=early if early_how in ("user", "name") else None)
         self.warnings += models.warnings
         card = next((c for c in cards if c.get("id") == chosen), None)
         version = metadata = None
         if not ep.hosted:
             version = probe_get(ep, self.ev, "/v1/version", "version")
             metadata = probe_get(ep, self.ev, "/v1/metadata", "metadata")
-        image, image_notes = pick_image(args.image, access.image)
         profile = profile_of(metadata)
         backend = backend_of(card, profile)
         ep.backend = backend
@@ -844,7 +941,10 @@ class Run:
         table = self.inputs["table"]
         root = (card or {}).get("root") if card else None
         root_id = root if isinstance(root, str) else None
-        record, how = nf.match(table, image=image, served_id=chosen, root=root_id,
+        # a NIM with no model list to read (--kind bionemo) is matched by the --model the user gave
+        named = chosen if chosen is not None or early in nf.CHAT_KINDS or early_how not in (
+            "user", "name") else args.model
+        record, how = nf.match(table, image=image, served_id=named, root=root_id,
                                family=args.family)
         if args.family is not None:  # another family's verdicts on an unrelated model
             mismatch = nf.family_warning(table, args.family, image=image, served_id=chosen,
@@ -852,42 +952,77 @@ class Run:
             if mismatch:
                 self.warnings.append(mismatch)
                 nsc.log(f"nim-smoke-check: warning: {mismatch}")
-        signals = tier_b_signals(access, self.warnings)
+        kind, kind_how, frecord, probes, family_how = self.resolve_kind(image, chosen, record,
+                                                                        models)
+        family = kind in nf.FAMILY_KINDS or kind == "other"
+        served_id = None if kind == "bionemo" else chosen  # what /v1/models named, if anything
+        if kind == "bionemo" or (kind == "other" and chosen is None):
+            chosen = self.family_label(frecord, image, kind)
+            if args.model and kind == "bionemo":
+                self.warnings.append("--model is not sent to a BioNeMo NIM, whose requests carry "
+                                     "no model field; it only helps to find the record.")
+        self.model = chosen
+        # the kind is known now: choose again, so a check of another kind is bad_input
+        selected = nf.select_checks(self.inputs["listed"], self.inputs["skipped"], args.extended,
+                                    kind=kind)
+        # the parser flags of a deployment are about chat; a NIM that serves none needs none
+        signals = nf.tier_b(None, None, None) if family else tier_b_signals(access, self.warnings)
+        self.inputs["checks"] = selected
         plan = nf.decide(
             record, checks=selected, hosted=ep.hosted, documented=self.inputs["documented"],
             switches=self.inputs["switches"], generation=nim_version, backend=backend,
-            profile=profile, signals=signals, table=table, image=image,
+            profile=profile, signals=signals, table=table, image=image, kind=kind,
+            probes=probes, family_record=frecord,
         )
-        plan["warnings"] = list(dict.fromkeys([*image_notes, *plan["warnings"]]))
+        note = nf.FAMILY_KIND_WARNING.get(kind_how) if family else None
+        plan["warnings"] = list(dict.fromkeys([*image_notes, *([note] if note else []),
+                                               *plan["warnings"]]))
         self.plan = plan
         self.warnings += plan["warnings"]
+        ep.route_guard = kind_how == "default"
         self.target = {
             "image": image,
             "resource_id": nf.resource_id(image),
             "model_free": plan["model_free"],
+            "kind": kind,
+            "kind_how": kind_how,
             "version": nim_version,
             "generation": plan["generation"],
             "backend": plan["backend"] or backend,
             "profile": profile,
-            "served_id": chosen,
+            "served_id": served_id,
             "root": root if isinstance(root, str) else None,
             "record": plan["record"],
             "name": plan["name"],
             "status": plan["status"],
-            "how": how,
+            "how": family_how if frecord is not None else how,
             "reviewed": plan["reviewed"],
             "tier_b": {key: signals.get(key) for key in (
                 "image_default_known", "set_in_deployment", "overridden",
                 "tools_on_by_default", "tools_dropped_by_override", "tools_in_deployment",
             )},
         }
+        models_result = models.as_dict()
+        if family:
+            entry = nf.plan_entry(plan, "models")
+            if entry and entry.get("sources"):
+                models_result["sources"] = list(entry["sources"])
         if args.dry_run:
             self.emit_plan(plan)
         if chosen is None:
-            self.results = [r for r in (health, models.as_dict()) if r is not None]
+            self.results = [r for r in (health, models_result) if r is not None]
             self.warnings.append(f"No POST check ran: {models.message}")
             self.finish(stopped=None)
-        self.run_checks(plan, health, models.as_dict())
+        self.run_checks(plan, health, models_result)
+
+    @staticmethod
+    def family_label(frecord: Any, image: str | None, kind: str) -> str:
+        """The name a run of a NIM with no served id goes by: its record's id, else the leaf of
+        its image, else the kind. A label, never a request field."""
+        if frecord:
+            return str(frecord["id"])
+        path = nf.image_path(image)
+        return nsc.clip(path.rsplit("/", 1)[-1], 64) if path else kind
 
     def stop_not_ready(self, health: dict[str, Any]) -> NoReturn:
         """--wait-ready ended and the NIM still answers that it is not ready (or not live): no
@@ -956,6 +1091,15 @@ class Run:
             self.results.append(result.as_dict())
             if not testing or result.attempts == 0:
                 continue
+            if result.status == nc.FAIL and result.reason == "wrong_route":
+                # the NIM does not serve this route: the checks after it would get the same
+                # answer, so they are not sent (the kind may be wrong)
+                after = [e["check"] for e in plan["checks"][plan["checks"].index(entry) + 1:]
+                         if e.get("decision") == "test"]
+                not_run += after
+                self.warnings.append(WRONG_ROUTE_STOP.format(
+                    check=check, rest=", ".join(after) or "none"))
+                break
             if self.settle_forward(self.results[-1]):
                 # kubectl exited: the forward was lost, not the NIM's answer. The next check
                 # restarts it, and its POST counts as the first
@@ -1163,20 +1307,50 @@ def feature_summary(record: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def family_summary(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What the features command shows of a record of the family table: the documented request
+    and what the answer must hold, with the sources."""
+    return {
+        "id": record.get("id"),
+        "kind": record.get("kind"),
+        "name": record.get("name"),
+        "verified": record.get("verified"),
+        "path": record.get("path"),
+        "timeout_s": record.get("timeout_s"),
+        "request": record.get("request"),
+        "expect": record.get("expect"),
+        "dimensions": record.get("dimensions") or None,
+        "sources": urls_of(record.get("sources")),
+    }
+
+
 def cmd_features(args: argparse.Namespace) -> None:
     try:
-        if not (args.model or args.image or args.family):
-            raise bad_input("features needs --model, --image or --family",
-                            "Pass the served model id, the image or a family id")
+        if not (args.model or args.image or args.family or args.kind):
+            raise bad_input("features needs --model, --image, --family or --kind",
+                            "Pass the served model id, the image, a family id or a kind")
         if args.image is not None and not nsa.IMAGE_REF.fullmatch(args.image):
             raise bad_input("--image is not an image reference",
                             "Pass the image as nvcr.io/nim/TEAM/REPO:TAG")
         table = nf.load_table()
+        family_table = nf.load_family_table()
         record, how = nf.match(table, image=args.image, served_id=args.model,
                                family=args.family)
+        frecord, family_how = nf.match_family(family_table, image=args.image,
+                                              served_id=args.model)
+        record_kind = (record or {}).get("kind") or (frecord or {}).get("kind")
+        if nf.kinds_conflict(args.kind, record_kind):
+            raise kind_conflict(args.kind, record_kind, (record or frecord or {}).get("id"))
+        kind, kind_how = nf.kind_of(args.image, args.model, record_kind, args.kind)
+        if kind in nf.FAMILY_KINDS and (frecord is None or frecord["kind"] != kind):
+            frecord, family_how = nf.match_family(family_table, kind=kind, image=args.image,
+                                                  served_id=args.model)
+        elif kind not in nf.FAMILY_KINDS:
+            frecord, family_how = None, "none"
         version = args.version or nf.image_tag(args.image)
-        plan = nf.decide(record, checks=nf.CHECKS, generation=version, backend=args.backend,
-                         table=table, image=args.image)
+        plan = nf.decide(record, checks=nf.plan_checks(kind), generation=version,
+                         backend=args.backend, table=table, image=args.image, kind=kind,
+                         family_record=frecord)
     except nsc.ScriptError as exc:
         fail(exc)
     warnings = list(plan["warnings"])
@@ -1184,24 +1358,27 @@ def cmd_features(args: argparse.Namespace) -> None:
         mismatch = nf.family_warning(table, args.family, image=args.image, served_id=args.model)
         if mismatch:
             warnings.insert(0, mismatch)
+    found = record is not None or frecord is not None
     facts = {
         "record": plan["record"],
         "name": plan["name"],
         "status": plan["status"],
         "kind": plan["kind"],
-        "how": how,
+        "kind_how": kind_how,
+        "how": family_how if frecord is not None and record is None else how,
         "input": {"model": args.model, "image": args.image, "family": args.family,
-                  "resource_id": nf.resource_id(args.image),
+                  "kind": args.kind, "resource_id": nf.resource_id(args.image),
                   "model_free": plan["model_free"], "version": version},
         "generation": plan["generation"],
         "reviewed": plan["reviewed"],
         "docs": table.get("docs", {}),
         "features": feature_summary(record) if record else {},
+        "family_record": family_summary(frecord) if frecord else None,
         "server_switches": (record or {}).get("server_switches") or {},
         "plan": plan_view(plan),
         "warnings": warnings,
     }
-    nsc.emit(True, "matched" if record else "no_record", "done", facts)
+    nsc.emit(True, "matched" if found else "no_record", "done", facts)
 
 
 # --- report -------------------------------------------------------------------------------------
@@ -1284,6 +1461,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--image", metavar="IMAGE",
                      help="the image the NIM runs, when the target does not show it")
     run.add_argument("--family", metavar="ID", help="a family id of scripts/model_features.json")
+    run.add_argument("--kind", choices=nf.KINDS, metavar="KIND",
+                     help="the kind of the NIM when it cannot be told from its record, image or "
+                     f"served id: {', '.join(nf.KINDS)} (a NIM of kind embedding, reranking or "
+                     "bionemo never gets a chat request)")
     run.add_argument("--api-key-env", metavar="NAME",
                      help="the NAME of the environment variable that holds the key, never the "
                      "key itself")
@@ -1336,6 +1517,8 @@ def build_parser() -> argparse.ArgumentParser:
     features.add_argument("--model", metavar="ID", help="a served model id")
     features.add_argument("--image", metavar="IMAGE", help="an image reference")
     features.add_argument("--family", metavar="ID", help="a family id")
+    features.add_argument("--kind", choices=nf.KINDS, metavar="KIND",
+                          help=f"the kind of the NIM: {', '.join(nf.KINDS)}")
     features.add_argument("--version", metavar="VERSION",
                           help="the NIM version (default: the image tag)")
     features.add_argument("--backend", choices=("vllm", "sglang"), help="the backend")

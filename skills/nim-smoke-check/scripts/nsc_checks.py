@@ -11,6 +11,9 @@
   check_json_schema, check_image (with its text-only twin), check_concurrency
                       POST /v1/chat/completions, with the request settings of the plan entry
                       (nsc_features.decide: switch, sampling, max_tokens, mode)
+  the checks of the non-chat kinds (nsc_family_checks.py, found by run_check through
+  family_check_functions): POST /v1/embeddings, POST /v1/ranking and the one route of a
+  BioNeMo record, each with the documented request of its record (family_features.json)
 
 Each check returns a Result: status pass, fail or not_applicable; a reason code
 (references/checks.md); a short message, never a full prompt or answer; the evidence files; the
@@ -24,9 +27,12 @@ response (text cut to 2,000 characters with the full length recorded; a raw even
 The pure parsers (parse_sse, split_reasoning, join_stream, validate_schema, validate_tool_call,
 control_tokens, png_solid) send nothing and read no file.
 
-Read-only: GET on the health and model routes and POST on /v1/chat/completions with only the
-allow-listed request fields (REQUEST_FIELDS); no other route. No redirect is followed. A check
-retries once only where references/checks.md says so, and never after HTTP 429.
+Read-only: GET on the health and model routes (and /openapi.json, once, for a NIM of unknown
+kind) and POST on /v1/chat/completions with only the allow-listed request fields
+(REQUEST_FIELDS), or, for a NIM that does not serve chat, on /v1/embeddings, /v1/ranking or the
+documented route of a BioNeMo record with the fields of that route (check_request_fields); no
+other route. No redirect is followed. A check retries once only where references/checks.md says
+so, and never after HTTP 429.
 Stdlib only. Run directly, it prints a notice: it has no command of its own.
 Exit codes: 0 ok, 2 bad input.
 """
@@ -54,6 +60,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nsc_common as nsc
+import nsc_families as nfam
 import nsc_features as nf
 
 PASS, FAIL, NOT_APPLICABLE = "pass", "fail", "not_applicable"
@@ -74,6 +81,9 @@ HOSTED_CONCURRENCY = 4  # the hosted API's rate limits: the concurrency check st
 RETRY_TOKEN_CAP = 16384
 MIN_REASONING_CHARS = 8
 HEALTH_POLL = 5.0  # seconds between readiness probes with --wait-ready
+FAMILY_TIMEOUT_CAP = 420.0  # the most seconds a request of a non-chat kind may take
+LIST_HEAD = 8  # items of a long list of numbers kept in an evidence file
+LIST_LONG = 16  # a list of numbers longer than this is cut to LIST_HEAD items
 
 # --- what the checks send ------------------------------------------------------------------------
 
@@ -269,6 +279,27 @@ REASONS: dict[str, str] = {
     "json_only_in_reasoning": "the JSON is in the reasoning, not the answer",
     # image
     "image_ignored": "no more prompt tokens with the image than without it",
+    # embedding, reranking and BioNeMo NIMs (references/families.md)
+    "wrong_route": "HTTP 404 or 405 on the route of this kind: the NIM does not serve it, so "
+                   "the kind may be wrong; never retried",
+    "empty_embedding": "an embedding that is empty, or not a list of finite numbers",
+    "dimension_mismatch": "the embedding has another length than the documented dimension",
+    "batch_mismatch": "the number, the index order or the length of the items differs from the "
+                      "request",
+    "retrieval_sanity_failed": "the passage that answers the query was not closer to it than the "
+                               "unrelated one in 2 of 3 examples",
+    "ranking_invalid": "a ranking with a repeated, missing or out of range index, a wrong count "
+                       "or a logit that is not a finite number",
+    "ranking_order_wrong": "the passage that answers the query was not first in 2 of 3 examples",
+    "prediction_failed": "HTTP 200 with a failure marker (status failed, an error, or an ok "
+                         "field with another value)",
+    "prediction_empty": "a field the documented answer holds is missing or empty",
+    "prediction_timeout": "no answer within the record's timeout; never retried",
+    # the plan reasons of a NIM that does not serve chat
+    "not_chat_nim": "this NIM does not serve chat: no chat request is sent (n/a)",
+    "not_this_kind": "the check does not belong to this kind of NIM (n/a)",
+    "no_family_record": "no record documents a request for this NIM (n/a)",
+    "bio_long_running": "a prediction can take minutes, so four at once would be a load (n/a)",
 }
 
 # Fail reasons about reaching the endpoint, not about how the model answered: a known issue of
@@ -316,7 +347,17 @@ NA_MESSAGES: dict[str, str] = {
     "health_route_not_served": "The endpoint serves no health route.",
     "health_port_not_reached": "The health routes moved to NIM_HEALTH_PORT, which this run "
                                "cannot reach; pass --health-url to check them.",
+    "not_chat_nim": "This NIM does not serve a chat API (its kind is embedding, reranking or "
+                    "bionemo), so no chat request is sent.",
+    "not_this_kind": "This check does not belong to this kind of NIM.",
+    "no_family_record": "No record documents a request for this NIM, so none is sent. Ask the "
+                        "user for the page that documents one request of this NIM.",
+    "bio_long_running": "A prediction can take seconds to minutes, so four at once would be a "
+                        "load test, which is nim-benchmark's job.",
 }
+# What `models` says for a NIM whose model list is not the OpenAI one (nothing is judged).
+MODELS_EVIDENCE_ONLY = ("GET /v1/models was kept as evidence only: this kind of NIM has no "
+                        "documented OpenAI model list, so it is not judged.")
 
 # The same reason on a model-free NIM: no model-specific default exists, the parser is an argument.
 MODEL_FREE_NOT_ENABLED = ("This is a model-free NIM: the parser this check needs is a server "
@@ -343,6 +384,9 @@ class Endpoint:
     run_id: part of the X-Request-Id of every request, nsc-<run_id>-<check>-<n>.
     backend: "vllm" or "sglang" when known (only the wording of some messages).
     port_forward: the URL is a kubectl port-forward, which sends every request to one pod.
+    route_guard: the kind of the NIM is only a guess (nothing but the default told it): a chat
+    request that gets HTTP 404 or 405 then fails as wrong_route, and the run sends no other
+    chat request.
     """
 
     base: str
@@ -356,6 +400,7 @@ class Endpoint:
     backend: str | None = None
     port_forward: bool = False
     timeout: float | None = None
+    route_guard: bool = False
 
     def url(self, path: str) -> str:
         return self.base.rstrip("/") + path
@@ -428,6 +473,15 @@ def request_timeout(ep: Endpoint, max_tokens: int | None = None) -> float:
     return max(wanted, 0.001)
 
 
+def family_timeout(ep: Endpoint, seconds: float) -> float:
+    """The seconds a request of a non-chat kind may take: the user's --timeout when given, else
+    `seconds` (30 for embedding and reranking, the record's timeout_s for BioNeMo), at most
+    FAMILY_TIMEOUT_CAP."""
+    wanted = float(ep.timeout) if ep.timeout is not None else min(float(seconds),
+                                                                   FAMILY_TIMEOUT_CAP)
+    return max(wanted, 0.001)
+
+
 # --- evidence ------------------------------------------------------------------------------------
 
 
@@ -472,7 +526,7 @@ def evidence_record(
     (JSON, text, or a raw event stream cut to RAW_LIMIT bytes); finish_reason and usage; and
     `parsed`, what the check read from it. Text longer than TEXT_LIMIT characters is cut; `cut`
     maps the path of each cut field to its full length (bytes for response_raw)."""
-    cuts: dict[str, int] = {}
+    cuts: dict[str, Any] = {}
     record: dict[str, Any] = {
         "check": check,
         "attempt": int(attempt),
@@ -521,7 +575,7 @@ def evidence_record(
     return record
 
 
-def _request_view(request: Mapping[str, Any] | None, cuts: dict[str, int]) -> dict[str, Any]:
+def _request_view(request: Mapping[str, Any] | None, cuts: dict[str, Any]) -> dict[str, Any]:
     request = request or {}
     headers = {}
     for name, value in (request.get("headers") or {}).items():
@@ -569,10 +623,18 @@ def redact_images(value: Any, depth: int = 0) -> Any:
     return value
 
 
-def _cut(value: Any, path: str, cuts: dict[str, int], depth: int = 0) -> Any:
+def _numeric_list(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and all(
+        isinstance(item, (int, float)) and not isinstance(item, bool) for item in value
+    )
+
+
+def _cut(value: Any, path: str, cuts: dict[str, Any], depth: int = 0) -> Any:
     """A copy with every string longer than TEXT_LIMIT masked (nsc.SCRUBBER), then cut;
     cuts[path] = its full length. Masking first: a cut never keeps the first part of a key.
-    A list or object nested deeper than nsc.MAX_WALK_DEPTH levels becomes the text nsc.NESTED."""
+    A list of numbers longer than LIST_LONG (an embedding of 2048 floats) keeps its first
+    LIST_HEAD items, and cuts[path] = {"length": N}. A list or object nested deeper than
+    nsc.MAX_WALK_DEPTH levels becomes the text nsc.NESTED."""
     if isinstance(value, (Mapping, list, tuple)) and depth >= nsc.MAX_WALK_DEPTH:
         return nsc.NESTED
     if isinstance(value, str):
@@ -586,6 +648,9 @@ def _cut(value: Any, path: str, cuts: dict[str, int], depth: int = 0) -> Any:
     if isinstance(value, Mapping):
         return {key: _cut(item, f"{path}.{key}", cuts, depth + 1) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
+        if len(value) > LIST_LONG and _numeric_list(value):
+            cuts[path] = {"length": len(value)}
+            return list(value[:LIST_HEAD])
         return [_cut(item, f"{path}[{index}]", cuts, depth + 1)
                 for index, item in enumerate(value)]
     return value
@@ -1042,10 +1107,24 @@ def data_url(data: bytes, media_type: str = "image/png") -> str:
 # --- requests ------------------------------------------------------------------------------------
 
 
-def check_request_fields(body: Mapping[str, Any]) -> None:
-    """ValueError when a body holds a field outside REQUEST_FIELDS, chat_template inside
-    chat_template_kwargs, or parallel_tool_calls other than true. A programming error: the
-    checks build every body themselves."""
+def check_request_fields(body: Mapping[str, Any], route: str = CHAT_PATH,
+                         allowed: Iterable[str] | None = None) -> None:
+    """ValueError when a body holds a field outside the allow-list of its route. For the chat
+    route that is REQUEST_FIELDS, with no chat_template inside chat_template_kwargs and
+    parallel_tool_calls only true. For /v1/embeddings and /v1/ranking it is
+    nsc_families.FAMILY_FIELDS; for a BioNeMo route it is `allowed`, the top-level keys of the
+    record's documented body; a route with no list is refused. Never `user`, `longest_edge`
+    and the like on a family route. A programming error: the checks build every body
+    themselves."""
+    if route != CHAT_PATH:
+        fields = nfam.FAMILY_FIELDS.get(route) or (frozenset(allowed) if allowed else None)
+        if fields is None:
+            raise ValueError(f"no request allow-list for the route {route}")
+        unknown = sorted((set(body) - fields) | (set(body) & nfam.NEVER_SEND))
+        if unknown:
+            raise ValueError(f"request fields outside the allow-list of {route}: "
+                             f"{', '.join(unknown)}")
+        return
     unknown = sorted(set(body) - REQUEST_FIELDS)
     if unknown:
         raise ValueError(f"request fields outside the allow-list: {', '.join(unknown)}")
@@ -1211,6 +1290,11 @@ def _status_failure(
         return "rate_limited", (
             "HTTP 429: the endpoint's rate limit (the gateway's, not the model's); not retried"
         )
+    if ep.route_guard and res.status in (404, 405):
+        return "wrong_route", (
+            f"HTTP {res.status}: the NIM does not serve chat; its kind may be another one "
+            "(pass --kind)"
+        )
     return "http_error", f"HTTP {res.status}: {detail}"
 
 
@@ -1364,15 +1448,26 @@ class _Session:
         role: str = "attempt",
         number: int | None = None,
         count: bool = True,
+        path: str = CHAT_PATH,
+        allowed: Iterable[str] | None = None,
+        timeout: float | None = None,
+        keep_body: bool = True,
     ) -> _Exchange:
-        """Send one chat request (an event stream when body["stream"]), keep its evidence;
-        `count` adds it to the check's attempts."""
-        check_request_fields(body)
+        """Send one request (an event stream when body["stream"]) to `path` (the chat route
+        unless a check of a non-chat kind names its own), keep its evidence; `count` adds it
+        to the check's attempts. This is the one sender of a POST of this skill: every body
+        passes check_request_fields for its route (`allowed`: the fields of a BioNeMo body).
+        `timeout`: the seconds a non-chat request may take (family_timeout). `keep_body` False
+        keeps only the SHA-256, the size and the field names of the body in the evidence file."""
+        check_request_fields(body, path, allowed)
         number = number or self.number()
         stream = body.get("stream") is True
-        url = self.ep.url(CHAT_PATH)
+        url = self.ep.url(path)
         headers = self.headers(number, url)
-        timeout = request_timeout(self.ep, body.get("max_tokens") or 0)
+        if timeout is None:
+            timeout = request_timeout(self.ep, body.get("max_tokens") or 0)
+        else:
+            timeout = family_timeout(self.ep, timeout)
         loopback = self.ep.loopback_for(url)
         if stream:
             res = nsc.request_stream(url, body, headers=headers, timeout=timeout,
@@ -1387,7 +1482,12 @@ class _Session:
             "Content-Type": "application/json",
             **headers,
         }
-        request = {"method": "POST", "url": url, "headers": sent, "body": body}
+        shown: Any = body
+        if not keep_body:
+            raw = json.dumps(body, sort_keys=True).encode()
+            shown = {"omitted": "request body", "sha256": hashlib.sha256(raw).hexdigest(),
+                     "bytes": len(raw), "keys": sorted(body)}
+        request = {"method": "POST", "url": url, "headers": sent, "body": shown}
         ex.evidence = self.save(number, request, res, self.parsed(ex))
         if count:
             with self.lock:
@@ -1461,6 +1561,8 @@ class _Session:
         message = NA_MESSAGES.get(reason, f"Not applicable: {reason}.")
         if reason == "not_enabled_in_deployment" and self.entry.get("model_free"):
             message = MODEL_FREE_NOT_ENABLED
+        if isinstance(self.entry.get("message"), str) and self.entry["message"]:
+            message = self.entry["message"]
         return self.result(NOT_APPLICABLE, reason, message, hint=self.entry.get("hint"))
 
 
@@ -1595,11 +1697,32 @@ def _card(item: Mapping[str, Any]) -> dict[str, Any]:
     return {key: item.get(key) for key in ("id", "root", "parent", "owned_by", "max_model_len")}
 
 
+def _models_shape(res: nsc.HttpResult) -> str | None:
+    """"data" for an OpenAI model list, "available_models" for the list a GenMol-style NIM
+    gives (not an OpenAI one), None for anything else (also a body that is not JSON)."""
+    data = res.json_body() if res.status == 200 else None
+    if isinstance(data, Mapping):
+        if isinstance(data.get("data"), list):
+            return "data"
+        if isinstance(data.get("available_models"), list):
+            return "available_models"
+    return None
+
+
+def _models_evidence_only(s: _Session, res: nsc.HttpResult) -> tuple[Result, None, list]:
+    """The models result of a NIM with no OpenAI model list: the GET is kept as evidence, nothing
+    is judged (not_applicable), and no model is chosen."""
+    return s.result(NOT_APPLICABLE, "not_this_kind", MODELS_EVIDENCE_ONLY,
+                    details={"status": res.status, "shape": _models_shape(res)},
+                    latency_ms=res.elapsed_ms), None, []
+
+
 def check_models(
     ep: Endpoint,
     requested: str | None,
     ev: Evidence | None = None,
     plan_entry: Mapping[str, Any] | None = None,
+    kind: str | None = None,
 ) -> tuple[Result, str | None, list[dict[str, Any]]]:
     """GET /v1/models (hosted, with a requested id: GET /v1/models/ID, which needs no key) and
     choose the model the other checks test: the requested id when it is served; with no
@@ -1607,6 +1730,13 @@ def check_models(
     base as parent). A requested id that is not served fails with model_not_served (the served
     ids in the message): another model is never tested in its place. A card whose id is not
     text is left out with a warning; when no card has a text id, bad_response_shape.
+
+    `kind` is the kind the caller already knows (--kind, or the image's name): bionemo and other
+    take no model id from this route. For bionemo the GET is evidence only, never judged
+    (not_applicable); for other it is judged when the list is an OpenAI one (no model is
+    required) and evidence only otherwise. With no kind a list in the available_models shape is
+    evidence only too (it is no chat NIM's: the caller reads details["shape"]); no other check
+    changes.
 
     Returns (result, chosen id or None, cards: id, root, parent, owned_by, max_model_len).
     chosen is None when nothing can be tested (model_not_served, model_end_of_life, or a failed
@@ -1633,6 +1763,8 @@ def check_models(
         )
     if found:
         return s.result(FAIL, found[0], found[1], latency_ms=res.elapsed_ms), requested, []
+    if kind == "bionemo" or (kind == "other" and _models_shape(res) != "data"):
+        return _models_evidence_only(s, res)
     if res.status != 200:
         reason, message = _status_failure(res, ep)
         if hosted_one and res.status == 404:
@@ -1657,6 +1789,8 @@ def check_models(
                         details={"chosen": requested, "card": cards[0]},
                         latency_ms=res.elapsed_ms), requested, cards
     items = data.get("data") if isinstance(data, Mapping) else None
+    if kind is None and _models_shape(res) == "available_models":
+        return _models_evidence_only(s, res)
     if not isinstance(items, list):
         message = 'the body has no "data" list of models'
         return s.result(FAIL, "bad_response_shape", message,
@@ -1675,6 +1809,8 @@ def check_models(
     ids = [card["id"] for card in cards]
     base = [card["id"] for card in cards if card.get("parent") in (None, "")]
     s.details = {"served": ids[:50], "base_models": base[:50]}
+    if not ids and kind == "other":
+        return _models_evidence_only(s, res)
     if not ids:
         raise nsc.ScriptError(
             "no_models",
@@ -1693,6 +1829,8 @@ def check_models(
                         f"serves {', '.join(ids[:20])}", latency_ms=res.elapsed_ms), None, cards
     elif len(base) == 1:
         chosen = base[0]
+    elif kind == "other":
+        chosen = None  # no request names a model: nothing needs one
     else:
         shown = ", ".join((base or ids)[:20])
         raise nsc.ScriptError(
@@ -1704,7 +1842,8 @@ def check_models(
             {"served_models": ids[:50], "base_models": base[:50]},
         )
     card = next((card for card in cards if card["id"] == chosen), None)
-    return s.result(PASS, OK, f"{chosen} is served", details={"chosen": chosen, "card": card},
+    served = f"{chosen} is served" if chosen else f"/v1/models lists {len(ids)} model(s)"
+    return s.result(PASS, OK, served, details={"chosen": chosen, "card": card},
                     latency_ms=res.elapsed_ms), chosen, cards
 
 
@@ -2575,6 +2714,19 @@ CHECK_FUNCTIONS: dict[str, Callable[..., Result]] = {
 }
 
 
+FAMILY_CHECK_FUNCTIONS: dict[str, Callable[..., Result]] = {}
+
+
+def family_check_functions() -> dict[str, Callable[..., Result]]:
+    """The checks of the non-chat kinds (nsc_family_checks.FUNCTIONS), put in
+    FAMILY_CHECK_FUNCTIONS on first use. The module is imported here, not at the top, because it
+    imports this one; nothing registers itself at import time."""
+    if not FAMILY_CHECK_FUNCTIONS:
+        import nsc_family_checks  # a lazy import: that module imports this one
+        FAMILY_CHECK_FUNCTIONS.update(nsc_family_checks.FUNCTIONS)
+    return FAMILY_CHECK_FUNCTIONS
+
+
 def run_check(
     check: str,
     ep: Endpoint,
@@ -2583,10 +2735,15 @@ def run_check(
     plan_entry: Mapping[str, Any] | None = None,
     **options: Any,
 ) -> Result:
-    """Run one POST check by id (CHECK_FUNCTIONS) with its plan entry. health and models have
-    their own functions (check_health, check_models); options go to the check (n for
-    concurrency)."""
-    function = CHECK_FUNCTIONS.get(check)
+    """Run one POST check by id with its plan entry: CHECK_FUNCTIONS for the chat checks,
+    FAMILY_CHECK_FUNCTIONS for the checks of the non-chat kinds (concurrency of such a kind is
+    one of them: its plan entry says so, request.family). health and models have their own
+    functions (check_health, check_models); options go to the check (n for concurrency)."""
+    request = (plan_entry or {}).get("request") or {}
+    if check in nf.FAMILY_CHECKS or (check == "concurrency" and request.get("family")):
+        function = family_check_functions().get(check)
+    else:
+        function = CHECK_FUNCTIONS.get(check)
     if function is None:
         raise ValueError(f"no POST check {check!r}: use check_health or check_models")
     return function(ep, ev, model, plan_entry, **options)

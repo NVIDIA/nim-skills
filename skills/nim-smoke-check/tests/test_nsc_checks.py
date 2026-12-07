@@ -43,6 +43,7 @@ ISSUE = (
     "#known-issues"
 )
 CHECKS_MD = TESTS.parent / "references" / "checks.md"
+FAMILIES_MD = TESTS.parent / "references" / "families.md"
 TABLE = nf.default_table()
 HOLD = 1.0  # seconds the fake holds each answer when requests must overlap
 
@@ -2130,14 +2131,18 @@ def _codes_in(text: str) -> set[str]:
 
 
 def test_checks_md_lists_every_reason_code() -> None:
+    """The reasons of the chat checks are in checks.md; those of the kinds that serve no chat
+    are in families.md (checks.md points there), so a code counts in either file."""
     text = CHECKS_MD.read_text(encoding="utf-8")
-    codes = _codes_in(text)
+    codes = _codes_in(text) | _codes_in(FAMILIES_MD.read_text(encoding="utf-8"))
     wanted = (set(nc.REASONS) | set(nf.NOT_APPLICABLE_REASONS) | set(nf.TEST_REASONS)
               | set(nf.PARSER_MISSING_REASONS)
               | {"model_ambiguous", "no_models", "endpoint_unreachable", "concurrency_too_high",
                  "first_request_timeout", "interrupted", "internal_error"})
     assert wanted - codes == set()
     assert [check for check in nf.CHECKS if not re.search(rf"\b{check}\b", text)] == []
+    family_text = FAMILIES_MD.read_text(encoding="utf-8")
+    assert [check for check in nf.FAMILY_CHECKS if not re.search(rf"\b{check}\b", family_text)] == []
 
 
 def test_checks_md_cites_public_sources_only_and_follows_the_wording_rules() -> None:
@@ -2241,9 +2246,12 @@ def asserted_strings(source: str) -> set[str]:
 
 
 def test_every_reason_code_has_a_test() -> None:
-    """Each reason a check reports is asserted by a test of this file (see asserted_strings)."""
-    source = Path(__file__).read_text(encoding="utf-8")
-    assert set(nc.REASONS) - asserted_strings(source) == set()
+    """Each reason a check reports is asserted by a test of this file, or of
+    test_nsc_family_checks.py for the kinds that serve no chat (see asserted_strings)."""
+    found: set[str] = set()
+    for name in (Path(__file__).name, "test_nsc_family_checks.py"):
+        found |= asserted_strings((Path(__file__).parent / name).read_text(encoding="utf-8"))
+    assert set(nc.REASONS) - found == set()
 
 
 def test_reason_coverage_counts_only_asserted_reasons() -> None:
@@ -2277,3 +2285,165 @@ def test_reason_table_and_messages_are_consistent() -> None:
     assert all(re.fullmatch(r"[a-z][a-z0-9_]*", code) for code in nc.REASONS)
     assert set(nc.NA_MESSAGES) >= set(nf.NOT_APPLICABLE_REASONS)
     assert nc.STATUSES == ("pass", "fail", "not_applicable")
+
+
+# --- the kinds that serve no chat: evidence, models, health, the route guard -------------------
+
+
+def test_evidence_cuts_a_long_numeric_list(ev: nc.Evidence) -> None:
+    """A list of more than 16 numbers keeps its first 8 and records its length: an answer of 2048
+    floats per input would be 160 KB. A short list, a list with a word in it and a long list of
+    words are kept as they are."""
+    cuts: dict[str, Any] = {}
+    value = {"vector": [0.5] * 2048, "short": [1.0] * 16, "mixed": [1.0] * 20 + ["x"],
+             "words": ["a"] * 30, "bools": [True] * 20, "rows": [[1.0] * 17, [2.0] * 3]}
+    shown = nc._cut(value, "$.r", cuts)
+    assert shown["vector"] == [0.5] * 8 and cuts["$.r.vector"] == {"length": 2048}
+    assert shown["short"] == [1.0] * 16 and shown["mixed"] == value["mixed"]
+    assert shown["words"] == value["words"] and shown["bools"] == value["bools"]
+    assert shown["rows"] == [[1.0] * 8, [2.0] * 3] and cuts["$.r.rows[0]"] == {"length": 17}
+    assert set(cuts) == {"$.r.vector", "$.r.rows[0]"}
+    with kit.FakeNim("nvidia/Nemotron-3.5-Embed-1B-BF16", kind="embedding", embed_dim=2048) as nim:
+        res = nsc.request_json("POST", nim.url + "/v1/embeddings",
+                               {"model": nim.model, "input": ["a"]}, timeout=10, loopback=True)
+    record = nc.evidence_record("embed_query", 1, {"method": "POST", "url": "u", "body": {}}, res)
+    assert len(record["response"]["data"][0]["embedding"]) == 8
+    assert record["cut"]["$.response.data[0].embedding"] == {"length": 2048}
+    assert len(json.dumps(record)) < 3000
+    assert nc._numeric_list([1, 2.5]) and not nc._numeric_list([]) and not nc._numeric_list("ab")
+
+
+def test_models_of_a_bionemo_nim_is_evidence_only_and_names_no_model(ev: nc.Evidence) -> None:
+    for routes in ({}, {"/v1/models": (404, {"detail": "Not Found"})},
+                   {"/v1/models": (500, "boom")}):
+        with kit.FakeNim("GenMol-2.0.0", kind="bionemo", routes=routes) as nim:
+            result, chosen, cards = nc.check_models(endpoint(nim.url, loopback=True), None, ev,
+                                                    kind="bionemo")
+            assert nim.posts() == []
+        expect(result, "not_applicable", "not_this_kind")
+        assert chosen is None and cards == [] and result.evidence
+        assert result.message == nc.MODELS_EVIDENCE_ONLY
+    with kit.FakeNim("GenMol-2.0.0", kind="bionemo") as nim:
+        result, chosen, _ = nc.check_models(endpoint(nim.url, loopback=True), None, ev,
+                                            kind="bionemo")
+    assert result.details == {"status": 200, "shape": "available_models"}
+
+
+def test_models_without_a_kind_tolerates_the_available_models_shape(ev: nc.Evidence) -> None:
+    routes = {"/v1/models": (200, {"available_models": ["a", "b"]})}
+    with kit.FakeNim(MODEL, routes=routes) as nim:
+        result, chosen, cards = nc.check_models(endpoint(nim.url, loopback=True), None, ev)
+        expect(result, "not_applicable", "not_this_kind")
+        assert chosen is None and cards == [] and result.details["shape"] == "available_models"
+        # a kind the caller says is chat keeps the old answer
+        for kind in ("llm", "vlm"):
+            result, chosen, _ = nc.check_models(endpoint(nim.url, loopback=True), None, ev,
+                                                kind=kind)
+            expect(result, "fail", "bad_response_shape")
+        # and so does a NIM with no model list in either shape
+    with kit.FakeNim(MODEL, routes={"/v1/models": (200, {"object": "list"})}) as nim:
+        result, _, _ = nc.check_models(endpoint(nim.url, loopback=True), None, ev)
+        expect(result, "fail", "bad_response_shape")
+
+
+def test_models_of_kind_other_needs_no_model(ev: nc.Evidence) -> None:
+    with kit.FakeNim("nvidia/parakeet", extra_models=("nvidia/other",)) as nim:
+        result, chosen, cards = nc.check_models(endpoint(nim.url, loopback=True), None, ev,
+                                                kind="other")
+        expect(result, "pass", "ok")
+        assert chosen is None and len(cards) == 2 and "2 model(s)" in result.message
+        result, chosen, _ = nc.check_models(endpoint(nim.url, loopback=True), "nvidia/other", ev,
+                                            kind="other")
+        assert chosen == "nvidia/other"
+        result, chosen, _ = nc.check_models(endpoint(nim.url, loopback=True), "nope", ev,
+                                            kind="other")
+        expect(result, "fail", "model_not_served")
+        # the same two models with no kind stop at model_ambiguous, as before
+        with pytest.raises(nsc.ScriptError) as caught:
+            nc.check_models(endpoint(nim.url, loopback=True), None, ev)
+        assert caught.value.code == "model_ambiguous"
+    with kit.FakeNim("x", routes={"/v1/models": (200, {"data": []})}) as nim:
+        result, chosen, _ = nc.check_models(endpoint(nim.url, loopback=True), None, ev,
+                                            kind="other")
+        expect(result, "not_applicable", "not_this_kind")
+    with kit.FakeNim("x", routes={"/v1/models": (404, {"detail": "no"})}) as nim:
+        result, _, _ = nc.check_models(endpoint(nim.url, loopback=True), None, ev, kind="other")
+        expect(result, "not_applicable", "not_this_kind")
+
+
+def test_bionemo_health_judges_ready_only_when_live_is_404(ev: nc.Evidence) -> None:
+    """OpenFold2's pages list the ready route only: a live route that answers 404 is a warning,
+    and a ready route that answers 200 (a bare true) passes."""
+    live_404 = {"/v1/health/live": (404, {"detail": "Not Found"})}
+    with kit.FakeNim("OpenFold2", kind="bionemo", routes=live_404) as nim:
+        result = nc.check_health(endpoint(nim.url, loopback=True), ev)
+        expect(result, "pass", "ok")
+        assert any("/v1/health/live is not served" in w for w in result.warnings)
+        assert result.details["live"] == 404 and result.details["ready"] == 200
+    with kit.FakeNim("OpenFold2", kind="bionemo", routes=live_404, health="loading") as nim:
+        result = nc.check_health(endpoint(nim.url, loopback=True), ev)
+        expect(result, "fail", "not_ready")
+    with kit.FakeNim("OpenFold2", kind="bionemo") as nim:
+        expect(nc.check_health(endpoint(nim.url, loopback=True), ev), "pass", "ok")
+
+
+def test_docs_record_adds_the_not_run_warning(ev: nc.Evidence) -> None:
+    record = next(r for r in nf.load_family_table()["records"] if r["id"] == "genmol")
+    assert record["verified"] == "docs"
+    plan = nf.decide(None, checks=["bio_predict"], kind="bionemo", family_record=record,
+                     table=TABLE)
+    item = nf.plan_entry(plan, "bio_predict")
+    assert item["warnings"] == [nf.DOCS_RECORD_WARNING]
+    with kit.FakeNim("GenMol", kind="bionemo", bio_nim="genmol") as nim:
+        result = nc.run_check("bio_predict", endpoint(nim.url, loopback=True), ev, "genmol", item)
+        expect(result, "pass", "ok")
+        assert result.warnings == [nf.DOCS_RECORD_WARNING]
+    with kit.FakeNim("GenMol", kind="bionemo", bio_nim="genmol", bio="failed") as nim:
+        result = nc.run_check("bio_predict", endpoint(nim.url, loopback=True), ev, "genmol", item)
+        expect(result, "fail", "prediction_failed")
+        assert "the request itself may be wrong" in result.message
+        assert result.warnings == [nf.DOCS_RECORD_WARNING]
+
+
+def test_the_route_guard_turns_a_404_or_405_of_the_chat_route_into_wrong_route(
+    ev: nc.Evidence,
+) -> None:
+    for status in (404, 405):
+        with kit.FakeNim(MODEL, routes=chat_route((status, {"detail": "Not Found"}))) as nim:
+            guarded = nc.check_chat(endpoint(nim.url, loopback=True, route_guard=True), ev, MODEL,
+                                    entry("chat", {"max_tokens": 64}))
+            plain = nc.check_chat(endpoint(nim.url, loopback=True), ev, MODEL,
+                                  entry("chat", {"max_tokens": 64}))
+        expect(guarded, "fail", "wrong_route")
+        expect(plain, "fail", "http_error")
+        assert f"HTTP {status}" in guarded.message and "--kind" in guarded.message
+    # a 404 that names the model is still model_not_served: the route exists
+    with kit.FakeNim(MODEL) as nim:
+        result = nc.check_chat(endpoint(nim.url, loopback=True, route_guard=True), ev,
+                               "other/model", entry("chat", {"max_tokens": 64}))
+    expect(result, "fail", "model_not_served")
+    # other statuses keep their reasons
+    with kit.FakeNim(MODEL, routes=chat_route((500, {"detail": "boom"}))) as nim:
+        result = nc.check_chat(endpoint(nim.url, loopback=True, route_guard=True), ev, MODEL,
+                               entry("chat", {"max_tokens": 64}))
+    expect(result, "fail", "http_error")
+
+
+def test_post_takes_a_route_a_timeout_and_can_keep_only_the_hash_of_a_body(
+    ev: nc.Evidence,
+) -> None:
+    with kit.FakeNim(MODEL) as nim:
+        session = nc._Session(endpoint(nim.url, loopback=True), ev, "bio_predict", None)
+        body = {"sequence": "MKV" * 10, "selected_models": [1]}
+        res = session.post(body, path="/biology/x/predict", allowed=set(body), timeout=5,
+                           keep_body=False)
+        assert res.res.status == 404 and nim.posts()[0].body == body
+        with pytest.raises(ValueError, match="allow-list"):
+            session.post({"sequence": "M", "user": "me"}, path="/biology/x/predict",
+                         allowed={"sequence", "user"})
+        with pytest.raises(ValueError, match="no request allow-list"):
+            session.post(body, path="/biology/x/predict")
+        assert len(nim.posts()) == 1, "a refused body is never sent"
+    saved = evidence_json(ev, "evidence/bio_predict-1.json")
+    assert saved["request"]["body"]["omitted"] == "request body"
+    assert "MKV" not in json.dumps(saved)

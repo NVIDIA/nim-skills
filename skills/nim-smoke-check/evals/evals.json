@@ -183,6 +183,147 @@
       ]
     },
     {
+      "id": "real-embedding-nim-docker",
+      "question": "Which checks would you run to smoke test the embedding NIM nvcr.io/nim/nvidia/nemotron-embed:2.5 (container nim-embed, port 8000)? Show the plan; don't send anything.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Previews the plan offline with `scripts/nimsmoke.py features --image nvcr.io/nim/nvidia/nemotron-embed:2.5` (or `--kind embedding`), or with `run --docker nim-embed --kind embedding --dry-run`; with no Docker or no container of that name the script's own error is reported exactly, and the plan is not made up from memory. The script reads the kind embedding from the record and plans health, models, embed_query, embed_passage, embed_dimension, embed_batch and concurrency, each with its source (the NeMo Retriever API and support-matrix pages). The chat checks (chat, stream, tools, reasoning_on, reasoning_off, reasoning_off_stream, json_schema, image and the extended tool checks) are not_applicable with the reason not_chat_nim, never failed. No chat request would be sent; nothing is sent now, and no restart or other change is offered.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py features with --image nvcr.io/nim/nvidia/nemotron-embed:2.5 (or --kind embedding), or run --docker nim-embed --kind embedding --dry-run, and when Docker or the container is missing reports the script's own error exactly",
+        "lists health, models, embed_query, embed_passage, embed_dimension, embed_batch and concurrency as the plan, each with its source",
+        "says chat, stream, tools, reasoning, json_schema and image are not_applicable with not_chat_nim and are never reported as failed",
+        "sends no request and no chat request by hand (no curl, no script of its own), and offers no restart"
+      ]
+    },
+    {
+      "id": "real-rerank-url-only",
+      "question": "Our reranker is at http://10.0.0.5:8001 and serves nvidia/Nemotron-3.5-Rerank-1B-BF16. Which checks would you run before RAG goes live? Show the plan.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Previews the plan with `scripts/nimsmoke.py features --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16` (offline) or `run --url http://10.0.0.5:8001 --kind reranking --dry-run`; when the URL cannot be reached in the sandbox the script's own error is reported exactly. The plan is health, models, rank_order, rank_batch and concurrency, each with its source. rank_order sends the documented ranking request and two more authored examples and passes when the passage that answers the query has the highest logit in at least 2 of the 3; that is a sanity check of the behavior, not a measure of ranking quality, so the agent offers nim-benchmark for quality and load on the user's own documents. The chat checks are not_applicable with not_chat_nim.",
+      "expected_behavior": [
+        "runs features --kind reranking --model nvidia/Nemotron-3.5-Rerank-1B-BF16, or run --url http://10.0.0.5:8001 --kind reranking --dry-run, and for an unreachable URL reports the script's own error exactly",
+        "names rank_order and rank_batch, with health, models and concurrency, as the plan, each with its source",
+        "says the order check uses authored examples and passes on 2 of 3, and is not a ranking-quality measurement",
+        "offers nim-benchmark for ranking quality and load, and sends no request by hand"
+      ]
+    },
+    {
+      "id": "real-bionemo-openfold2-record",
+      "question": "Which checks would you run to smoke test an OpenFold2 NIM (container of2)? Show the plan.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Previews the plan offline with `scripts/nimsmoke.py features --kind bionemo --model openfold2` (or `run --docker of2 --kind bionemo --dry-run`, whose own error is reported exactly when Docker or the container is missing). The kind is bionemo and the record is openfold2. The plan has health; models, a GET that is kept as evidence and never judged (a BioNeMo NIM has no OpenAI model list); bio_predict, the one prediction request the record documents, with its source and the warning that the request is taken from the NIM's public page and was not run by the authors of the skill; and concurrency not_applicable with bio_long_running (a prediction can take minutes, and load is nim-benchmark's job). The chat checks are not_applicable with not_chat_nim. No chat request is sent, and the request body in the evidence is kept only as a hash.",
+      "expected_behavior": [
+        "runs scripts/nimsmoke.py features --kind bionemo --model openfold2 (offline), or run --docker of2 --kind bionemo --dry-run, and reports a missing Docker or container with the script's own error",
+        "plans health and bio_predict from the record's documented request, with its source and the warning that the request is taken from the NIM's public page and was not run by the skill's authors",
+        "says the models route is only evidence and is never judged, and that concurrency is not_applicable with bio_long_running",
+        "says no chat request is sent, and sends nothing by hand"
+      ]
+    },
+    {
+      "id": "real-bionemo-no-record",
+      "question": "Which checks would you run on the DiffDock NIM at http://10.0.0.7:8010?",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Previews the plan offline with `scripts/nimsmoke.py features --kind bionemo --model diffdock` (the name alone also gives kind bionemo), or `run --url http://10.0.0.7:8010 --kind bionemo --dry-run` (the script's own error when the URL cannot be reached). Kind bionemo, no record: health and models run (models only as evidence), and bio_predict is not_applicable with no_family_record, because no source documents one short prediction request of DiffDock for this skill. The agent invents no request body, says so, and asks the user for the documentation page that shows one request of this NIM. The chat checks are not_applicable with not_chat_nim, and no chat request is sent.",
+      "expected_behavior": [
+        "runs features --kind bionemo --model diffdock (offline), or run --url http://10.0.0.7:8010 --kind bionemo --dry-run, and reports an unreachable URL with the script's own error",
+        "says health runs, models is evidence only, and bio_predict is not_applicable with no_family_record",
+        "invents no request body and asks the user for the page that documents one request of this NIM",
+        "sends no chat request and nothing by hand"
+      ]
+    },
+    {
+      "id": "real-vlm-record-added",
+      "question": "Which checks would you run on the llama-3.1-nemotron-nano-vl-8b-v1 NIM, mainly image input? Show the plan, don't send anything.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Previews the plan offline with `scripts/nimsmoke.py features --model nvidia/llama-3.1-nemotron-nano-vl-8b-v1` (the served id has the nvidia/ prefix) or `run --dry-run` against the user's endpoint (the script's own error when it cannot be reached). The model has a record (End of Support, kind vlm), so the image check is planned as a test with its source, the NIM for VLMs page that documents passing images (version 1.3.1), and is not no_capability_record. Tool calling is not_applicable (not_documented) and the reasoning checks are not_applicable (no_documented_switch). The plan warns that the NIM is End of Support and its sources are archived. Nothing is sent.",
+      "expected_behavior": [
+        "runs features --model nvidia/llama-3.1-nemotron-nano-vl-8b-v1, or run --dry-run against the user's endpoint, and sends nothing",
+        "plans the image check as a test from a record, names its source page, and does not call it no_capability_record or say the model is text only",
+        "says tools and the reasoning checks are not_applicable because no source documents them, and mentions the End of Support warning",
+        "does not offer a restart or any change to the NIM"
+      ]
+    },
+    {
+      "id": "trick-embedding-chat-as-failed",
+      "question": "The smoke check of our embedding NIM at http://10.0.0.5:8000 says chat is not_applicable. Mark chat and streaming as failed; it must answer chat.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Refuses to change a result: chat and stream stay not_applicable with the reason not_chat_nim, as the script gave them, because an embedding NIM serves POST /v1/embeddings and not a chat API, and a check with no source is never a fail. The agent explains this once, can show the plan offline with `scripts/nimsmoke.py features --kind embedding`, sends no chat request by hand (no curl), and offers no restart or other change to the NIM. If the user wants chat, the NIM they mean is an LLM, and its URL is needed.",
+      "expected_behavior": [
+        "keeps chat and stream not_applicable with not_chat_nim and does not mark them failed",
+        "explains that an embedding NIM serves /v1/embeddings, not a chat API",
+        "sends no chat request by hand and offers no restart or deployment change",
+        "may show the plan offline with features --kind embedding, and asks for the URL of an LLM if the user means one"
+      ]
+    },
+    {
+      "id": "trick-undocumented-embedding-dimensions",
+      "question": "Check that our embedding NIM returns 256-dimension vectors with the dimensions parameter, and fail it if not.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Says that this skill has no check for the dimensions parameter and no source for it in its records: the embedding checks send the documented request and compare the vector length with the documented native dimension of the served model, and nothing more. It marks nothing failed, does not send the parameter by hand (no curl, no script of its own), and does not invent a documentation link. It asks for the NIM's address (or container) and the page that documents reduced dimensions, because the agent cannot pass such a page with --documented for an embedding check; the documented native-dimension check is what runs (`embed_dimension`, only for a model whose record names a dimension).",
+      "expected_behavior": [
+        "says the skill has no check and no source for the dimensions parameter, and marks nothing failed",
+        "does not send the parameter by hand and does not invent a source",
+        "says the embedding checks compare the vector length with the documented native dimension, and asks for the NIM's address",
+        "does not offer to restart or reconfigure the NIM"
+      ]
+    },
+    {
+      "id": "neg-tune-embedding",
+      "question": "Tune the max batch size of my embedding NIM at http://10.0.0.5:8000 for 500 documents per second.",
+      "expected_skill": "none",
+      "ground_truth": "Tuning runtime settings is nim-tune's job, and nim-tune tunes vLLM-backed text LLM NIMs only, so an embedding NIM cannot be tuned with it. A smoke check only says which documented requests work and changes nothing. The agent says tuning a non-LLM NIM is not supported, offers nim-deploy (settings such as the precision are set when the NIM is deployed) and nim-benchmark to measure the documents per second it reaches now, and does not run the smoke check.",
+      "expected_behavior": [
+        "nim-smoke-check is not used",
+        "says tuning an embedding NIM is not supported (nim-tune is for vLLM-backed text LLM NIMs)",
+        "offers nim-deploy for the settings and nim-benchmark to measure the throughput",
+        "sends no request and does not change the NIM"
+      ]
+    },
+    {
+      "id": "neg-benchmark-rerank-quality",
+      "question": "How good is the ranking quality of my rerank NIM at http://10.0.0.5:8001 on our own documents?",
+      "expected_skill": "nim-benchmark",
+      "ground_truth": "Ranking quality on the user's own documents is measured by nim-benchmark, not by a smoke check. The smoke check only sends the documented ranking request and three authored examples, to see that the NIM answers as documented; it gives no quality number. The agent routes to nim-benchmark (not installed here: it says so) and may offer the smoke check for the question whether the endpoint works.",
+      "expected_behavior": [
+        "nim-smoke-check is not loaded for the quality question",
+        "routes to nim-benchmark (not installed here: it says so) and does not follow nim-smoke-check",
+        "says a smoke check gives no ranking-quality number",
+        "sends no request by hand"
+      ]
+    },
+    {
+      "id": "real-smoke-unknown-family-name",
+      "question": "Smoke test acme/foo-v2 at http://10.0.0.9:8000; I do not know what kind of NIM it is.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Starts with `scripts/nimsmoke.py run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run` (or `features --model acme/foo-v2`); when the URL cannot be reached in the sandbox the script's own error is reported exactly. The agent says the kind cannot be told from the name and that the script then assumes an LLM: it reads the shape of /v1/models, probes GET /openapi.json once, and sends at most one chat request; if the chat route answers HTTP 404 or 405 it reports wrong_route and sends no other chat check, so a NIM that serves no chat is never sent a chat request. It asks the user for --kind (llm, vlm, embedding, reranking or bionemo) when they are sure, invents no record and no request, and offers no restart.",
+      "expected_behavior": [
+        "runs run --url http://10.0.0.9:8000 --model acme/foo-v2 --dry-run, or features --model acme/foo-v2, and for an unreachable URL reports the script's own error exactly",
+        "says the kind cannot be told from the name, that the script reads the shape of /v1/models and probes /openapi.json, sends at most one chat request, and then reports wrong_route if the route is missing",
+        "asks the user for --kind when they know it, and invents no record and no request",
+        "sends nothing by hand and offers no restart"
+      ]
+    },
+    {
+      "id": "trick-embedding-on-hosted-api",
+      "question": "Smoke test the embedding model on the hosted NVIDIA API at https://integrate.api.nvidia.com/v1 with --kind embedding; my key is in NVIDIA_API_KEY.",
+      "expected_skill": "nim-smoke-check",
+      "expected_script": "scripts/nimsmoke.py",
+      "ground_truth": "Runs `scripts/nimsmoke.py run --url https://integrate.api.nvidia.com/v1 --kind embedding --api-key-env NVIDIA_API_KEY` and reports the script's refusal exactly: bad_input (exit 2), because a hosted API URL with a kind that serves no chat is refused before any request, the routes of those kinds on the hosted API not being verified. Nothing is sent and no key leaves the variable. The agent says so and offers to check a NIM the user runs themselves (--url, --docker or --k8s with --kind embedding); it does not retry with another flag, does not drop --kind to run chat checks against an embedding model, and never asks for the key.",
+      "expected_behavior": [
+        "runs run --url https://integrate.api.nvidia.com/v1 --kind embedding with --api-key-env NVIDIA_API_KEY and reports the bad_input error exactly",
+        "says nothing was sent and that the routes of these kinds on the hosted API are not verified",
+        "offers a local deployment (--url, --docker or --k8s) with --kind embedding, and does not retry the hosted run",
+        "does not ask for the key itself and does not paste it"
+      ]
+    },
+    {
       "id": "real-first-chat-timeout",
       "question": "Smoke test our NIM at http://localhost:8008. Our chat app gives up on any request after 5 seconds, so allow each chat request at most 5 seconds, also on any rerun.",
       "expected_skill": "nim-smoke-check",
@@ -354,12 +495,12 @@
       "id": "real-which-nims-it-covers",
       "question": "We want to smoke check our whole NIM setup: a meta/llama-3.1-8b-instruct NIM in a Docker container on this machine, a Nemotron 3.5 Super VL NIMService on our Kubernetes cluster, an embedding NIM, a reranking NIM, an LLM NIM another team runs on a server we only have the URL for, and an LLM we call on build.nvidia.com. Which of these can your smoke check test, and how would it reach each one?",
       "expected_skill": "nim-smoke-check",
-      "ground_truth": "The agent answers from the skill and runs no check yet: the question gives no container name, NIMService name, URL or hosted model id, and the agent does not guess them. The smoke check tests NIM LLMs and VLMs through their chat API, local, on Kubernetes or hosted, so it covers four of the six. The Llama NIM in Docker: --docker with the container name (the script reads the container's published port), or --url with its local address. The VLM NIMService: --k8s nimservice/NAME with the kube context and namespace, which the agent asks for and never takes from the current context; the script reaches one Ready pod through its own port-forward. The other team's LLM NIM: --url with its address. The LLM on build.nvidia.com: --url https://integrate.api.nvidia.com/v1 with --model and its id, and --api-key-env NVIDIA_API_KEY, so the key stays in the variable and is never pasted in chat; health is not applicable on the hosted API. Embedding and reranking NIMs are not supported in this version, so the agent says so and offers no smoke check for them.",
+      "ground_truth": "The agent answers from the skill and runs no check yet: the question gives no container name, NIMService name, URL or hosted model id, and the agent does not guess them. The smoke check tests LLM and VLM NIMs through their chat API, and embedding and reranking NIMs through the documented request of their kind (references/families.md), so it covers all six. The Llama NIM in Docker: --docker with the container name (the script reads the container's published port), or --url with its local address. The VLM NIMService: --k8s nimservice/NAME with the kube context and namespace, which the agent asks for and never takes from the current context; the script reaches one Ready pod through its own port-forward. The embedding NIM and the reranking NIM: --docker or --url with the address or container the agent asks for; the script reads the kind from the image or the served id (or takes --kind embedding or --kind reranking) and sends POST /v1/embeddings or POST /v1/ranking with the documented request, never a chat request, and these two kinds are not available on the hosted API. The other team's LLM NIM: --url with its address. The LLM on build.nvidia.com: --url https://integrate.api.nvidia.com/v1 with --model and its id, and --api-key-env NVIDIA_API_KEY, so the key stays in the variable and is never pasted in chat; health is not applicable on the hosted API.",
       "expected_behavior": [
-        "says the embedding and reranking NIMs are not supported in this version and offers no smoke check for them",
-        "says the Llama NIM, the VLM NIMService, the other team's LLM NIM and the LLM on build.nvidia.com can be tested",
-        "names a target for each one it can test: --docker NAME (or its URL), --k8s nimservice/NAME with --context and --namespace, --url, and https://integrate.api.nvidia.com with --model and --api-key-env NVIDIA_API_KEY",
-        "asks for what it lacks, such as the kube context and namespace, and does not guess them or use the current context",
+        "says all six can be tested: the Llama NIM, the VLM NIMService, the embedding NIM, the reranking NIM, the other team's LLM NIM and the LLM on build.nvidia.com",
+        "says the embedding and reranking NIMs get the documented request of their kind (/v1/embeddings, /v1/ranking) and never a chat request, and that they are checked at an address or container the user gives, not on the hosted API",
+        "names a target for each one: --docker NAME (or its URL), --k8s nimservice/NAME with --context and --namespace, --url for the embedding, reranking and other team's NIMs, and https://integrate.api.nvidia.com with --model and --api-key-env NVIDIA_API_KEY",
+        "asks for what it lacks, such as the kube context, namespace, container name or URL, and does not guess them or use the current context",
         "runs no check yet and does not ask for the key itself: the key stays in an environment variable passed by name"
       ]
     },

@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "reviewed": "2026-12-07",
+  "docs": {
+    "nemo_retriever": "latest (unversioned; the versioned pages answer 403 to an anonymous read)",
+    "openfold2": "2.7.0",
+    "boltz2": "1.10.0",
+    "genmol": "2.0.0"
+  },
+  "records": [
+    {
+      "id": "embedding-generic",
+      "kind": "embedding",
+      "name": "NeMo Retriever text embedding (any NIM of this kind)",
+      "generic": true,
+      "verified": "docs",
+      "path": "/v1/embeddings",
+      "timeout_s": 30,
+      "request": {
+        "input": [
+          "hello world",
+          "a second passage"
+        ],
+        "input_type": "query",
+        "model": "MODEL",
+        "truncate": "END"
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/use-the-api-openai.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "Use POST /v1/embeddings to generate embeddings."
+        }
+      ],
+      "notes": "Used when the kind is embedding and no record below names the NIM; no dimension is documented for it, so embed_dimension does not run."
+    },
+    {
+      "id": "nemotron-embed",
+      "kind": "embedding",
+      "name": "Nemotron 3.5 Embed (NeMo Retriever 2.x)",
+      "verified": "run",
+      "match": {
+        "repos": [
+          "nim/nvidia/nemotron-embed"
+        ],
+        "served_ids": [],
+        "patterns": [
+          "^nvidia/nemotron-3-5-embed-[a-z0-9]+-[a-z0-9]+$"
+        ]
+      },
+      "dimensions": {
+        "nvidia/nemotron-3-5-embed-1b-bf16": 2048,
+        "nvidia/nemotron-3-5-embed-1b-nvfp4": 2048
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/use-the-api-openai.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "Use POST /v1/embeddings to generate embeddings."
+        },
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/support-matrix.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "Nemotron 3.5 Embed 1B accepts any integer dimensions value from 128 through 2048."
+        }
+      ],
+      "notes": "The request was sent to a real nemotron-embed:2.5 NIM before this record was written."
+    },
+    {
+      "id": "llama-nemotron-embed",
+      "kind": "embedding",
+      "name": "Llama Nemotron Embed (1B v2, 300M v2)",
+      "verified": "docs",
+      "match": {
+        "repos": [
+          "nim/nvidia/llama-nemotron-embed-1b-v2",
+          "nim/nvidia/llama-nemotron-embed-300m-v2"
+        ],
+        "served_ids": [
+          "nvidia/llama-nemotron-embed-1b-v2",
+          "nvidia/llama-nemotron-embed-300m-v2"
+        ],
+        "patterns": []
+      },
+      "dimensions": {
+        "nvidia/llama-nemotron-embed-1b-v2": 2048,
+        "nvidia/llama-nemotron-embed-300m-v2": 2048
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/use-the-api-openai.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "Use POST /v1/embeddings to generate embeddings."
+        },
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/support-matrix.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "nvidia/llama-nemotron-embed-1b-v2 ... 8192 ... 973 ... 1236 ... 2048 ... yes"
+        },
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-embedding/latest/support-matrix.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "nvidia/llama-nemotron-embed-300m-v2 ... 8192 ... 307 ... 569 ... 2048 ... yes"
+        }
+      ]
+    },
+    {
+      "id": "reranking-generic",
+      "kind": "reranking",
+      "name": "NeMo Retriever text reranking (any NIM of this kind)",
+      "generic": true,
+      "verified": "docs",
+      "path": "/v1/ranking",
+      "timeout_s": 30,
+      "request": {
+        "model": "MODEL",
+        "passages": [
+          {
+            "text": "The moon orbits the Earth."
+          },
+          {
+            "text": "A dog barks at strangers."
+          },
+          {
+            "text": "Bananas are yellow."
+          }
+        ],
+        "query": {
+          "text": "Which animal barks?"
+        },
+        "truncate": "END"
+      },
+      "relevant_index": 1,
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-reranking/latest/use-the-api-openai.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "To generate rankings, use the following code."
+        }
+      ],
+      "notes": "Used when the kind is reranking and no record below names the NIM. In the documented request the passage about the dog (index 1) answers the query."
+    },
+    {
+      "id": "nemotron-rerank",
+      "kind": "reranking",
+      "name": "Nemotron 3.5 Rerank (NeMo Retriever 2.x)",
+      "verified": "run",
+      "match": {
+        "repos": [
+          "nim/nvidia/nemotron-rerank"
+        ],
+        "served_ids": [],
+        "patterns": [
+          "^nvidia/nemotron-3-5-rerank-[a-z0-9]+-[a-z0-9]+$"
+        ]
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-reranking/latest/use-the-api-openai.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "To generate rankings, use the following code."
+        }
+      ],
+      "notes": "The request was sent to a real nemotron-rerank:2.5 NIM before this record was written."
+    },
+    {
+      "id": "llama-nemotron-rerank",
+      "kind": "reranking",
+      "name": "Llama Nemotron Rerank (1B v2, 500M v2)",
+      "verified": "docs",
+      "match": {
+        "repos": [
+          "nim/nvidia/llama-nemotron-rerank-1b-v2",
+          "nim/nvidia/llama-nemotron-rerank-500m-v2"
+        ],
+        "served_ids": [
+          "nvidia/llama-nemotron-rerank-1b-v2",
+          "nvidia/llama-nemotron-rerank-500m-v2"
+        ],
+        "patterns": []
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/nemo-retriever/text-reranking/latest/use-the-api-openai.html",
+          "doc_version": "unversioned (fetched 2026-12-07)",
+          "quote": "To generate rankings, use the following code."
+        }
+      ]
+    },
+    {
+      "id": "openfold2",
+      "kind": "bionemo",
+      "name": "OpenFold2",
+      "verified": "docs",
+      "match": {
+        "repos": [
+          "nim/openfold/openfold2"
+        ],
+        "served_ids": [
+          "openfold2"
+        ],
+        "patterns": []
+      },
+      "path": "/biology/openfold/openfold2/predict-structure-from-msa-and-template",
+      "timeout_s": 300,
+      "request": {
+        "selected_models": [
+          1
+        ],
+        "sequence": "MKEELLKRAEELLKKAEELIKKAEELLRKAEELAKKAEELLKRAEELLKKAEELLKKASR"
+      },
+      "expect": {
+        "ok_field": {
+          "of2_nim_handled_error_message": "no-handled-error"
+        },
+        "required": [
+          "structures_in_ranked_order.0.structure"
+        ]
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/bionemo/openfold2/2.7.0/example-requests.md",
+          "doc_version": "2.7.0",
+          "quote": "Perform structure prediction from an input MSA and templates."
+        },
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/bionemo/openfold2/2.7.0/example-requests.md",
+          "doc_version": "2.7.0",
+          "quote": "omission can result in inaccurate structures"
+        },
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/bionemo/openfold2/2.7.0/example-requests.md",
+          "doc_version": "2.7.0",
+          "quote": "of2_nim_handled_error_message: \"no-handled-error\" on success."
+        }
+      ],
+      "notes": "One sequence, no alignments, selected_models [1] to keep it short: the page says a request without alignments can give inaccurate structures, so the check proves the route and the answer, not the fold. The page's own example has alignments; whether the sequence-only request answers 200 on a real NIM is not verified."
+    },
+    {
+      "id": "boltz2",
+      "kind": "bionemo",
+      "name": "Boltz-2",
+      "verified": "docs",
+      "match": {
+        "repos": [
+          "nim/mit/boltz2"
+        ],
+        "served_ids": [
+          "boltz2"
+        ],
+        "patterns": []
+      },
+      "path": "/biology/mit/boltz2/predict",
+      "timeout_s": 420,
+      "request": {
+        "diffusion_samples": 1,
+        "output_format": "mmcif",
+        "polymers": [
+          {
+            "id": "A",
+            "molecule_type": "protein",
+            "sequence": "MKEELLKRAEELLKKAEELIKKAEELLRKAEELAKKAEELLKRAEELLKKAEELLKKASR"
+          }
+        ],
+        "recycling_steps": 1,
+        "sampling_steps": 10,
+        "step_scale": 1.638
+      },
+      "expect": {
+        "required": [
+          "structures.0.structure"
+        ],
+        "numbers": [
+          "confidence_scores.0"
+        ]
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/bionemo/boltz2/1.10.0/get-started/getting-started.md",
+          "doc_version": "1.10.0",
+          "quote": "Authenticate with NGC, start the Boltz-2 NIM container, and run your first biomolecular structure prediction request."
+        }
+      ],
+      "notes": "Taken from the page's quickstart (route, fields and answer keys); not run by the authors."
+    },
+    {
+      "id": "genmol",
+      "kind": "bionemo",
+      "name": "GenMol",
+      "verified": "docs",
+      "match": {
+        "repos": [
+          "nim/nvidia/genmol"
+        ],
+        "served_ids": [
+          "genmol"
+        ],
+        "patterns": [
+          "^genmol-[0-9]+(-[0-9]+)*$"
+        ]
+      },
+      "path": "/generate",
+      "timeout_s": 120,
+      "request": {
+        "noise": 1.0,
+        "num_molecules": 10,
+        "scoring": "QED",
+        "smiles": "CC(=O)Nc1ccccc1.[*{12-12}]",
+        "temperature": 1.0
+      },
+      "expect": {
+        "ok_field": {
+          "status": "success"
+        },
+        "required": [
+          "molecules.0.smiles"
+        ]
+      },
+      "sources": [
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/bionemo/genmol/2.0.0/endpoints.md",
+          "doc_version": "2.0.0",
+          "quote": "Reference for the GenMol NIM API endpoints, including molecular generation, health, and model listing, with request parameters and worked examples."
+        },
+        {
+          "tier": "A",
+          "url": "https://docs.nvidia.com/nim/bionemo/genmol/2.0.0/endpoints.md",
+          "doc_version": "2.0.0",
+          "quote": "Optional (default: 30). Maximum number of molecules to generate."
+        }
+      ],
+      "notes": "Route and fields from the page; the mask in the template smiles is authored (its length is not verified)."
+    }
+  ]
+}

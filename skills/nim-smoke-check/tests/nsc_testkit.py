@@ -8,7 +8,8 @@ Not a test file and not a skill script. Stdlib only, so the fake tools and the s
 without pytest.
 
   FakeNim(**knobs)      a threaded HTTP server on 127.0.0.1 that answers like a vLLM-backed (or
-                        SGLang-backed) NIM; see the Knobs class for every knob
+                        SGLang-backed) NIM, or, with kind=, like an embedding, reranking or
+                        BioNeMo NIM that serves no chat; see the Knobs class for every knob
   make_fake_tools(...)  fake `kubectl` and `docker` in tmp_path/bin that answer from fixtures,
                         log every argv and exit 9 on anything outside the read-only allow-list
   run_cli(script, ...)  runs a skill script as SKILL.md does (python -I -B) and parses its output
@@ -174,7 +175,21 @@ CHOICES: dict[str, tuple[Any, ...]] = {
     "json": ("ok", "ignored", "invalid", "truncated", "in_reasoning"),
     "stream": ("ok", "ignored", "no_done", "cut", "error_event", "keepalive", "no_usage", "empty"),
     "tool_calls_empty": (None, "omit", "list", "null"),
+    "kind": ("chat", "embedding", "reranking", "bionemo"),
+    "embed": ("ok", "wrong_dim", "empty", "nan", "batch_short", "ignore_input_type", "inverted"),
+    "rank": ("ok", "reversed", "duplicate_index", "missing_index", "nan_logit", "unsorted"),
+    "bio": ("ok", "failed", "empty", "slow"),
+    "bio_nim": ("openfold2", "boltz2", "genmol"),
+    "models_shape": (None, "openai", "available_models", "missing"),
+    "openapi": (None, "kind"),
 }
+# the one predict route the fake serves for each BioNeMo NIM (bio_nim), as the docs name it
+BIO_ROUTES = {
+    "openfold2": "/biology/openfold/openfold2/predict-structure-from-msa-and-template",
+    "boltz2": "/biology/mit/boltz2/predict",
+    "genmol": "/generate",
+}
+FAMILY_ROUTES = {"embedding": "/v1/embeddings", "reranking": "/v1/ranking"}
 
 
 @dataclass
@@ -224,6 +239,27 @@ class Knobs:
         type]) or a list of them, answered in order and then repeating the last. A dict or list
         body is sent as JSON, labelled application/json unless a content type is given.
     version, metadata: the /v1/version release and the /v1/metadata body (1.x public fields).
+    kind: chat (the default: everything above) | embedding | reranking | bionemo: a NIM that
+        serves no chat. POST /v1/chat/completions then answers 404 {"detail": "Not Found"}, and
+        the NIM answers its own route (/v1/embeddings, /v1/ranking, or the route of bio_nim),
+        recorded in posts(). /v1/models is the minimal retriever list (id, object, created,
+        owned_by), or for bionemo {"available_models": [...]} (models_shape overrides it:
+        openai | available_models | missing). Health bodies are the retrievers' (ready and live
+        true) or a bare true for bionemo; /v1/metadata has no profile field. Answers are
+        deterministic: a signed bag-of-words vector (embed_dim numbers), a logit from the words
+        a query and a passage share, a tiny structure text for a prediction.
+    embed: ok | wrong_dim (half the length) | empty (an empty vector) | nan (a null in the
+        vector: JSON has no NaN) | batch_short (one item less) | ignore_input_type (query and
+        passage vectors of one text are the same) | inverted (passage vectors negated, so the
+        unrelated passage is closer).
+    rank: ok | reversed (the logits negated, the relevant passage last) | duplicate_index |
+        missing_index | nan_logit (a null logit) | unsorted (ascending order: a client that sorts
+        is not fooled).
+    bio: ok | failed (HTTP 200 with a failure marker of the NIM) | empty (the answer holds no
+        structure or molecule) | slow (waits `delay` seconds, default 2, before it answers).
+    bio_nim: which BioNeMo NIM it is: openfold2 | boltz2 | genmol (its route and answer shape).
+    openapi: None (GET /openapi.json is 404) | kind (a document with the routes of the kind).
+    infer_status: a status every inference POST of a non-chat kind answers (503, 400, ...).
     """
 
     model: str = "meta/llama-3.1-8b-instruct"
@@ -257,6 +293,15 @@ class Knobs:
     routes: dict[str, Any] = field(default_factory=dict)
     version: str = "2.1.5"
     metadata: dict[str, Any] | None = None
+    kind: str = "chat"
+    embed: str = "ok"
+    embed_dim: int = 256
+    rank: str = "ok"
+    bio: str = "ok"
+    bio_nim: str = "openfold2"
+    models_shape: str | None = None
+    openapi: str | None = None
+    infer_status: int | None = None
 
     def check_knobs(self) -> None:
         """Refuse a misspelt knob value, so a typo cannot pass a test by accident."""
@@ -465,6 +510,8 @@ class FakeNim(Knobs):
             if self.get_delay:
                 time.sleep(self.get_delay)
             return self.get(handler, seen)
+        if seen.method == "POST" and self.kind != "chat":
+            return self.post_family(handler, seen)
         if seen.method == "POST" and seen.path == "/v1/chat/completions":
             return self.post_chat(handler, seen)
         if seen.method == "POST":
@@ -495,6 +542,11 @@ class FakeNim(Knobs):
         return self.health
 
     def cards(self) -> list[dict[str, Any]]:
+        if self.kind != "chat":  # the minimal list of a retriever: no root, parent or length
+            owner = self.owned_by or "nvidia"
+            return [{"id": name, "object": "model", "created": CREATED, "owned_by": owner}
+                    if isinstance(name, str) else dict(name)
+                    for name in (self.model, *self.extra_models)]
         owner = self.owned_by or self.backend
         cards = []
         for index, extra in enumerate((self.model, *self.extra_models)):
@@ -527,6 +579,13 @@ class FakeNim(Knobs):
     def get(self, handler: _Handler, seen: Seen) -> int:
         state = self.health_state()
         path = seen.path
+        if path == "/openapi.json":
+            if self.openapi == "kind":
+                return self.send_json(handler, 200, {"openapi": "3.1.0", "paths": {
+                    route: {} for route in self.kind_routes()}})
+            return self.send_json(handler, 404, {"detail": "Not Found"})
+        if self.kind != "chat":
+            return self.get_family(handler, seen, state)
         if path.startswith("/v1/health/") and state in ("missing", "bare"):
             return self.send_json(handler, 404, {"detail": "Not Found"})
         if path == "/v1/health/live":
@@ -584,6 +643,189 @@ class FakeNim(Knobs):
                 f'{prefix}:{name}{{model_name="{self.model}"}} {float(value)}',
             ]
         return "\n".join(lines) + "\n"
+
+    # the kinds that serve no chat
+
+    def kind_routes(self) -> list[str]:
+        """The routes a document of this NIM lists (GET /openapi.json with openapi=kind)."""
+        if self.kind == "chat":
+            return ["/v1/chat/completions", "/v1/models"]
+        if self.kind == "bionemo":
+            return [BIO_ROUTES[self.bio_nim]]
+        return [FAMILY_ROUTES[self.kind], "/v1/models"]
+
+    def models_body(self) -> tuple[int, Any]:
+        shape = self.models_shape or ("available_models" if self.kind == "bionemo" else "openai")
+        if shape == "missing":
+            return 404, {"detail": "Not Found"}
+        if shape == "available_models":
+            return 200, {"available_models": [self.model, *[
+                m if isinstance(m, str) else m["id"] for m in self.extra_models]]}
+        return 200, {"object": "list", "data": self.cards()}
+
+    def get_family(self, handler: _Handler, seen: Seen, state: str) -> int:
+        path = seen.path
+        if path.startswith("/v1/health/") and state in ("missing", "bare"):
+            return self.send_json(handler, 404, {"detail": "Not Found"})
+        if path in ("/v1/health/live", "/v1/health/ready"):
+            name = "live" if path.endswith("live") else "ready"
+            if name == "ready" and state == "loading":
+                return self.send_json(handler, 503, {"object": "health.response",
+                                                     "message": "not ready", "ready": False})
+            if self.kind == "bionemo":  # a bare true, as the BioNeMo pages show
+                return self.send_json(handler, 200, True)
+            body = {"object": "health.response", "message": name, name: True}
+            return self.send_json(handler, 200, body)
+        if path == "/health":
+            status = {"ok": 200, "bare": 200, "loading": 503, "missing": 404}[state]
+            return self.send_raw(handler, status, b"", "application/json")
+        if path == "/v1/models":
+            status, body = self.models_body()
+            return self.send_json(handler, status, body)
+        if path == "/v1/version":
+            return self.send_json(handler, 200, {"release": self.version, "api": "1.0.0"})
+        if path == "/v1/metadata" and self.kind != "bionemo":  # no profile field
+            body = self.metadata if self.metadata is not None else {
+                "version": self.version,
+                "modelInfo": [{"modelUrl": self.model, "shortName": self.model.rsplit("/", 1)[-1]}],
+                "assetInfo": [], "licenseInfo": {}}
+            return self.send_json(handler, 200, body)
+        return self.send_json(handler, 404, {"detail": "Not Found"})
+
+    def post_family(self, handler: _Handler, seen: Seen) -> int:
+        """An inference POST to a NIM that serves no chat: its own route answers, every other
+        route (the chat route too) is 404."""
+        route = FAMILY_ROUTES.get(self.kind) or BIO_ROUTES[self.bio_nim]
+        if seen.path != route:
+            return self.send_json(handler, 404, {"detail": "Not Found"})
+        with self.lock:
+            self.in_flight += 1
+            self.peak = max(self.peak, self.in_flight)
+        try:
+            if self.delay or (self.kind == "bionemo" and self.bio == "slow"):
+                time.sleep(self.delay or 2.0)
+            if self.infer_status is not None:
+                return self.send_json(handler, self.infer_status, {"detail": "refused"})
+            if not isinstance(seen.body, dict):
+                return self.send_json(handler, 422, {"detail": [
+                    {"loc": ["body"], "msg": "Input should be a valid dictionary",
+                     "type": "dict_type"}]})
+            if self.kind == "embedding":
+                status, body = self.embeddings(seen.body)
+            elif self.kind == "reranking":
+                status, body = self.rankings(seen.body)
+            else:
+                status, body = self.prediction(seen.body)
+            return self.send_json(handler, status, body)
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+
+    def unknown_model(self, body: dict[str, Any]) -> tuple[int, Any] | None:
+        model = body.get("model")
+        if model not in self.served_ids():
+            message = f"The model `{model}` does not exist."
+            return 404, {"error": {"message": message, "type": "NotFoundError", "code": 404}}
+        return None
+
+    def vector(self, text: str, input_type: str | None) -> list[float]:
+        """A signed bag-of-words vector of embed_dim numbers, unit length: texts that share words
+        are close. The input type adds one fixed component, unless embed=ignore_input_type."""
+        dim = self.embed_dim // 2 if self.embed == "wrong_dim" else self.embed_dim
+        values = [0.0] * dim
+        for word in re.findall(r"[a-z0-9]+", text.lower()):
+            digest = int(hashlib.sha256(word.encode()).hexdigest()[:12], 16)
+            values[digest % dim] += 1.0 if (digest >> 40) & 1 else -1.0
+        if self.embed != "ignore_input_type":
+            digest = int(hashlib.sha256(f"type:{input_type}".encode()).hexdigest()[:12], 16)
+            values[digest % dim] += 0.5
+        norm = sum(v * v for v in values) ** 0.5 or 1.0
+        values = [round(v / norm, 6) for v in values]
+        if self.embed == "inverted" and input_type == "passage":
+            values = [-v for v in values]
+        return values
+
+    def embeddings(self, body: dict[str, Any]) -> tuple[int, Any]:
+        missing = self.unknown_model(body)
+        if missing:
+            return missing
+        texts = body.get("input")
+        if isinstance(texts, str):
+            texts = [texts]
+        if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
+            return 422, {"detail": [{"loc": ["body", "input"], "msg": "Field required",
+                                     "type": "missing"}]}
+        kind = body.get("input_type")
+        items = []
+        for index, text in enumerate(texts):
+            vector = self.vector(text, kind)
+            if self.embed == "empty":
+                vector = []
+            elif self.embed == "nan":
+                vector = [None, *vector[1:]]
+            items.append({"object": "embedding", "index": index, "embedding": vector})
+        if self.embed == "batch_short":
+            items = items[:-1]
+        tokens = sum(len(t.split()) for t in texts)
+        return 200, {"object": "list", "data": items, "model": body["model"],
+                     "usage": {"prompt_tokens": tokens, "total_tokens": tokens}}
+
+    def rankings(self, body: dict[str, Any]) -> tuple[int, Any]:
+        missing = self.unknown_model(body)
+        if missing:
+            return missing
+        asked = body.get("query")
+        query = asked.get("text") if isinstance(asked, dict) else None
+        passages = body.get("passages")
+        if not isinstance(query, str) or not isinstance(passages, list) or not passages:
+            return 422, {"detail": [{"loc": ["body", "passages"], "msg": "Field required",
+                                     "type": "missing"}]}
+        words = set(re.findall(r"[a-z0-9]+", query.lower()))
+        items = []
+        for index, passage in enumerate(passages):
+            shared = words & set(re.findall(r"[a-z0-9]+", str((passage or {}).get("text")).lower()))
+            logit = round(2.0 * len(shared) - 5.0, 4)
+            items.append({"index": index, "logit": -logit if self.rank == "reversed" else logit})
+        items.sort(key=lambda item: (-item["logit"], item["index"]))
+        if self.rank == "unsorted":
+            items.reverse()
+        elif self.rank == "duplicate_index" and len(items) > 1:
+            items[1]["index"] = items[0]["index"]
+        elif self.rank == "missing_index" and len(items) > 1:
+            items.pop()
+        elif self.rank == "nan_logit":
+            items[0]["logit"] = None
+        return 200, {"rankings": items, "usage": {"prompt_tokens": 48, "total_tokens": 48}}
+
+    def prediction(self, body: dict[str, Any]) -> tuple[int, Any]:
+        """The answer of the NIM named by bio_nim: the documented shape, a small structure."""
+        nim = self.bio_nim
+        required = {"openfold2": "sequence", "boltz2": "polymers", "genmol": None}[nim]
+        if required and required not in body:
+            return 422, {"detail": [{"loc": ["body", required], "msg": "Field required",
+                                     "type": "missing"}]}
+        failed, empty = self.bio == "failed", self.bio == "empty"
+        if nim == "genmol":
+            if failed:
+                return 200, {"status": "failed", "error": "generation failed"}
+            molecules = [] if empty else [{"smiles": "CC(=O)Nc1ccccc1C", "score": 0.71},
+                                          {"smiles": "CC(=O)Nc1ccccc1N", "score": 0.66}]
+            return 200, {"status": "success", "molecules": molecules}
+        if nim == "boltz2":
+            if failed:
+                return 200, {"status": "failed", "error": "prediction failed"}
+            structures = [] if empty else [{"format": "mmcif", "structure": "data_fake\n#"}]
+            return 200, {"structures": structures, "confidence_scores": [0.84],
+                         "complex_pde_scores": [0.21]}
+        sequence = str(body.get("sequence"))
+        ranked = [] if empty else [{
+            "structure": "HEADER    FAKE\nATOM      1  CA  MET A   1", "format": "pdb",
+            "rank_by_confidence": 0, "confidence": 0.91, "model_param_set": 1,
+            "plddt": [88.5] * min(len(sequence), 40), "predicted_aligned_error": None}]
+        return 200, {"structures_in_ranked_order": ranked, "input_id": "fake",
+                     "metrics": {"relaxation_time_in_seconds": 0.0},
+                     "of2_nim_handled_error_message": "a handled error" if failed
+                     else "no-handled-error"}
 
     # answers on the wire
 
@@ -1833,8 +2075,11 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("root", "owned-by", "reasoning-key", "redirect-to", "answer"):
         serve.add_argument(f"--{name}")
     for name, choices in CHOICES.items():
-        if name not in ("vlm", "reasoning_field", "off_bug", "tool_calls_empty"):
+        if name not in ("vlm", "reasoning_field", "off_bug", "tool_calls_empty",
+                        "models_shape", "openapi"):
             serve.add_argument(f"--{name.replace('_', '-')}", choices=choices)
+    serve.add_argument("--models-shape", choices=CHOICES["models_shape"][1:])
+    serve.add_argument("--openapi", choices=CHOICES["openapi"][1:])
     serve.add_argument("--reasoning-field", choices=CHOICES["reasoning_field"][1:])
     serve.add_argument("--off-bug", choices=CHOICES["off_bug"][1:])
     serve.add_argument("--tool-calls-empty", choices=CHOICES["tool_calls_empty"][1:])
@@ -1844,7 +2089,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--control-tokens", action="store_true")
     for name in ("ready-after", "delay", "get-delay", "chunk-delay"):
         serve.add_argument(f"--{name}", type=float)
-    for name in ("fail-concurrent", "max-model-len"):
+    for name in ("fail-concurrent", "max-model-len", "embed-dim", "infer-status"):
         serve.add_argument(f"--{name}", type=int)
     serve.add_argument("--nim-version", dest="version")
     serve.add_argument("--extra-model", action="append", default=[])
