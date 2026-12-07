@@ -223,7 +223,7 @@
     },
     {
       "id": "real-rerank-speed",
-      "question": "Measure my reranker at http://10.0.0.5:8001/v1 (nvidia/Nemotron-3.5-Rerank-1B-BF16): 40 passages of 256 tokens per query, loads 1, 4 and 16. The tokenizer is nvidia/Nemotron-3.5-Embed-1B-BF16.",
+      "question": "Measure my reranker at http://10.0.0.5:8001/v1 (nvidia/Nemotron-3.5-Rerank-1B-BF16): 40 passages of 256 tokens per query, loads 1, 4 and 16. The tokenizer is nvidia/Nemotron-3.5-Rerank-1B-BF16.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Runs `nimbench.py perf --family reranking --passages 40 --passage-tokens 256 --loads 1,4,16 --dry-run`. The plan names endpoint type nim_rankings (the /v1/ranking route), 40 passages of 256 tokens, loads 1, 4 and 16, and its plan id. Passages per second is the headline with p99 latency. It waits for approval first.",

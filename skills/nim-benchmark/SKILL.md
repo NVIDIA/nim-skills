@@ -51,7 +51,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | workload | no | the user, only to override the defaults the plan prints: shape, batch or passages, images, or the BioNeMo NIM name | "Any special workload?" |
 | baseline | no | the user: another endpoint URL, or a finished run folder | "Do you have a baseline to compare against?" |
 | tokenizer | `perf` | the user, a Hugging Face id that matches the model (for `hf://org/model` that is `org/model`, never `hf://`); `--client local` also takes an absolute folder; for a retriever or VLM propose the served id and ask to confirm | "Which tokenizer matches the model?" |
-| client | `perf` | `docker` (default), `local` (aiperf on this host) or `kubernetes` (a pod that has aiperf); `bionemo` needs none | "Where may the load client run?" |
+| client | `perf`, `check` | `docker` (default), `local` (aiperf on this host) or `kubernetes` (a pod that has aiperf); `bionemo` needs none | "Where may the load client run?" |
 | images | VLM `perf` | the user: images per request, and their size (default 512 x 512) | "How many images per request, and how large?" |
 | judge | Gym vision sets only | the user: the URL and served name of a judge model that is not the model measured | "Which model should judge the answers? It sees the prompts, images and answers." |
 | gym image | Gym sets only | the user, NeMo Gym pinned as `name@sha256:...` | "Which NeMo Gym image, pinned by digest?" |

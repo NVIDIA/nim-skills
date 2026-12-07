@@ -63,6 +63,7 @@ def test_closed_loop_count_and_concurrency() -> None:
     assert export["schema"] == nb_loadgen.SCHEMA and export["request_count"]["avg"] == 12
     assert export["status_counts"] == {"200": 12} and export["request_error_rate"]["avg"] == 0
     assert export["request_latency"]["min"] <= export["request_latency"]["p50"] <= export["request_latency"]["max"]
+    assert export["request_latency"]["min"] >= 50.0  # the fake waits 0.05 s: the unit is ms
 
 
 def test_503_with_retry_after_is_shed_and_not_retried() -> None:
@@ -73,6 +74,15 @@ def test_503_with_retry_after_is_shed_and_not_retried() -> None:
     assert export["shed_count"]["avg"] == 6 and export["request_count"]["avg"] == 12
     assert export["request_error_rate"]["avg"] == 0 and export["status_counts"]["503"] == 6
     assert nb_loadgen.check_export(export, 12)[0] == "ok"
+
+
+def test_429_is_shed_like_503_and_not_retried() -> None:
+    with FakeNim("bionemo", infer_status=429) as fake:
+        export = run(bio_plan(fake.url, load=1, requests=4), load=1)
+        sent = fake.posts
+    assert sent == 5  # four counted requests and the warm-up: nothing is sent again
+    assert export["shed_count"]["avg"] == 4 and export["request_error_rate"]["avg"] == 0
+    assert export["status_counts"] == {"429": 4} and "request_latency" not in export
 
 
 def test_timeout() -> None:
@@ -173,7 +183,10 @@ def test_counting_rules_of_export_of() -> None:
     assert doc["request_count"]["avg"] == 5 and doc["shed_count"]["avg"] == 1
     assert doc["request_error_rate"]["avg"] == 2 / 5  # a timeout and a 500, never the shed one
     assert doc["request_throughput"]["avg"] == 0.5
-    assert doc["request_latency"]["avg"] == 2.0 and doc["request_latency"]["max"] == 3.0
+    # milliseconds, as in an AIPerf export: 1 s and 3 s are 1000 and 3000 ms
+    assert doc["request_latency"]["unit"] == "ms"
+    assert doc["request_latency"]["avg"] == 2000.0 and doc["request_latency"]["max"] == 3000.0
+    assert doc["request_latency"]["min"] == 1000.0
 
 
 def test_pool_sha256_only_in_the_manifest() -> None:
@@ -251,6 +264,23 @@ def test_request_file_limits(tmp_path: Path) -> None:
     link.symlink_to(tmp_path / "ok.json")
     with pytest.raises(nb_loadgen.RequestFileError, match="regular file"):
         nb_loadgen.load_request_file(str(link))
+
+
+def test_a_deeply_nested_request_file_is_refused_not_a_traceback(tmp_path: Path) -> None:
+    for text in ('{"path": "/generate", "requests": [' + '{"a":' * 5000 + "1" + "}" * 5000 + "]}", "[" * 100000):
+        with pytest.raises(nb_loadgen.RequestFileError, match="not valid JSON|nested too deep"):
+            nb_loadgen.load_request_file(write_request_file(tmp_path / "deep.json", text))
+    # nested to a depth the parser accepts but the string walk does not: still a named refusal
+    depth = 400
+    body: Any = "x"
+    for _ in range(depth):
+        body = {"a": body}
+    doc = {"path": "/generate", "requests": [body]}
+    try:
+        pool = nb_loadgen.load_request_file(write_request_file(tmp_path / "mid.json", doc))
+        assert pool.nim == "custom"
+    except nb_loadgen.RequestFileError as exc:
+        assert "nested too deep" in str(exc) or "not valid JSON" in str(exc)
 
 
 def test_request_file_accepts_max_tokens_and_refuses_a_credential_shaped_string(tmp_path: Path) -> None:

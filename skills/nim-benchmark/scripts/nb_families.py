@@ -155,6 +155,7 @@ ROWS: dict[str, dict[str, Any]] = {
 # An approved plan covers what it says, so a mistake must not be able to start 100,000 threads.
 MAX_LOAD = 256
 MAX_REQUESTS = 20_000
+MAX_REPEATS = 20  # for the families that are new; a chat run keeps its old, uncapped --repeats
 MAX_ITEMS_PER_REQUEST = 512
 MAX_PASSAGES = 512
 MAX_REQUEST_TIMEOUT_S = 900
@@ -301,6 +302,7 @@ def cap_errors(
     *,
     loads: list[int] | None = None,
     requests: int | None = None,
+    repeats: int | None = None,
     items_per_request: int | None = None,
     passages: int | None = None,
     request_timeout: float | None = None,
@@ -321,6 +323,7 @@ def cap_errors(
 
     over("--loads", max(loads) if loads else None, MAX_LOAD, "concurrent requests")
     over("--requests", requests, MAX_REQUESTS, "requests per run")
+    over("--repeats", repeats, MAX_REPEATS, "runs per load")
     over("--batch-size", items_per_request, MAX_ITEMS_PER_REQUEST, "inputs per request")
     over("--passages", passages, MAX_PASSAGES, "passages per request")
     over("--request-timeout", request_timeout, MAX_REQUEST_TIMEOUT_S, "seconds")

@@ -15,7 +15,7 @@ export in the shape `nim-benchmark/loadgen-v1`. Counting rules:
 A run sends load, so every entry point takes the approved plan id and refuses a plan that does not
 hash to it. The scripts of this skill reach it only through scripts/nimbench.py. Every request goes
 through nb_common.post_json. Only counts, times and hashes are kept: no body, no answer.
-Run it to print this help: python3 scripts/nb_loadgen.py --help (sends nothing).
+It is a library: the guard refuses to start it by hand, and it sends nothing when imported.
 Exit codes: 0 ok, 2 bad input. Never prompts. Standard library only.
 """
 
@@ -176,7 +176,7 @@ def load_request_file(path: str) -> Pool:
         with open(path, "rb") as handle:
             raw = handle.read(nb_families.MAX_REQUEST_FILE_BYTES + 1)
         doc = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # RecursionError: nested far too deep
         raise RequestFileError("the request file is not valid JSON") from None
     if len(raw) > nb_families.MAX_REQUEST_FILE_BYTES:
         raise RequestFileError("the request file is over 1 MiB")
@@ -189,10 +189,13 @@ def load_request_file(path: str) -> Pool:
         raise RequestFileError("requests must be a list of JSON objects")
     if len(bodies) > nb_families.MAX_REQUEST_FILE_BODIES:
         raise RequestFileError(f"at most {nb_families.MAX_REQUEST_FILE_BODIES} requests are allowed")
-    for text in _strings(bodies):
-        if nb_common.TOKEN_SHAPES.search(text) or CREDENTIAL_WORD.search(text):
-            raise RequestFileError("a value looks like a credential")
-    return Pool("custom", route, tuple(bodies), 600, request_set_sha256(route, bodies))
+    try:
+        for text in _strings(bodies):
+            if nb_common.TOKEN_SHAPES.search(text) or CREDENTIAL_WORD.search(text):
+                raise RequestFileError("a value looks like a credential")
+        return Pool("custom", route, tuple(bodies), 600, request_set_sha256(route, bodies))
+    except RecursionError:
+        raise RequestFileError("the request file is nested too deep") from None
 
 
 def shape_ok(nim: str, data: Any) -> bool:
@@ -263,12 +266,14 @@ def export_of(samples: list[Sample], duration: float) -> dict[str, Any]:
         "error_kinds": kinds,
     }
     if ok:
+        # milliseconds, like every AIPerf export, so one report unit holds for every family
         doc["request_latency"] = {
-            "avg": sum(ok) / len(ok),
-            "p50": percentile(ok, 50),
-            "p95": percentile(ok, 95),
-            "min": ok[0],
-            "max": ok[-1],
+            "unit": "ms",
+            "avg": 1000 * sum(ok) / len(ok),
+            "p50": 1000 * percentile(ok, 50),
+            "p95": 1000 * percentile(ok, 95),
+            "min": 1000 * ok[0],
+            "max": 1000 * ok[-1],
         }
     return doc
 

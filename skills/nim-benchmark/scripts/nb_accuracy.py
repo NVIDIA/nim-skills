@@ -60,6 +60,9 @@ FAMILY_SETS = {
     "bionemo": ("bio_golden",),
 }
 # at most this many generated items for the vision suite; the authored suites have a fixed size
+# the smallest suite that can be built: a rerank query needs the right passage, a hard negative
+# and three other countries' passages, so four queries at least
+MIN_ITEMS = {"embed_pairs": 1, "embed_retrieval": 1, "rerank_top1": 4, "vlm_synthetic": 1, "bio_golden": 1}
 MAX_ITEMS = {"embed_pairs": 32, "embed_retrieval": 40, "rerank_top1": 40, "vlm_synthetic": 512, "bio_golden": 100}
 NATIVE_MARGIN_POINTS = 5.0
 NATIVE_MIN_PASS_ITEMS = 100  # a pass needs this many paired items: a perfect run at 40 cannot rule out 7.5 points

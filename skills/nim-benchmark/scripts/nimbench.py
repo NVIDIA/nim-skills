@@ -463,7 +463,7 @@ def resolve_family(args: argparse.Namespace, need_flag: bool) -> tuple[str, str,
             errors.append(
                 error(
                     "family_required",
-                    f"the served name {args.model} looks like a {guessed} NIM, and no --family was given",
+                    f"the served name {args.model} looks like {article(guessed)} {guessed} NIM, and no --family was given",
                     f"Say --family {guessed} (or --family llm to plan a chat run anyway)",
                 )
             )
@@ -531,6 +531,7 @@ def perf_settings(
     errors += nb_families.cap_errors(
         loads=loads,
         requests=args.requests,
+        repeats=None if family in nb_families.CHAT else args.repeats,
         items_per_request=args.batch_size,
         passages=args.passages,
         request_timeout=args.request_timeout,
@@ -828,6 +829,11 @@ def accuracy_sets(args: argparse.Namespace, family: str) -> tuple[list[str], Err
     return sets, errors
 
 
+def article(word: str) -> str:
+    """"a" or "an" for the family name in a message."""
+    return "an" if word[:1] in "aeiou" else "a"
+
+
 def native_errors(args: argparse.Namespace, sets: list[str]) -> Errors:
     """The options that need, or cannot be used with, the native suites."""
     native = [x for x in sets if x in nb_accuracy.NATIVE_SETS]
@@ -837,10 +843,14 @@ def native_errors(args: argparse.Namespace, sets: list[str]) -> Errors:
         if not native:
             errors.append(error("bad_input", "--items is for the native suites", "Drop --items, or use --limit for a Gym set"))
         for name in native:
-            top = nb_accuracy.MAX_ITEMS[name]
-            if not 1 <= args.items <= top:
+            low, top = nb_accuracy.MIN_ITEMS[name], nb_accuracy.MAX_ITEMS[name]
+            if not low <= args.items <= top:
                 errors.append(
-                    error("bad_input", f"--items {args.items} is outside 1 to {top} for {name}", f"Use --items from 1 to {top}")
+                    error(
+                        "bad_input",
+                        f"--items {args.items} is outside {low} to {top} for {name}",
+                        f"Use --items from {low} to {top}",
+                    )
                 )
     if args.floor is not None:
         if not native:
@@ -987,6 +997,7 @@ def cmd_check(args: argparse.Namespace) -> None:
     if found:
         fail_arguments(found)
     spec = baseline_spec(args)
+    args.client = args.client or "docker"  # the default of perf: test the client perf would use
     errors = precondition_errors(args, spec, need_docker=False)
     base, _ = nb_common.split_endpoint(args.endpoint)
     in_pod = getattr(args, "client", None) == "kubernetes"
@@ -1007,7 +1018,7 @@ def cmd_check(args: argparse.Namespace) -> None:
     }
     guessed = nb_families.guess(args.model)
     if source == "default" and guessed in nb_families.NON_CHAT:
-        facts["family_hint"] = f"the served name looks like a {guessed} NIM: say --family {guessed}"
+        facts["family_hint"] = f"the served name looks like {article(guessed)} {guessed} NIM: say --family {guessed}"
     if not nb_families.is_chat(family) and not in_pod:
         facts["health"] = nb_common.health_status(base, args.api_key_env) == 200
     emit(
@@ -1060,9 +1071,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_family_flag(check)
     check.add_argument(
         "--client",
-        choices=("local", "kubernetes"),
-        default="local",
-        help="where endpoint checks run",
+        choices=("docker", "local", "kubernetes"),
+        help="where AIPerf would run, as for perf (default docker); only that client is tested",
     )
     check.add_argument("--namespace", help="namespace of the client pod")
     check.add_argument("--pod", help="client pod with python3 installed")

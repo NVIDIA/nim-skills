@@ -717,3 +717,39 @@ def test_another_suite_version_or_family_is_a_baseline_mismatch(tmp_path: Path) 
     nb_common.write_json(base / "manifest.json", manifest)
     _v, problems = nb_compare.compare_dirs(cand, base, None)
     assert problems[0]["code"] == "baseline_mismatch" and "suite_version" in problems[0]["message"]
+
+
+def test_an_old_gym_accuracy_baseline_matches_a_new_gym_run(tmp_path: Path) -> None:
+    """A Gym baseline written before the families existed has no family or endpoint type."""
+    old = make_acc_run(tmp_path / "old", [1.0] * 40 + [0.0] * 10)
+    new = make_acc_run(
+        tmp_path / "new", [1.0] * 40 + [0.0] * 10, family="llm", endpoint_type="gym"
+    )
+    _verdicts, problems = nb_compare.compare_dirs(new, old, 1.0)
+    assert problems == []
+    plan = nb_accuracy.build_plan(
+        endpoint_v1="http://x/v1", model="m", sets=["gsm8k"], limit=None, full=False, repeats=1,
+        temperature=0.0, max_tokens=4096, key_env=None, image="img@sha256:" + "cd" * 32,
+    )
+    legacy = {k: v for k, v in plan.items() if k not in ("family", "endpoint_type")}
+    assert nb_compare.manifest_diff(
+        plan, legacy, nb_accuracy.MATCH_FIELDS, {**nb_families.MATCH_DEFAULTS, "endpoint_type": "gym"}
+    ) == []
+    # a native-suite run is still another run than that old Gym baseline
+    native = make_acc_run(tmp_path / "nat", [1.0] * 50, family="embedding", endpoint_type="native")
+    assert nb_compare.compare_dirs(native, old, 1.0)[1][0]["code"] == "baseline_mismatch"
+
+
+def test_an_old_vision_speed_baseline_matches_a_new_vlm_run(tmp_path: Path) -> None:
+    """A speed manifest with images written before the families existed has no family key."""
+    vision = {"images_per_request": 1, "image_width": 512, "image_height": 512, "image_format": "png", "image_source": "synthetic"}
+    old = make_perf_run(tmp_path / "old", [40, 41, 42], [2, 2, 2], [600, 610, 620], **vision)
+    new = make_perf_run(
+        tmp_path / "new", [40, 41, 42], [2, 2, 2], [600, 610, 620], family="vlm", endpoint_type="chat", **vision
+    )
+    verdicts, problems = nb_compare.compare_dirs(new, old, 1.0)
+    assert not problems and verdicts["perf"]["loads"]["8"]["verdict"] == "same"
+    # a text-only new run is not that vision baseline, and the other way round
+    text = make_perf_run(tmp_path / "text", [40, 41, 42], [2, 2, 2], [600, 610, 620], family="llm", endpoint_type="chat")
+    assert nb_compare.compare_dirs(text, old, 1.0)[1][0]["code"] == "baseline_mismatch"
+    assert nb_compare.compare_dirs(old, text, 1.0)[1][0]["code"] == "baseline_mismatch"

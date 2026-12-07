@@ -12,13 +12,14 @@ plan does not hash to it. Only counts, ranges, secondary values, gate results an
 never an answer, a vector, a structure or a generated image.
 A validity gate that fails (a wrong count, a NaN, a ranking that is not a permutation, a bad body)
 fails the set as `quality_gate_failed`; it is not a low score.
-Run it to print this help: python3 scripts/nb_native.py --help (sends nothing).
+It is a library: the guard refuses to start it by hand, and it sends nothing when imported.
 Exit codes: 0 ok, 2 bad input. Never prompts. Standard library only.
 """
 
 from __future__ import annotations
 
 import base64
+import http.client
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -73,7 +74,7 @@ class Run:
         """One request through post_json. No answer at all reads as status 0."""
         try:
             return nb_common.post_json(url, body, self.key_env, timeout or self.timeout)
-        except (OSError, ValueError, TimeoutError):
+        except (OSError, ValueError, TimeoutError, http.client.HTTPException):
             return NO_ANSWER
 
     def many(self, url: str, bodies: Sequence[dict[str, Any]]) -> list[PostResult]:
@@ -94,7 +95,8 @@ class Run:
         self.gate(
             "http_ok",
             good,
-            f"{sum(1 for r in results if r.status != 200)} of {len(results)} {what} requests "
+            f"{sum(1 for r in results if r.status != 200 or r.bad_json or r.data is None)} "
+            f"of {len(results)} {what} requests "
             "did not answer 200 with JSON",
         )
         if not good:
@@ -331,8 +333,10 @@ def run_bio_golden(plan: dict[str, Any], run: Run) -> dict[str, Any]:
     bodies = [pool.bodies[i % len(pool.bodies)] for i in range(count)]
     url = run.base + pool.path
     results = [run.post(url, body, timeout) for body in bodies]  # one at a time: this is no load test
-    if results and {r.status for r in results} <= set(nb_loadgen.REJECT_STATUSES):
-        run.answered(results, "prediction")  # raises loadgen_payload_rejected
+    if any(r.status != 200 or r.bad_json or r.data is None for r in results):
+        # A reply that is not 200 with JSON is a validity failure, not a low score: this records
+        # http_ok and raises loadgen_payload_rejected or quality_gate_failed.
+        run.answered(results, "prediction")
     rewards: list[float] = []
     values: list[dict[str, float]] = []
     passed: dict[str, int] = {}

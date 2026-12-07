@@ -48,11 +48,21 @@ def manifest_diff(
 ) -> list[str]:
     """The names of the fields that differ between two manifest sections.
 
-    A field a manifest does not have compares as its legacy value (`family` llm, `endpoint_type`
-    chat), so a baseline written before the families existed still matches a new chat run.
+    A field a manifest does not have compares as its legacy value (`family` llm or vlm when it has
+    images, `endpoint_type` chat, or gym for an accuracy manifest), so a baseline written before the
+    families existed still matches a new run of the same kind.
     """
     legacy = nb_families.MATCH_DEFAULTS if defaults is None else defaults
-    return [f for f in fields if a.get(f, legacy.get(f)) != b.get(f, legacy.get(f))]
+
+    def value(section: dict[str, Any], field: str) -> Any:
+        if field in section:
+            return section[field]
+        # a speed manifest with images written before the families existed was a vision run
+        if field == "family" and (section.get("images_per_request") or 0) > 0:
+            return "vlm"
+        return legacy.get(field)
+
+    return [f for f in fields if value(a, f) != value(b, f)]
 
 
 def lower_is_better(metric_key: str) -> bool:
@@ -159,8 +169,12 @@ def compare_accuracy(
 
     `margin` None means the default of each set: 1 point for a Gym set, 5 for a native suite.
     """
+    # an accuracy manifest written before the families existed was a Gym run
     diff = manifest_diff(
-        cand_manifest["accuracy"], base_manifest["accuracy"], nb_accuracy.MATCH_FIELDS
+        cand_manifest["accuracy"],
+        base_manifest["accuracy"],
+        nb_accuracy.MATCH_FIELDS,
+        {**nb_families.MATCH_DEFAULTS, "endpoint_type": "gym"},
     )
     if diff:
         return None, [mismatch("accuracy", diff)]

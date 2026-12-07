@@ -207,6 +207,27 @@ def test_bio_payload_rejected_and_unknown_pool(tmp_path: Path) -> None:
     assert problems[0]["code"] == "bad_input"
 
 
+@pytest.mark.parametrize(
+    "nim_args",
+    [
+        {"infer_status": 500},
+        {"infer_status": 404},
+        {"infer_body": "invalid_json"},
+        {"fail_every": 6},  # one bad reply among six good ones
+        {"fail_every": 2},
+    ],
+)
+def test_bio_golden_replies_that_are_not_200_json_fail_the_set_not_the_score(
+    nim_args: dict[str, Any], tmp_path: Path
+) -> None:
+    with FakeNim("bionemo", bio="openfold2", **nim_args) as fake:
+        summary, problems = run(tmp_path, fake.url, "bio_golden")
+    assert summary is None and [p["code"] for p in problems] == ["quality_gate_failed"]
+    doc = json.loads((tmp_path / "bio_golden" / "gates.json").read_text())
+    http_ok = {g["name"]: g for g in doc["gates"]}["http_ok"]
+    assert http_ok["ok"] is False and "did not answer 200 with JSON" in http_ok["detail"]
+
+
 def test_the_key_comes_from_the_named_variable_and_never_reaches_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -286,3 +307,93 @@ def test_run_load_and_run_native_set_refuse_a_wrong_plan_id(tmp_path: Path) -> N
         summary, problems = nb_native.run_native_set(native, "000000000000", tmp_path, "bio_golden")
         assert summary is None and problems[0]["code"] == "not_approved"
         assert fake.seen == []
+
+
+class HostileNim:
+    """A loopback server that answers every request with fixed bytes, then closes the connection."""
+
+    def __init__(self, reply: bytes) -> None:
+        import socket
+        import threading
+
+        self.reply = reply
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.stop = False
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def serve(self) -> None:
+        while not self.stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(2)
+                try:
+                    conn.recv(65536)
+                    conn.sendall(self.reply)
+                except OSError:
+                    pass
+
+    def __enter__(self) -> "HostileNim":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        import socket
+
+        self.stop = True
+        try:
+            socket.create_connection(("127.0.0.1", self.sock.getsockname()[1]), timeout=1).close()
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def test_a_malformed_http_reply_is_a_failed_gate_not_a_traceback(tmp_path: Path) -> None:
+    """A bad status line and a JSON body nested far too deep fail the http_ok gate, never raise."""
+    deep = b"[" * 100000
+    replies = {
+        "status": b"NOTHTTP\r\n\r\n",
+        "deep": b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+        % (len(deep), deep),
+    }
+    for label, reply in replies.items():
+        with HostileNim(reply) as fake:
+            _s, problems = run(tmp_path / label, fake.url, "embed_pairs")
+        assert problems and problems[0]["code"] == "quality_gate_failed", label
+        assert gates(tmp_path / label, "embed_pairs")["http_ok"] is False
+
+
+def test_the_health_probe_survives_a_server_that_does_not_speak_http() -> None:
+    with HostileNim(b"NOTHTTP\r\n\r\n") as fake:
+        assert nb_common.health_status(fake.url, None, timeout=2) is None
+    with HostileNim(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n[") as fake:  # a short body
+        assert nb_common.health_status(fake.url, None, timeout=2) in (None, 200)
+
+
+@pytest.mark.parametrize("name", sorted(nb_accuracy.NATIVE_SETS))
+def test_the_smallest_allowed_suite_runs_without_raising(name: str, tmp_path: Path) -> None:
+    """--items accepts MIN_ITEMS up to MAX_ITEMS; the smallest suite must be buildable (a rerank
+    query draws three distractor passages from the other queries, so it needs four queries)."""
+    low = nb_accuracy.MIN_ITEMS[name]
+    fake_family = FAMILY_OF[name]
+    kwargs: dict[str, Any] = {}
+    if name == "bio_golden":
+        pool = nb_loadgen.pool_for("openfold2")
+        assert pool is not None
+        kwargs = {"nim": pool.nim, "request_set_sha256": pool.sha256, "request_timeout_s": 30}
+    with FakeNim(fake_family) as fake:
+        plan = nb_accuracy.build_plan(
+            endpoint_v1=fake.url + "/v1", model="fake/model", sets=[name], limit=None, full=False,
+            repeats=1, temperature=0.0, max_tokens=64, key_env=None, image=None, family=fake_family,
+            items=low, **kwargs,
+        )
+        plan["baseline"], plan["margin"] = None, 5.0
+        plan["plan_id"] = nb_common.plan_id({k: v for k, v in plan.items() if k != "plan_id"})
+        summary, problems = nb_native.run_native_set(plan, plan["plan_id"], tmp_path / name, name)
+    assert summary is None or summary["items"] == low
+    assert all(p["code"] != "tool_failed" for p in problems)

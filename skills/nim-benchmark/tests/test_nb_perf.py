@@ -969,7 +969,12 @@ def test_embedding_export_counts_without_ttft() -> None:
 def test_chat_export_is_refused_for_an_embedding_plan() -> None:
     chat = export_for(40)
     status, why = nb_perf.check_export(chat, 40, "embedding")
-    assert status == "tool_failed" and "not a embedding run" in why and "chat" in why
+    assert status == "tool_failed" and "not from the embedding family" in why and "chat" in why
+    # an embeddings export counted as a reranking plan is refused on its endpoint type alone
+    status, why = nb_perf.check_export(family_export("embeddings", 40), 40, "reranking")
+    assert status == "tool_failed" and "nim_embeddings" in why
+    status, why = nb_perf.check_export(family_export("rankings", 40), 40, "embedding")
+    assert status == "tool_failed" and "nim_rankings" in why
     # and an embeddings export is no chat run either
     assert nb_perf.check_export(family_export("embeddings", 40), 40, "llm")[0] == "tool_failed"
     # an export of the right type that carries chat-only fields was not sent by this plan
@@ -1039,7 +1044,7 @@ def test_a_chat_export_for_an_embedding_run_is_not_counted(
     install(monkeypatch, FakeDocker(lambda load, _r, _a, _s: export_for(max(40, 10 * load))))
     result = nb_perf.run_plan(family_plan("embedding", loads=[1], seeds=[101, 102, 103]), tmp_path)
     assert result["loads"] == {} and result["problems"][0]["code"] == "tool_failed"
-    assert "not a embedding run" in result["problems"][0]["message"]
+    assert "not from the embedding family" in result["problems"][0]["message"]
 
 
 def test_vlm_defaults_and_server_prompt_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1091,7 +1096,10 @@ def test_bionemo_whole_run_counts_three_repeats_and_has_no_salt(tmp_path: Path) 
 def test_bionemo_payload_rejection_is_reported_under_its_own_code(tmp_path: Path) -> None:
     with FakeNim("bionemo", infer_status=422) as fake:
         result = nb_perf.run_plan(bionemo_plan(fake.url), tmp_path)
+        sent = fake.posts
     assert result["loads"] == {} and {p["code"] for p in result["problems"]} == {"loadgen_payload_rejected"}
+    # the first refusal ends the run: one problem, and not a warm-up and four bad requests per repeat
+    assert len(result["problems"]) == 1 and sent <= 5
     assert "bogus_field" in result["problems"][0]["message"] and "secret-text" not in json.dumps(result)
 
 

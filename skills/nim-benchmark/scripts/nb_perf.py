@@ -473,13 +473,13 @@ def check_export(doc: Any, requested: int, family: str = "llm") -> tuple[str, st
     endpoint = config.get("endpoint") if isinstance(config, dict) else None
     ran = endpoint.get("type") if isinstance(endpoint, dict) else None
     if ran is not None and ran != spec["endpoint_type"]:
-        return "tool_failed", f"the export is not a {family} run: it ran endpoint type {ran}"
+        return "tool_failed", f"the export is not from the {family} family: it ran endpoint type {ran}"
     if ran is None and not nb_families.is_chat(family):
         return "tool_failed", "the export does not say which endpoint type it ran"
     if not nb_families.is_chat(family) and any(
         key in (endpoint.get("extra") or {}) for key in ("ignore_eos", "cache_salt")
     ):
-        return "tool_failed", f"the export is not a {family} run: it sent chat-only fields"
+        return "tool_failed", f"the export is not from the {family} family: it sent chat-only fields"
     wanted = [k for k in spec["metrics"] if k not in spec["optional_metrics"]]
     missing = [key for key in wanted if metric(doc, key) is None]
     if missing:
@@ -664,6 +664,7 @@ def run_plan(
     uses_salt = bool(nb_families.row(plan.get("family", "llm"))["uses_salt"])
     salt_ok = True
     client_not_stopped = False
+    rejected = False  # the NIM refused the request body: every other run would send the same one
     loads: dict[str, Any] = {}
     incomplete: list[dict[str, Any]] = []
     problems: list[dict[str, str]] = []
@@ -674,7 +675,7 @@ def run_plan(
     for load in plan["loads"]:
         counted: list[dict[str, float]] = []
         for repeat in range(1, plan["repeats"] + 1):
-            if client_not_stopped:
+            if client_not_stopped or rejected:
                 break
             for _attempt in range(RETRIES + 1):
                 salt = secrets.token_hex(6) if salt_ok and uses_salt else None
@@ -687,6 +688,8 @@ def run_plan(
                     verdict, why, doc = run_once(plan, out, load, repeat, None)
                 if verdict == "client_not_stopped":
                     client_not_stopped = True
+                if verdict == "loadgen_payload_rejected":
+                    rejected = True
                 if verdict == "ok" and doc is not None:
                     counted.append(summarize_run(doc, plan))
                     break

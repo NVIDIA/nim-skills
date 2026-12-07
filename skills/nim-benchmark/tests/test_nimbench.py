@@ -1059,6 +1059,8 @@ def test_family_required_for_a_retriever_looking_name(
     for model, family in ((EMBED_MODEL, "embedding"), (RERANK_MODEL, "reranking"), ("openfold2", "bionemo")):
         code, payload = run(perf_args(tmp_path / "a", "--model", model, "--dry-run"), capsys)
         assert code == 2 and error_codes(payload) == ["family_required"], model
+        article = "an" if family == "embedding" else "a"
+        assert f"looks like {article} {family} NIM" in payload["errors"][0]["message"]
         assert f"--family {family}" in payload["errors"][0]["fix"] and "--family llm" in payload["errors"][0]["fix"]
     for argv in (
         perf_args(tmp_path / "a", "--model", EMBED_MODEL, "--family", "llm", "--dry-run"),
@@ -1159,6 +1161,46 @@ def test_native_accuracy_and_bionemo_perf_need_no_aiperf_on_path(
     assert any(call.get("family") == "bionemo" for call in family_ready)
 
 
+@pytest.mark.parametrize("nim_args", [{"infer_status": 500}, {"infer_status": 404}, {"infer_body": "invalid_json"}, {"fail_every": 6}])
+def test_bionemo_accuracy_against_a_nim_that_does_not_answer_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, nim_args: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    with FakeNim("bionemo", model="openfold2", **nim_args) as fake:
+        argv = ["accuracy", "--endpoint", fake.url + "/v1", "--model", "openfold2", "--family", "bionemo", "--out", str(tmp_path / "r")]
+        _c, plan = run([*argv, "--dry-run"], capsys)
+        assert plan["state"] == "planned", plan["errors"]
+        code, done = run([*argv, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 4 and "quality_gate_failed" in error_codes(done)
+    gates = json.loads((tmp_path / "r" / "accuracy" / "bio_golden" / "gates.json").read_text())["gates"]
+    assert {g["name"]: g["ok"] for g in gates}["http_ok"] is False
+
+
+def test_check_tests_the_client_perf_would_use(
+    capsys: pytest.CaptureFixture[str], family_ready: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default is docker, as for perf: no aiperf on the PATH is fine when Docker is there."""
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b"], capsys)
+    assert code == 0 and not payload["errors"] and payload["facts"]["docker"] is True
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b", "--client", "docker"], capsys)
+    assert code == 0 and not payload["errors"]
+    # local tests aiperf, with the message it always had
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b", "--client", "local"], capsys)
+    assert code == 3 and error_codes(payload) == ["client_missing"]
+    assert "pip install aiperf==" in payload["errors"][0]["fix"]
+    # no Docker: the default client is the one that is missing
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/aiperf" if name == "aiperf" else None)
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b"], capsys)
+    assert code == 3 and error_codes(payload) == ["docker_missing"]
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "qwen7b", "--client", "local"], capsys)
+    assert code == 0 and not payload["errors"]
+    # BioNeMo needs no client at all
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    code, payload = run(["check", "--endpoint", PLAN_URL, "--model", "openfold2", "--family", "bionemo"], capsys)
+    assert code == 0 and not payload["errors"]
+
+
 def test_accuracy_embedding_needs_no_gym_image(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
 ) -> None:
@@ -1211,6 +1253,12 @@ def test_accuracy_sets_must_fit_the_family(tmp_path: Path, capsys: pytest.Captur
         assert code == 2 and error_codes(payload) == ["bad_input"], flags
     code, payload = run(base + ["--family", "embedding", "--items", "33", "--sets", "embed_pairs"], capsys)
     assert code == 2 and "1 to 32" in payload["errors"][0]["message"]
+    # a rerank suite needs four queries to draw its distractors from: fewer is refused before the approval
+    for few in ("1", "2", "3"):
+        code, payload = run(base + ["--family", "reranking", "--items", few], capsys)
+        assert code == 2 and error_codes(payload) == ["bad_input"] and "4 to 40" in payload["errors"][0]["message"], few
+    code, payload = run(base + ["--family", "reranking", "--items", "4"], capsys)
+    assert code == 0 and payload["facts"]["plan"]["limits"] == {"rerank_top1": 4}
 
 
 def test_bionemo_model_is_the_short_name(tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any) -> None:
@@ -1268,6 +1316,8 @@ def test_caps_refuse_loads_requests_items_passages_timeout_and_image_size(
     cases = [
         ("embedding", ["--loads", "1,257"], "--loads"),
         ("embedding", ["--requests", "20001"], "--requests"),
+        ("bionemo", ["--repeats", "21"], "--repeats"),
+        ("reranking", ["--repeats", "3000000"], "--repeats"),
         ("embedding", ["--batch-size", "513"], "--batch-size"),
         ("reranking", ["--passages", "513"], "--passages"),
         ("bionemo", ["--request-timeout", "901"], "--request-timeout"),
@@ -1278,7 +1328,7 @@ def test_caps_refuse_loads_requests_items_passages_timeout_and_image_size(
         assert code == 2 and error_codes(payload) == ["bad_input"], (family, flags, payload["errors"])
         assert flag in payload["errors"][0]["message"] and "at most" in payload["errors"][0]["fix"]
     # values at the caps are accepted
-    for family, flags in (("embedding", ["--loads", "256", "--requests", "20000", "--batch-size", "512"]), ("reranking", ["--passages", "512"]), ("bionemo", ["--request-timeout", "900"])):
+    for family, flags in (("embedding", ["--loads", "256", "--requests", "20000", "--batch-size", "512"]), ("reranking", ["--passages", "512"]), ("bionemo", ["--request-timeout", "900", "--repeats", "20"])):
         code, payload = run(fam_perf(tmp_path / "b", family, *flags, "--dry-run"), capsys)
         assert code == 0, (family, payload["errors"])
 

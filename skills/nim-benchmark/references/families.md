@@ -114,11 +114,12 @@ machine. A BioNeMo request has no model id; `--model` is the NIM's short name (a
   **shed**: counted on their own, never an error, never retried (a NIM with admission control
   refuses work above its queue limit). Timeouts, other statuses and bodies that break the documented
   shape are errors; a run with errors is repeated once, then not counted.
-- Numbers: p50 and maximum latency (p99 of a few requests is the maximum, so it is not used),
+- Numbers: p50 and maximum latency in ms (p99 of a few requests is the maximum, so it is not used),
   requests per second, shed requests. The verdict uses p50 latency and requests per second.
 - `--client docker` or `kubernetes` is `family_client_unsupported`: omit `--client`. The key comes
   from `--api-key-env` and goes in a header to the endpoint only; a redirect is never followed.
-- Not verified on a real NIM by the skill authors: the predict route of OpenFold2 and the shed
+- Not verified on a real NIM by the skill authors: the predict route of OpenFold2, the
+  `GET /v1/health/ready` route (`check` and the client need it to answer 200) and the shed
   behaviour under admission control. The first run of a NIM can take minutes (kernels build).
 
 ## What each run saves

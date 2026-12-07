@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -468,7 +469,7 @@ def post_json(
         return PostResult(status, None, True, ())
     try:
         return PostResult(status, json.loads(raw.decode("utf-8")), False, ())
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, or nested so deep that the parser gives up
         return PostResult(status, None, True, ())
 
 
@@ -479,7 +480,7 @@ def health_status(base: str, key_env: str | None = None, timeout: float = 10) ->
     """The HTTP status of the NIM's readiness route, or None when nothing answered."""
     try:
         return get_status(base + HEALTH_PATH, key_env, timeout)
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError, http.client.HTTPException):
         return None
 
 
