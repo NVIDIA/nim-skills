@@ -966,10 +966,21 @@ def test_handoff_mismatch_keeps_url_credentials_out_of_the_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = deploy_file(tmp_path)
-    other = BASE.replace("://", "://user:dummy-password@")
+    password = token_hex(12)
+    other = BASE.replace("://", f"://user:{password}@")
     code, payload = run(["check", "--from", str(path), "--endpoint", other], capsys)
     assert (code, payload["errors"][0]["code"]) == (3, "handoff_mismatch")
-    assert "dummy-password" not in json.dumps(payload)
+    assert password not in json.dumps(payload)
+
+
+def test_handoff_refuses_userinfo_without_printing_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    password = token_hex(12)
+    path = deploy_file(tmp_path, endpoint=CAND.replace("://", f"://user:{password}@"))
+    code, payload = run(["check", "--from", str(path)], capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_handoff")
+    assert password not in json.dumps(payload)
 
 
 @pytest.mark.parametrize(
@@ -979,7 +990,7 @@ def test_handoff_mismatch_keeps_url_credentials_out_of_the_error(
         ({"endpoint": "nim.example.test:8000"}, 2, "bad_handoff"),
         ({"endpoint": "http://["}, 2, "bad_handoff"),
         ({"endpoint": "http://"}, 2, "bad_handoff"),
-        ({"endpoint": "http://user:dummy-password@gpu-01:8000"}, 2, "bad_handoff"),
+        ({"endpoint": "http://nim.example.test\x00:8000"}, 2, "bad_handoff"),
         ({"model": ""}, 2, "bad_handoff"),
         ({"result": "fail"}, 3, "handoff_not_verified"),
     ],
@@ -1070,8 +1081,10 @@ def test_a_later_run_without_from_drops_the_old_deployment(
     assert "measured on nim-deploy" not in (tmp_path / "a" / "report.md").read_text()
 
 
+@pytest.mark.parametrize("legacy_manifest", [False, True])
 def test_each_section_keeps_the_deployment_it_measured(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    legacy_manifest: bool,
 ) -> None:
     install_perf(monkeypatch, 40, 40)
     first = deploy_file(tmp_path, run_id="run-a")
@@ -1079,6 +1092,12 @@ def test_each_section_keeps_the_deployment_it_measured(
     perf = ["perf", "--from", str(first), "--tokenizer", "tok", "--loads", "8", "--baseline", BASE, *out]
     _c, plan = run([*perf, "--dry-run"], capsys)
     run([*perf, "--approved", plan["facts"]["plan_id"]], capsys)
+    manifest_path = tmp_path / "a" / "manifest.json"
+    if legacy_manifest:
+        manifest = json.loads(manifest_path.read_text())
+        del manifest["perf"]["endpoint"]
+        del manifest["perf"]["model"]
+        manifest_path.write_text(json.dumps(manifest))
     (tmp_path / "b").mkdir()
     second = deploy_file(tmp_path / "b", run_id="run-b", endpoint=BASE, model="another-model")
     install_gym(monkeypatch, 0, 0)

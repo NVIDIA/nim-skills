@@ -551,11 +551,29 @@ def test_record_can_retry_a_handoff_after_saving_done(
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "endpoint_publish_failed")
     assert nd.load_state("run1")["state"] == "done"
     assert pending.exists() and not path.exists()
+    code, status = call(capsys, "status", "run1")
+    assert code == 0 and status["next"] == "record"
+    assert "record run1 --result ok" in status["facts"]["next_command"]
     code, payload = call(capsys, *args)
     assert code == 0 and Path(payload["facts"]["endpoint_file"]) == path
     assert path.exists() and not pending.exists()
     entry, = [json.loads(line) for line in log.read_text().splitlines()]
     assert (entry["run_id"], entry["result"], entry["reason"]) == ("run1", "ok", "verified")
+
+
+def test_diagnose_reloads_a_run_that_finished_recording(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    before_record = nd.load_state("run1")
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0
+    path = Path(payload["facts"]["endpoint_file"])
+    nd.transition(before_record, "diagnose")
+    latest = nd.load_state("run1")
+    assert latest["history"][-1]["from"] == "done"
+    assert latest["state"] == "diagnose" and not path.exists()
 
 
 def test_the_benchmark_hint_quotes_a_path_with_spaces(

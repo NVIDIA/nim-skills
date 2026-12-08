@@ -548,13 +548,18 @@ def append_record(entry: dict[str, Any], retry: bool) -> None:
 
 
 def cmd_record(args: argparse.Namespace) -> None:
-    state = load_or_fail(args.run)
+    load_or_fail(args.run)
+    with nd.handoff_lock(args.run):
+        record_locked(args, load_or_fail(args.run))
+
+
+def record_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
     current = state["state"]
     folder = nd.run_dir(state["run_id"])
     path = folder / nd.ENDPOINT_FILE
     pending = folder / nd.PENDING_ENDPOINT_FILE
     outcome = state.get("record_outcome") or {}
-    retry = current == "done" and outcome.get("result") == args.result == "ok" and pending.is_file()
+    retry = args.result == "ok" and nd.record_pending(state)
     if not retry and current != "record" and "record" not in nd.EDGES.get(current, ()):
         fix = "Record is reachable from verify, diagnose or rollback; advance there first"
         refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
@@ -585,7 +590,7 @@ def cmd_record(args: argparse.Namespace) -> None:
     except OSError as exc:
         if not has_endpoint:
             raise
-        fix = "Restore write access, then run the same record command again"
+        fix = "Restore write access, then repeat record without running deploy triage"
         refuse("done", "endpoint_publish_failed", f"cannot publish endpoint.json: {exc}", fix,
                nd.EXIT_PRECONDITION)
     facts: dict[str, Any] = {"run_id": state["run_id"], "result": args.result}

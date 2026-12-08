@@ -453,8 +453,11 @@ def cmd_perf(args: argparse.Namespace) -> None:
     run_plan = {**plan, "plan_id": pid}
     names, _ = check_endpoint(args, base, args.model, args.api_key_env)
     result = nb_perf.run_plan(run_plan, out)
+    summary = {k: result[k] for k in ("loads", "incomplete", "cache_salt")}
+    if args.deploy_handoff:
+        summary["deployment"] = args.deploy_handoff["sha256"]
     nb_common.write_json(
-        out / "perf" / "summary.json", {k: result[k] for k in ("loads", "incomplete", "cache_salt")}
+        out / "perf" / "summary.json", summary
     )
     manifest = update_manifest(out, args, names, "perf", plan, pid)
     spec = plan["baseline"]
@@ -591,7 +594,10 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
         args, nb_common.split_endpoint(args.endpoint)[0], args.model, args.api_key_env
     )
     result = nb_accuracy.run_plan(run_plan, out)
-    nb_common.write_json(out / "accuracy" / "summary.json", {"sets": result["sets"]})
+    summary = {"sets": result["sets"]}
+    if args.deploy_handoff:
+        summary["deployment"] = args.deploy_handoff["sha256"]
+    nb_common.write_json(out / "accuracy" / "summary.json", summary)
     manifest = update_manifest(out, args, names, "accuracy", plan, pid)
     spec = plan["baseline"]
     problems: Errors = list(result["problems"])
@@ -793,6 +799,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def valid_handoff_url(url: str) -> bool:
+    if any(ord(char) < 32 or ord(char) == 127 for char in url):
+        return False
     try:
         parts = urllib.parse.urlsplit(url)
         parts.port  # noqa: B018 - raises on a bad port
@@ -811,7 +819,7 @@ def is_loopback(url: str) -> bool:
     except ValueError:
         try:  # accept the same alternate numeric IPv4 forms as the system resolver, without DNS
             address = ipaddress.IPv4Address(socket.inet_aton(host))
-        except OSError:
+        except (OSError, ValueError):
             return False
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped

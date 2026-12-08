@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import fcntl
 import json
 import os
 import re
 import shlex
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NoReturn
@@ -273,6 +276,35 @@ def save_state(state: dict[str, Any]) -> None:
     write_atomic(run_dir(state["run_id"]) / "state.json", text)
 
 
+@contextmanager
+def handoff_lock(run_id: str) -> Iterator[None]:
+    """Serialize publication and withdrawal for one deployment run."""
+    with (run_dir(run_id) / ".endpoint.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def record_pending(state: dict[str, Any]) -> bool:
+    return (
+        state["state"] == "done"
+        and (state.get("record_outcome") or {}).get("result") == "ok"
+        and (run_dir(state["run_id"]) / PENDING_ENDPOINT_FILE).is_file()
+    )
+
+
+def record_triage(run_id: str, facts: dict[str, Any]) -> dict[str, Any]:
+    with handoff_lock(run_id):
+        state = load_state(run_id)
+        state.setdefault("verify", {})["triage"] = facts
+        if "diagnose" in EDGES.get(state["state"], ()) and (
+            state.get("attempts", {}).get("diagnose", 0) < MAX_VISITS
+        ):
+            _transition(state, "diagnose", None)
+        else:
+            save_state(state)
+        return state
+
+
 def input_value(state: dict[str, Any], key: str) -> Any:
     entry = state.get("inputs", {}).get(key)
     return entry.get("value") if isinstance(entry, dict) else None
@@ -440,6 +472,18 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
 
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
     """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
+    if to == "diagnose":
+        with handoff_lock(state["run_id"]):
+            # A record may have finished since the diagnosis command loaded its state.
+            latest = load_state(state["run_id"])
+            state.clear()
+            state.update(latest)
+            _transition(state, to, artifacts)
+    else:
+        _transition(state, to, artifacts)
+
+
+def _transition(state: dict[str, Any], to: str, artifacts: list[str] | None) -> None:
     current = state["state"]
     if to not in EDGES.get(current, ()):
         raise ValueError(f"illegal transition {current} -> {to}")

@@ -90,6 +90,29 @@ def test_manifest_diff_names_only_the_fields_that_differ() -> None:
     assert nb_compare.manifest_diff(a, a, ("x", "y", "z")) == []
 
 
+def test_accuracy_does_not_mix_deployment_generations(tmp_path: Path) -> None:
+    folder = make_acc_run(tmp_path / "run", [1.0])
+    manifest = nb_common.read_json(folder / "manifest.json")
+    manifest["accuracy"]["deployment"] = {"sha256": "first"}
+    manifest["plan_ids"] = {"accuracy": "p"}
+    summary_path = folder / "accuracy" / "summary.json"
+    summary = nb_common.read_json(summary_path)
+    summary["deployment"] = summary["sets"]["gsm8k"]["deployment"] = "first"
+    nb_common.write_json(summary_path, summary)
+    scores_path = folder / "accuracy" / "gsm8k" / "scores.json"
+    scores = nb_common.read_json(scores_path)
+    scores["deployment"] = "first"
+    nb_common.write_json(scores_path, scores)
+    assert nb_compare.current_scores(folder, manifest, "gsm8k") == scores
+    scores["deployment"] = "second"  # same plan ID, new deployment
+    nb_common.write_json(scores_path, scores)
+    assert nb_compare.current_scores(folder, manifest, "gsm8k") is None
+    summary["deployment"] = summary["sets"]["gsm8k"]["deployment"] = "second"
+    nb_common.write_json(summary_path, summary)
+    assert nb_compare.current_summary(folder, manifest, "accuracy") is None
+    assert "## Accuracy" not in nb_compare.report_md(manifest, folder, {})
+
+
 def test_lower_is_better_follows_the_metric_name() -> None:
     assert nb_compare.lower_is_better("ttft_p99") and nb_compare.lower_is_better("e2e_avg")
     assert not nb_compare.lower_is_better("otps_avg") and not nb_compare.lower_is_better("rps_avg")

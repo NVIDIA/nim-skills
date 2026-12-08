@@ -481,8 +481,8 @@ def cmd_triage(args: argparse.Namespace) -> None:
     facts: dict[str, Any] = {"matches": matches, "lines_scanned": len(lines)}
     if not matches:
         facts["tail"] = [line[:300] for line in lines[-20:]]
-    remember(state, "triage", {"matches": [match["id"] for match in matches]})
-    advance(state, "diagnose")
+    if state is not None:
+        state = nd.record_triage(state["run_id"], {"matches": [match["id"] for match in matches]})
     finish(state, True, "ask_user", facts)
 
 

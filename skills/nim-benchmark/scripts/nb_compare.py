@@ -44,6 +44,22 @@ def lower_is_better(metric_key: str) -> bool:
     return LOWER_IS_BETTER[metric_key.split("_")[0]]
 
 
+def measured_deployment(manifest: dict[str, Any], mode: str) -> str | None:
+    deployment = (manifest.get(mode) or {}).get("deployment")
+    return deployment.get("sha256") if isinstance(deployment, dict) else None
+
+
+def current_summary(folder: Path, manifest: dict[str, Any], mode: str) -> dict[str, Any] | None:
+    """A summary can be replaced before its corresponding manifest is saved."""
+    try:
+        summary = nb_common.read_json(folder / mode / "summary.json")
+    except (OSError, ValueError):
+        return None
+    if isinstance(summary, dict) and summary.get("deployment") == measured_deployment(manifest, mode):
+        return summary
+    return None
+
+
 def compare_perf(
     cand_manifest: dict[str, Any], base_manifest: dict[str, Any], cand_dir: Path, base_dir: Path
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
@@ -51,8 +67,11 @@ def compare_perf(
     diff = manifest_diff(cand_manifest["perf"], base_manifest["perf"], nb_perf.MATCH_FIELDS)
     if diff:
         return None, [mismatch("perf", diff)]
-    cand = nb_common.read_json(cand_dir / "perf" / "summary.json")["loads"]
-    base = nb_common.read_json(base_dir / "perf" / "summary.json")["loads"]
+    cand_summary = current_summary(cand_dir, cand_manifest, "perf")
+    base_summary = current_summary(base_dir, base_manifest, "perf")
+    if cand_summary is None or base_summary is None:
+        return None, [mismatch("perf", ["summary deployment"])]
+    cand, base = cand_summary["loads"], base_summary["loads"]
     loads: dict[str, Any] = {}
     for load in sorted(set(cand) & set(base), key=int):
         metrics = {
@@ -82,8 +101,8 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
     left by an earlier plan in the same folder is not this run's score.
     """
     try:
-        summary = nb_common.read_json(folder / "accuracy" / "summary.json")
-        if not isinstance(summary, dict) or not isinstance(summary.get("sets"), dict):
+        summary = current_summary(folder, manifest, "accuracy")
+        if summary is None or not isinstance(summary.get("sets"), dict):
             return None
         entry = summary["sets"].get(name)
         if not isinstance(entry, dict):
@@ -92,6 +111,9 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
     except (OSError, ValueError):
         return None
     if not isinstance(scores, dict):
+        return None
+    deployment = measured_deployment(manifest, "accuracy")
+    if entry.get("deployment") != deployment or scores.get("deployment") != deployment:
         return None
     items_hash = scores.get("items_hash")
     rewards = scores.get("rewards")
@@ -216,8 +238,8 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
                 f"profile {deployment.get('model_profile') or 'not pinned'} "
                 f"({deployment.get('profile_check') or 'not checked'})"
             )
-    if (out / "perf" / "summary.json").exists():
-        summary = nb_common.read_json(out / "perf" / "summary.json")
+    summary = current_summary(out, manifest, "perf")
+    if summary is not None:
         lines += [
             "",
             "## Speed",
@@ -244,8 +266,8 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
                 f"{item['needed']} repeats counted. It has no verdict."
             )
         lines.append(f"\nTimes are in ms. Cache salt: {summary.get('cache_salt', '?')}.")
-    if (out / "accuracy" / "summary.json").exists():
-        summary = nb_common.read_json(out / "accuracy" / "summary.json")
+    summary = current_summary(out, manifest, "accuracy")
+    if summary is not None:
         lines += [
             "",
             "## Accuracy",

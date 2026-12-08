@@ -238,6 +238,8 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
         "rollback": ("rollback", rollback_command(state)),
         "record": ("record", script(f"nimdeploy.py record {run} --result ok")),
     }
+    if nd.record_pending(state):
+        return table["record"]
     return table.get(current, ("done", ""))
 
 
