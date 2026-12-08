@@ -37,6 +37,8 @@ model-free image also needs `model_path`. Values the user did not give are recor
 | `shm_size` | `/dev/shm` size | `16g` |
 | `model_profile` | sets `NIM_MODEL_PROFILE` | unset: NIM picks |
 | `model_path` | sets `NIM_MODEL_PATH` for a model-free image | unset |
+| `lora_dir`, `lora_model` | local static adapter directory and exact served adapter ID | unset |
+| `checkpoint_dir` | local full checkpoint directory, with an explicit `served_model_name` | unset |
 | `served_model_name` | sets `NIM_SERVED_MODEL_NAME` | unset |
 | `pass_hf_token` | also pass `HF_TOKEN` by name | false |
 | `env` | extra non-secret variables | none |
@@ -96,3 +98,30 @@ All from the NIM LLM docs, version 2.1.4, fetched 2026-10-22. The docs step re-r
 | model-free sources and credentials | https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-free-nim.html |
 | profile selection, `list-model-profiles` | https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-profiles-and-selection.html |
 | `NIM_HTTP_API_PORT` | not in these pages; some images set it in their `Env` |
+## Fine-tuned models
+
+Use a compatible NIM image and a profile documented for your model and GPU. Read the
+[NVIDIA LoRA guide](https://docs.nvidia.com/nim/large-language-models/advanced-use-cases/finetune-lora)
+or [checkpoint guide](https://docs.nvidia.com/nim/large-language-models/deployment/model-download)
+when recording the run's docs check.
+
+- **Static LoRA:** Start with `--target docker --set runner=docker --model BASE_ID
+  --set lora_dir=/absolute/adapter-root --set lora_model=ADAPTER_ID`. The adapter root
+  holds a subdirectory named for the adapter. Select a LoRA-capable profile. The
+  Docker runner mounts the root read-only and sets `NIM_PEFT_SOURCE`.
+- **Full checkpoint:** Use `--target docker --set runner=docker
+  --set checkpoint_dir=/absolute/checkpoint --set served_model_name=TUNED_ID`.
+  The Docker runner mounts the checkpoint read-only and sets `NIM_MODEL_PATH`.
+
+Render, validate, and get approval as usual. Run ready and smoke on the same URL,
+then record the result. Smoke requires the exact fine-tuned ID and checks that the
+completion identifies it. For LoRA it also requires the base ID and checks the
+adapter's parent if the server reports it. The result names the configured directory
+and the verified API model ID. The API ID does not attest to the checkpoint bytes.
+
+Use `facts.benchmark.endpoint` and `facts.benchmark.model` for `nim-benchmark`.
+For LoRA, use `facts.benchmark.baseline` and `facts.benchmark.baseline_model` for the
+base model on the same endpoint. For a full checkpoint, get the base model's URL
+and served ID from the user. For both `perf` and `accuracy`, pass those values with
+`--endpoint`, `--model`, `--baseline`, and `--baseline-model`. Plan with `--dry-run`
+and obtain benchmark approval before sending load.

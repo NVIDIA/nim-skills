@@ -106,14 +106,19 @@ def get_json(
         return 0, None, str(exc)[:300]
 
 
-def served_ids(base: str) -> tuple[int, list[str], str]:
+def served_cards(base: str) -> tuple[int, list[dict[str, Any]], str]:
     status, models, detail = get_json(f"{base}/v1/models")
     items = (models or {}).get("data", []) if isinstance(models, dict) else []
     return (
         status,
-        [item["id"] for item in items if isinstance(item, dict) and item.get("id")],
+        [item for item in items if isinstance(item, dict) and item.get("id")],
         detail,
     )
+
+
+def served_ids(base: str) -> tuple[int, list[str], str]:
+    status, cards, detail = served_cards(base)
+    return status, [card["id"] for card in cards], detail
 
 
 # Keys that name the one profile the server runs. The public NIM API reference says /v1/metadata
@@ -246,6 +251,10 @@ def port_problem(state: dict[str, Any] | None) -> dict[str, str] | None:
 
 def cmd_ready(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
+    if state is not None and nd.fine_tuned_model(state):
+        checks = state.get("verify") or {}
+        if checks.pop("smoke", None) is not None:
+            nd.save_state(state)
     advance(state, "wait_ready")
     mismatch = port_problem(state)
     if mismatch:
@@ -328,9 +337,36 @@ def profile_mismatch(
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
     base = args.url.rstrip("/")
-    requested = args.model or (nd.input_value(state, "model") if state else None)
-    _, ids, _ = served_ids(base)
-    if requested and (requested in ids or not ids):
+    tuned = nd.fine_tuned_model(state) if state else None
+    requested = args.model or tuned or (nd.input_value(state, "model") if state else None)
+    baseline = None
+    if tuned:
+        assert state is not None
+        if (state.get("verify") or {}).pop("smoke", None) is not None:
+            nd.save_state(state)
+        status, cards, _ = served_cards(base)
+        model_card = next((card for card in cards if card["id"] == tuned), None)
+        if nd.input_value(state, "lora_dir"):
+            baseline = nd.input_value(state, "served_model_name") or nd.input_value(state, "model")
+        parent = model_card.get("parent") if model_card else None
+        ids = [card["id"] for card in cards]
+        if (
+            status != 200 or requested != tuned or model_card is None
+            or (baseline and (baseline not in ids or parent not in (None, "", baseline)))
+        ):
+            finish(
+                state, False, "ask_user", {"model": tuned, "served_models": ids},
+                [nd.error(
+                    "fine_tune_not_served",
+                    "The endpoint did not confirm the expected fine-tuned model or its base",
+                    "Check the mounted artifact, served IDs, and model profile",
+                )], nd.EXIT_PRECONDITION,
+            )
+    else:
+        _, ids, _ = served_ids(base)
+    if tuned:
+        model = tuned
+    elif requested and (requested in ids or not ids):
         model = requested
     elif len(ids) == 1:
         model = ids[0]
@@ -359,12 +395,32 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     status, payload, detail = get_json(f"{base}/v1/chat/completions", body, args.timeout)
     latency = round((time.perf_counter() - start) * 1000, 1)
     choices = (payload or {}).get("choices") or [] if isinstance(payload, dict) else []
+    reported_model = payload.get("model") if isinstance(payload, dict) else None
+    if tuned and status == 200 and choices and reported_model != tuned:
+        finish(
+            state, False, "ask_user", {"model": tuned, "reported_model": reported_model},
+            [nd.error(
+                "fine_tune_model_mismatch", "The response did not identify the requested model",
+                "Check the model routing and retry verification",
+            )], nd.EXIT_PRECONDITION,
+        )
     if status == 200 and choices:
         facts = {
             "model": model,
             "latency_ms": latency,
             "finish_reason": choices[0].get("finish_reason"),
         }
+        if tuned:
+            assert state is not None
+            facts["benchmark"] = {"endpoint": base, "model": tuned}
+            if baseline:
+                facts["benchmark"].update(baseline=base, baseline_model=baseline)
+            facts["fine_tune"] = {
+                "configured_artifact": (
+                    nd.input_value(state, "lora_dir") or nd.input_value(state, "checkpoint_dir")
+                ),
+                "verified_served_model": reported_model,
+            }
         check = ((state or {}).get("verify") or {}).get("ready", {}).get("profile_check")
         if check:  # repeated here so the final report shows it
             facts.update(profile_check=check, warnings=profile_warning(check))

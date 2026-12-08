@@ -19,6 +19,7 @@ from typing import Any
 import nd_common as nd
 import pytest
 import verify
+import nimdeploy
 from _testkit import (
     DOCKER_VALUES,
     K8S_VALUES,
@@ -187,6 +188,66 @@ def test_smoke_uses_the_single_served_id_when_the_name_is_not_served(
     with endpoint(routes) as url:
         code, payload = run(capsys, "smoke", "--url", url, "--model", "Other/Name")
     assert (code, payload["facts"]["model"]) == (0, "meta/llama-3.1-8b-instruct")
+
+
+@pytest.mark.parametrize(
+    ("cards", "response_model", "error"),
+    [
+        ([{"id": "base"}], "tuned", "fine_tune_not_served"),
+        ([{"id": "base"}, {"id": "tuned", "parent": "other"}], "tuned", "fine_tune_not_served"),
+        ([{"id": "base"}, {"id": "tuned", "parent": "base"}], "base", "fine_tune_model_mismatch"),
+        ([{"id": "base"}, {"id": "tuned", "parent": "base"}], "tuned", None),
+    ],
+)
+def test_fine_tuned_smoke_requires_the_adapter_and_checks_its_parent(
+    capsys: pytest.CaptureFixture[str], cards: list[dict[str, str]],
+    response_model: str, error: str | None,
+) -> None:
+    make_run(
+        {**DOCKER_VALUES, "model": "base", "lora_dir": "/data/adapters", "lora_model": "tuned"},
+        target="docker", state="verify",
+    )
+    routes = {
+        "/v1/models": [(200, {"data": cards})],
+        "/v1/chat/completions": [(200, {**CHAT, "model": response_model})],
+    }
+    with endpoint(routes) as url:
+        code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
+    if error:
+        assert (code, payload["errors"][0]["code"]) == (3, error)
+    else:
+        assert code == 0
+        assert payload["facts"]["benchmark"]["baseline_model"] == "base"
+        assert payload["facts"]["benchmark"]["model"] == "tuned"
+
+
+def test_full_checkpoint_ready_smoke_and_record_pass_verified_target_to_benchmark(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(
+        {**DOCKER_VALUES, "checkpoint_dir": "/data/tuned", "served_model_name": "tuned"},
+        target="docker", state="wait_ready",
+    )
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, {"data": [{"id": "tuned"}]})],
+        "/v1/chat/completions": [(200, {**CHAT, "model": "tuned"})],
+    }
+    with endpoint(routes) as url:
+        assert run(capsys, "ready", "--url", url, "--run", "run1")[0] == 0
+        with pytest.raises(SystemExit) as stop:
+            nimdeploy.main(["record", "run1", "--result", "ok"])
+        assert stop.value.code == 3
+        assert json.loads(capsys.readouterr().out)["errors"][0]["code"] == "fine_tune_not_verified"
+        assert run(capsys, "smoke", "--url", url, "--run", "run1")[0] == 0
+        with pytest.raises(SystemExit) as stop:
+            nimdeploy.main(["record", "run1", "--result", "ok"])
+    assert stop.value.code == 0
+    facts = json.loads(capsys.readouterr().out)["facts"]
+    assert facts["benchmark"] == {"endpoint": url, "model": "tuned"}
+    assert facts["fine_tune"] == {
+        "configured_artifact": "/data/tuned", "verified_served_model": "tuned",
+    }
 
 
 def test_smoke_with_several_served_ids_asks_the_user(capsys: pytest.CaptureFixture[str]) -> None:

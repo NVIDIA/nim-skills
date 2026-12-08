@@ -90,7 +90,15 @@ Before you ask the user to approve, check each item: render succeeded; `docs-che
 - The user has the endpoint URL and the served model name.
 - A failed or abandoned run is recorded with `--result fail` and a reason, and the user knows its state.
 
+## Fine-tuned models
+
+For a local LoRA adapter or a full fine-tuned checkpoint, use the Docker runner and
+follow [the fine-tuned model instructions](references/docker.md#fine-tuned-models).
+Show the artifact directory and expected served ID before approval. After ready and
+smoke pass, use the recorded `facts.benchmark` to plan a comparison in `nim-benchmark`.
+
 ## Common mistakes
+
 | mistake | do instead |
 |---|---|
 | Typing the start, apply or delete command from memory | Run `facts.next_command` exactly, alone in its call |

@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import types
+from pathlib import Path
 from typing import Any
 
 import nd_common as nd
@@ -60,6 +61,25 @@ def test_render_matches_golden(case: str) -> None:
 def test_script_is_valid_bash() -> None:
     text = docker_runner.render_text({**BASE, "gpus": "0,1", "cache_dir": "/data/nim cache"})
     subprocess.run(["bash", "-n"], input=text, text=True, check=True)
+
+
+@pytest.mark.parametrize(
+    ("inputs", "variable", "destination"),
+    [
+        ({"lora_model": "adapter", "model": "base"}, "NIM_PEFT_SOURCE", "/opt/nim/adapters"),
+        ({"served_model_name": "tuned"}, "NIM_MODEL_PATH", "/opt/nim/checkpoint"),
+    ],
+)
+def test_fine_tuned_artifact_mount_is_read_only(
+    tmp_path: Path, inputs: dict[str, Any], variable: str, destination: str
+) -> None:
+    artifact = tmp_path / "local artifacts"
+    artifact.mkdir()
+    key = "lora_dir" if "lora_model" in inputs else "checkpoint_dir"
+    rendered = docker_runner.render_text({**BASE, **inputs, key: str(artifact)})
+    assert f"-e {variable}={destination}" in rendered
+    assert f"--mount 'type=bind,src={artifact},dst={destination},readonly'" in rendered
+    subprocess.run(["bash", "-n"], input=rendered, text=True, check=True)
 
 
 def test_nim_container_facts_are_in_the_script() -> None:

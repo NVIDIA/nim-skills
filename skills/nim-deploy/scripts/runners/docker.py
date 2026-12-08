@@ -45,6 +45,9 @@ docker run inputs (required: image; a model-free image also needs model_path):
   model_profile      NIM_MODEL_PROFILE (default: unset, NIM auto-selects)
   model_path         NIM_MODEL_PATH for a model-free NIM, e.g. hf://org/model (default: unset)
   served_model_name  NIM_SERVED_MODEL_NAME (default: unset)
+  lora_dir           local directory containing the static adapter subdirectory
+  lora_model         exact served LoRA adapter ID; set --model to the base model's served ID
+  checkpoint_dir     local full checkpoint directory; requires served_model_name
   pass_hf_token      also pass HF_TOKEN by name from your environment (default false)
   env                extra non-secret environment, {NAME: value} (default: none)
   extra_args         engine arguments after the image, e.g. "--max-num-seqs 64" (default: none)
@@ -78,9 +81,15 @@ def missing_inputs(inputs: dict[str, Any]) -> list[str]:
     """A model-free image has no model inside: the user names the source (hf://org/model)."""
     missing = (
         ["model_path"]
-        if is_model_free(inputs.get("image")) and not inputs.get("model_path")
+        if is_model_free(inputs.get("image")) and not (
+            inputs.get("model_path") or inputs.get("checkpoint_dir")
+        )
         else []
     )
+    if inputs.get("lora_dir") or inputs.get("lora_model"):
+        missing.extend(key for key in ("lora_dir", "lora_model", "model") if not inputs.get(key))
+    if inputs.get("checkpoint_dir") and not inputs.get("served_model_name"):
+        missing.append("served_model_name")
     several = "," in str(inputs.get("image_ports") or "") and not inputs.get("container_port")
     return missing + (["container_port"] if several else [])
 
@@ -217,6 +226,41 @@ def _env_pair(variable: str, value: Any) -> str:
     return shlex.quote(f"{variable}={text}")
 
 
+def _fine_tune_mount(inputs: dict[str, Any], extra_env: dict[str, Any]) -> tuple[str, str] | None:
+    lora = inputs.get("lora_dir") or inputs.get("lora_model")
+    checkpoint = inputs.get("checkpoint_dir")
+    if not lora and not checkpoint:
+        return None
+    if lora and checkpoint:
+        raise RenderError("Choose either lora_dir or checkpoint_dir")
+    if lora:
+        key, variable, target = "lora_dir", "NIM_PEFT_SOURCE", "/opt/nim/adapters"
+        base = inputs.get("served_model_name") or inputs.get("model")
+        if not inputs.get("model") or not inputs.get("lora_model") or inputs["lora_model"] == base:
+            raise RenderError("LoRA requires distinct base and adapter model IDs")
+        reserved = {"NIM_PEFT_SOURCE", "NIM_PEFT_REFRESH_INTERVAL", "NIM_SERVED_MODEL_NAME"}
+    else:
+        key, variable, target = "checkpoint_dir", "NIM_MODEL_PATH", "/opt/nim/checkpoint"
+        if inputs.get("model_path") or not inputs.get("served_model_name"):
+            raise RenderError("checkpoint_dir requires served_model_name and replaces model_path")
+        reserved = {"NIM_MODEL_PATH", "NIM_SERVED_MODEL_NAME"}
+    if reserved.intersection(extra_env):
+        raise RenderError("Fine-tuned model inputs conflict with extra environment settings")
+    try:
+        path = Path(str(inputs.get(key) or "")).expanduser()
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        raise RenderError(f"{key} must name an existing local directory") from None
+    if (
+        not path.is_absolute() or not resolved.is_dir() or resolved in (Path("/"), Path.home())
+        or any(char in str(resolved) for char in ',:"')
+        or any(ord(char) < 32 for char in str(resolved))
+    ):
+        raise RenderError(f"{key} must name a dedicated absolute local directory without commas or quotes")
+    mount = shlex.quote(f"type=bind,src={resolved},dst={target},readonly")
+    return _env_pair(variable, target), mount
+
+
 def render_text(inputs: dict[str, Any]) -> str:
     image, name = inputs.get("image"), inputs.get("name")
     if not isinstance(image, str) or not nd.IMAGE_REFERENCE.fullmatch(image):
@@ -246,6 +290,9 @@ def render_text(inputs: dict[str, Any]) -> str:
     if not isinstance(extra_env, dict):
         raise RenderError("env must be a mapping of NAME to value")
     env += [_env_pair(variable, extra_env[variable]) for variable in sorted(extra_env)]
+    artifact = _fine_tune_mount(inputs, extra_env)
+    if artifact:
+        env.append(artifact[0])
     flags = [
         f"--name {shlex.quote(name)}",
         f"--label {shlex.quote('nim-deploy.run=' + str(inputs.get('run_id', '')))}",
@@ -255,6 +302,8 @@ def render_text(inputs: dict[str, Any]) -> str:
     if nd.flag_input(inputs, "run_as_host_user", True):
         flags.append('-u "$(id -u):0"')
     flags += [f"-e {item}" for item in env]
+    if artifact:
+        flags.append(f"--mount {artifact[1]}")
     flags += [f"-v {cache['volume']}", f"-p {port}:{container_port}", f"--restart {restart}"]
     flags.append(shlex.quote(image))
     flags += [shlex.quote(arg) for arg in nd.parse_extra_args(inputs.get("extra_args"))]

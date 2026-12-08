@@ -65,6 +65,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 TARGETS = ("docker", *REQUIRED)
 MANIFESTS = {"nim-operator": "nimservice.yaml"}  # targets deployed with kubectl apply -f FILE
 MAX_VISITS = 3
+FINE_TUNE_INPUTS = ("lora_dir", "lora_model", "checkpoint_dir")
 APPROVAL_TTL = timedelta(minutes=60)
 DOCS_TTL = timedelta(minutes=60)  # a docs check older than this is stale at approval time
 # Input sources the skill chose itself (recomputed when the image changes); others are the
@@ -276,6 +277,15 @@ def input_value(state: dict[str, Any], key: str) -> Any:
     return entry.get("value") if isinstance(entry, dict) else None
 
 
+def fine_tuned_model(state: dict[str, Any]) -> str | None:
+    """The exact API model ID expected for a fine-tuned run."""
+    if input_value(state, "lora_dir"):
+        return input_value(state, "lora_model")
+    if input_value(state, "checkpoint_dir"):
+        return input_value(state, "served_model_name")
+    return None
+
+
 def run_inputs(state: dict[str, Any]) -> dict[str, Any]:
     """The non-empty inputs plus run_id: what the renderers read."""
     inputs = {key: input_value(state, key) for key in state.get("inputs", {})}
@@ -448,6 +458,8 @@ def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = Non
         )
     for artifact in artifacts or []:
         state.setdefault("artifacts", {})[str(artifact)] = sha256_file(artifact)
+    if to in ("apply", "diagnose") and fine_tuned_model(state):
+        state.pop("verify", None)
     state["attempts"][to] = visits + 1
     state.setdefault("history", []).append({"from": current, "to": to, "at": utc_now().isoformat()})
     state["state"] = to

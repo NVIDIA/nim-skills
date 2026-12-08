@@ -92,6 +92,15 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
     if values.get("runner") and values["runner"] not in runners.registry():
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
+    runner = runners.name_for(values["runner"]) if "runner" in values else runners.name_of(state)
+    if any(values.get(key, nd.input_value(state, key)) for key in nd.FINE_TUNE_INPUTS) and (
+        state["target"] != "docker" or runner != "docker"
+    ):
+        refuse(
+            state["state"], "unsupported_fine_tune_target",
+            "Local fine-tuned artifacts require the Docker runner",
+            "Start the run with --target docker --set runner=docker",
+        )
     old_image = nd.input_value(state, "image")
     context_changed = (
         source == "user" and "context" in values
@@ -479,13 +488,31 @@ def cmd_record(args: argparse.Namespace) -> None:
     if current != "record" and "record" not in nd.EDGES.get(current, ()):
         fix = "Record is reachable from verify, diagnose or rollback; advance there first"
         refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
+    facts = {"run_id": state["run_id"], "result": args.result}
+    tuned = nd.fine_tuned_model(state)
+    if tuned and args.result == "ok":
+        verify = state.get("verify") or {}
+        ready, smoke = verify.get("ready") or {}, verify.get("smoke") or {}
+        benchmark = smoke.get("benchmark") or {}
+        previous = (state.get("history") or [{}])[-1].get("from")
+        if (
+            (current != "verify" and (current != "record" or previous != "verify"))
+            or not ready.get("ready") or not ready.get("url")
+            or ready["url"] != benchmark.get("endpoint") or benchmark.get("model") != tuned
+        ):
+            refuse(
+                current, "fine_tune_not_verified", "The fine-tuned model did not pass both checks",
+                "Run verify.py ready and smoke against the same URL, then record from verify",
+                nd.EXIT_PRECONDITION,
+            )
+        facts.update(benchmark=benchmark, fine_tune=smoke["fine_tune"])
     if current != "record":
         nd.transition(state, "record")
     nd.transition(state, "done")
     entry = {
         "run_id": state["run_id"],
         "target": state["target"],
-        "model": nd.input_value(state, "model"),
+        "model": tuned or nd.input_value(state, "model"),
         "result": args.result,
         "reason": args.reason,
         "attempts": state["attempts"],
@@ -494,7 +521,7 @@ def cmd_record(args: argparse.Namespace) -> None:
     fd = os.open(nd.runs_root() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
-    nd.emit(True, "done", "done", {"run_id": state["run_id"], "result": args.result})
+    nd.emit(True, "done", "done", facts)
 
 
 def build_parser() -> argparse.ArgumentParser:

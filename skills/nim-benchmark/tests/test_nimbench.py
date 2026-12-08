@@ -257,6 +257,19 @@ def test_accuracy_with_a_baseline_endpoint_gives_a_paired_verdict(
     assert (out / "baseline" / "accuracy" / "summary.json").exists()
 
 
+def test_accuracy_can_compare_two_model_ids_on_one_endpoint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = install_gym(monkeypatch, cand_wrong=100, base_wrong=100)
+    args = acc_args(tmp_path, "--baseline", CAND, "--baseline-model", "base")
+    code, plan = run([*args, "--dry-run"], capsys)
+    assert code == 0 and not fake.calls
+    code, done = run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 0 and done["facts"]["verdicts"]["accuracy"]["sets"]["gsm8k"]["verdict"]
+    assert [call[call.index("--model") + 1] for call in fake.calls] == ["qwen7b", "base"]
+    assert [call[call.index("--model-url") + 1] for call in fake.calls] == [CAND, CAND]
+
+
 def test_accuracy_without_a_baseline_reports_scores_with_ranges(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

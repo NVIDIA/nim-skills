@@ -225,7 +225,7 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
     if current == "render":
         return "render", script(RENDERERS[state["target"]].format(run=run))
     url = shlex.quote(endpoint_url(state))
-    model = nd.input_value(state, "model")
+    model = nd.fine_tuned_model(state) or nd.input_value(state, "model")
     model_flag = f" --model {shlex.quote(str(model))}" if model else ""  # else: the one served id
     table = {
         "validate": ("validate", script(f"validate.py --run {run}")),
@@ -385,6 +385,11 @@ def approval_summary(state: dict[str, Any]) -> dict[str, Any]:
         "docs_warning": docs["warning"],
         "run_basis": docs["run_basis"],
         "model_profile": nd.input_value(state, "model_profile"),
+        **{
+            key: nd.input_value(state, key)
+            for key in (*nd.FINE_TUNE_INPUTS, "served_model_name")
+            if nd.input_value(state, key)
+        },
         "extra_args": nd.input_value(state, "extra_args"),
         "env": nd.input_value(state, "env"),
         "handoff": handoff.summary(state),
