@@ -309,6 +309,18 @@ def test_a_docker_endpoint_file_has_no_kubernetes_fields(
     assert (data["context"], data["namespace"], data["port_forward"]) == (None, None, None)
 
 
+def test_a_kubernetes_handoff_with_an_ingress_url_has_no_port_forward(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    url = "https://nim.example.test"
+    passed_checks("run1", url)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    data = json.loads(Path(payload["facts"]["endpoint_file"]).read_text())
+    assert code == 0 and data["endpoint"] == url
+    assert (data["context"], data["namespace"], data["port_forward"]) == ("prod-a", "nim-prod", None)
+
+
 @pytest.mark.parametrize(
     "verify",
     [
@@ -468,6 +480,82 @@ def test_a_failed_endpoint_write_leaves_the_run_to_record_again(
     monkeypatch.setattr(nd, "write_atomic", write_atomic)
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and Path(payload["facts"]["endpoint_file"]).exists()
+
+
+def test_a_failed_done_transition_does_not_publish_the_endpoint(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    save_state = nd.nd_state.save_state
+    path = nd.run_dir("run1") / "endpoint.json"
+
+    def fail_done(state: dict[str, Any]) -> None:
+        if state["state"] == "done":
+            assert not path.exists()
+            raise OSError("Cannot save completed run")
+        save_state(state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(nd.nd_state, "save_state", fail_done)
+        with pytest.raises(OSError, match="Cannot save completed run"):
+            call(capsys, "record", "run1", "--result", "ok")
+    assert not path.exists()
+    assert not path.with_name(nd.PENDING_ENDPOINT_FILE).exists()
+    assert nd.load_state("run1")["state"] == "record"
+    code, _ = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and path.exists()
+
+
+def test_advancing_to_apply_clears_verification_from_an_earlier_deployment(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="approve")
+    passed_checks("run1")
+    for step in ("apply", "wait_ready", "verify"):
+        code, _ = call(capsys, "advance", "run1", "--to", step)
+        assert code == 0
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and payload["facts"]["endpoint_file"] is None
+    assert not (nd.run_dir("run1") / "endpoint.json").exists()
+
+
+@pytest.mark.parametrize("fail_at", ["log", "publish"])
+def test_record_can_retry_a_handoff_after_saving_done(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, fail_at: str
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    folder = nd.run_dir("run1")
+    path, pending = folder / nd.ENDPOINT_FILE, folder / nd.PENDING_ENDPOINT_FILE
+    log = nd.runs_root() / "runs.jsonl"
+    open_file, replace = os.open, Path.replace
+
+    def fail_log(path: str | Path, *args: Any, **kwargs: Any) -> int:
+        if Path(path) == log:
+            raise OSError("Run log is unavailable")
+        return open_file(path, *args, **kwargs)
+
+    def fail_publish(source: Path, target: Path) -> Path:
+        if source == pending:
+            raise OSError("Cannot publish handoff")
+        return replace(source, target)
+
+    args = ("record", "run1", "--result", "ok", "--reason", "verified")
+    with monkeypatch.context() as patch:
+        if fail_at == "log":
+            patch.setattr(os, "open", fail_log)
+        else:
+            patch.setattr(Path, "replace", fail_publish)
+        code, payload = call(capsys, *args)
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "endpoint_publish_failed")
+    assert nd.load_state("run1")["state"] == "done"
+    assert pending.exists() and not path.exists()
+    code, payload = call(capsys, *args)
+    assert code == 0 and Path(payload["facts"]["endpoint_file"]) == path
+    assert path.exists() and not pending.exists()
+    entry, = [json.loads(line) for line in log.read_text().splitlines()]
+    assert (entry["run_id"], entry["result"], entry["reason"]) == ("run1", "ok", "verified")
 
 
 def test_the_benchmark_hint_quotes_a_path_with_spaces(

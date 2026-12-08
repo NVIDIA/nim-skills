@@ -189,12 +189,26 @@ def compare_dirs(
 
 def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> str:
     """The report: numbers only. It names no prompt and no answer."""
-    lines = [f"# nim-benchmark report: {manifest.get('model', '?')}", ""]
-    lines.append(
-        f"Endpoint: {manifest.get('endpoint', '?')}   Plan: {manifest.get('plan_ids', {})}"
-    )
-    for section, label in (("perf", "Speed"), ("accuracy", "Accuracy")):
-        deployment = (manifest.get(section) or {}).get("deployment")
+    labels = {"perf": "Speed", "accuracy": "Accuracy"}
+    default_target = (manifest.get("endpoint", "?"), manifest.get("model", "?"))
+    targets = {
+        mode: (section.get("endpoint", default_target[0]), section.get("model", default_target[1]))
+        for mode in labels
+        if isinstance(section := manifest.get(mode), dict)
+    }
+    first_target = next(iter(targets.values()), default_target)
+    mixed_targets = any(target != first_target for target in targets.values())
+    plans = manifest.get("plan_ids", {})
+    if mixed_targets:
+        lines = ["# nim-benchmark report", "", f"Plans: {plans}"]
+    else:
+        endpoint, model = first_target
+        lines = [f"# nim-benchmark report: {model}", "", f"Endpoint: {endpoint}   Plan: {plans}"]
+    for mode, (endpoint, model) in targets.items():
+        label = labels[mode]
+        if mixed_targets:
+            lines.append(f"{label} endpoint: {endpoint}, model: {model}")
+        deployment = manifest[mode].get("deployment")
         if isinstance(deployment, dict):  # given with --from: say what was measured
             lines.append(
                 f"{label} measured on nim-deploy run {deployment.get('deploy_run')} "

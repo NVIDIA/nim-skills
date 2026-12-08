@@ -900,6 +900,14 @@ def test_from_a_deploy_file_gives_the_endpoint_and_model(
     assert deployment["profile_check"] == "confirmed"
 
 
+def test_a_handoff_accepts_an_uppercase_http_scheme(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = deploy_file(tmp_path, endpoint="HTTP://gpu-01:8000")
+    code, _ = run(["check", "--from", str(path)], capsys)
+    assert code == 0
+
+
 def test_a_plan_from_the_deploy_file_matches_the_same_plan_by_flags(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -931,6 +939,39 @@ def test_a_flag_that_disagrees_with_the_deploy_file_is_refused(
     assert code == 0
 
 
+def test_a_keyed_handoff_requires_an_explicit_endpoint_before_probing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = deploy_file(tmp_path)
+    probes: list[tuple[str, str]] = []
+
+    def probe(base: str, model: str, key: str) -> tuple[list[str], nimbench.Errors]:
+        probes.append((base, key))
+        return [model], []
+
+    monkeypatch.setattr(nb_common, "check_endpoint", probe)
+    args = ["check", "--from", str(path), "--api-key-env", "MY_API_KEY"]
+    code, payload = run(args, capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "handoff_endpoint_required")
+    assert not probes
+    code, payload = run([*args, "--endpoint", BASE], capsys)
+    assert (code, payload["errors"][0]["code"]) == (3, "handoff_mismatch")
+    assert not probes
+    code, _ = run([*args, "--endpoint", CAND], capsys)
+    assert code == 0
+    assert probes and set(probes) == {(CAND.removesuffix("/v1"), "MY_API_KEY")}
+
+
+def test_handoff_mismatch_keeps_url_credentials_out_of_the_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = deploy_file(tmp_path)
+    other = BASE.replace("://", "://user:dummy-password@")
+    code, payload = run(["check", "--from", str(path), "--endpoint", other], capsys)
+    assert (code, payload["errors"][0]["code"]) == (3, "handoff_mismatch")
+    assert "dummy-password" not in json.dumps(payload)
+
+
 @pytest.mark.parametrize(
     ("changes", "code", "error_code"),
     [
@@ -938,6 +979,7 @@ def test_a_flag_that_disagrees_with_the_deploy_file_is_refused(
         ({"endpoint": "nim.example.test:8000"}, 2, "bad_handoff"),
         ({"endpoint": "http://["}, 2, "bad_handoff"),
         ({"endpoint": "http://"}, 2, "bad_handoff"),
+        ({"endpoint": "http://user:dummy-password@gpu-01:8000"}, 2, "bad_handoff"),
         ({"model": ""}, 2, "bad_handoff"),
         ({"result": "fail"}, 3, "handoff_not_verified"),
     ],
@@ -980,7 +1022,11 @@ def test_a_kubernetes_deploy_file_is_refused_for_a_pod_client(
 
 
 @pytest.mark.parametrize(
-    "host", ["localhost", "127.0.0.1", "[::1]", "[0:0:0:0:0:0:0:1]", "0.0.0.0"]
+    "host",
+    [
+        "localhost", "localhost.", "127.0.0.1", "[::1]", "[0:0:0:0:0:0:0:1]",
+        "[::ffff:127.0.0.1]", "0.0.0.0", "127.1", "2130706433", "0x7f000001",
+    ],
 )
 def test_a_loopback_deploy_file_is_refused_for_a_pod_client(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], host: str
@@ -1030,11 +1076,11 @@ def test_each_section_keeps_the_deployment_it_measured(
     install_perf(monkeypatch, 40, 40)
     first = deploy_file(tmp_path, run_id="run-a")
     out = ["--out", str(tmp_path / "a")]
-    perf = ["perf", "--from", str(first), "--tokenizer", "tok", "--loads", "8", *out]
+    perf = ["perf", "--from", str(first), "--tokenizer", "tok", "--loads", "8", "--baseline", BASE, *out]
     _c, plan = run([*perf, "--dry-run"], capsys)
     run([*perf, "--approved", plan["facts"]["plan_id"]], capsys)
     (tmp_path / "b").mkdir()
-    second = deploy_file(tmp_path / "b", run_id="run-b")
+    second = deploy_file(tmp_path / "b", run_id="run-b", endpoint=BASE, model="another-model")
     install_gym(monkeypatch, 0, 0)
     acc = ["accuracy", "--from", str(second), "--gym-image", IMAGE, "--sets", "gsm8k", *out]
     _c, plan = run([*acc, "--dry-run"], capsys)
@@ -1046,3 +1092,7 @@ def test_each_section_keeps_the_deployment_it_measured(
     report = (tmp_path / "a" / "report.md").read_text()
     assert "Speed measured on nim-deploy run run-a" in report
     assert "Accuracy measured on nim-deploy run run-b" in report
+    assert f"Speed endpoint: {CAND.removesuffix('/v1')}, model: qwen7b" in report
+    assert f"Accuracy endpoint: {BASE.removesuffix('/v1')}, model: another-model" in report
+    verdicts = json.loads((tmp_path / "a" / "compare.json").read_text())
+    assert verdicts["perf"]["loads"]["8"]["verdict"] == "same"

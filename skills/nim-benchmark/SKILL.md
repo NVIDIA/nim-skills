@@ -73,8 +73,10 @@ Run `perf` and `accuracy` into the same `--out` for "both": one manifest, one re
 After nim-deploy, give `--from FILE` (its `facts.endpoint_file`) in place of `--endpoint` and
 `--model` in every command below; the plan id is the same as with the two flags. The file must be
 a nim-deploy `endpoint.json` (`bad_handoff`) from a verified run (`handoff_not_verified`), and a
-flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means. For a Kubernetes deployment the URL is
-`localhost` through the file's `port_forward`: keep it running and measure from this machine.
+flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means.
+With `--api-key-env`, also give the trusted URL for that key with `--endpoint` before any probe
+(`handoff_endpoint_required`). Get that URL from the user or a trusted configuration.
+If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
 `check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
 `--client docker` (host networking) or `--client local`. A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with

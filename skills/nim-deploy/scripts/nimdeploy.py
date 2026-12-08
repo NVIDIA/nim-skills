@@ -465,7 +465,6 @@ def cmd_approve(args: argparse.Namespace) -> None:
     if state["state"] == "rollback":  # the user renewed the approval; the run stays in rollback
         nd.save_state(state)
         report(state)
-    state.pop("verify", None)  # a new deployment: checks of an earlier one no longer count
     nd.transition(state, "apply")
     nd.emit(
         True,
@@ -478,12 +477,12 @@ def cmd_approve(args: argparse.Namespace) -> None:
 ENDPOINT_SCHEMA = "nim-deploy/endpoint-v1"
 
 
-def write_endpoint(state: dict[str, Any]) -> tuple[Path | None, str]:
-    """After a passed ready and smoke check, write endpoint.json for nim-benchmark --from.
+def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Collect endpoint.json data after a passed ready and smoke check.
 
     It holds only what the checks proved (the URL that answered and the served model that
     replied) plus where it came from. No key: nim-deploy never sets an endpoint key.
-    Returns (path, "") or (None, why no file was written)."""
+    Returns (data, "") or (None, why the handoff is unavailable)."""
     history = state.get("history") or [{}]
     came_from = state["state"] if state["state"] != "record" else history[-1].get("from")
     if came_from != "verify":
@@ -510,50 +509,88 @@ def write_endpoint(state: dict[str, Any]) -> tuple[Path | None, str]:
         "profile_check": (ready.get("profile_check") or {}).get("status"),
         "context": nd.input_value(state, "context") if kubernetes else None,
         "namespace": nd.input_value(state, "namespace") if kubernetes else None,
-        # Kubernetes runs are checked through a port-forward: it must be running to reach them.
-        "port_forward": ne.port_forward(state) if kubernetes else None,
+        "port_forward": (
+            ne.port_forward(state) if ready["url"].lower() == ne.PORT_FORWARD_URL else None
+        ),
         "recorded_at": nd.utc_now().isoformat(),
     }
-    path = nd.run_dir(state["run_id"]) / "endpoint.json"
-    nd.write_atomic(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
-    return path, ""
+    return data, ""
+
+
+def finish_record(state: dict[str, Any], result: str, reason: str, handoff: bool) -> dict[str, Any]:
+    if state["state"] != "record":
+        nd.transition(state, "record")
+    entry = {
+        "run_id": state["run_id"],
+        "target": state["target"],
+        "model": nd.input_value(state, "model"),
+        "result": result,
+        "reason": reason,
+        "attempts": state["attempts"],
+        "ts": nd.utc_now().isoformat(),
+    }
+    if handoff:
+        state["record_outcome"] = entry  # saved with done, for a retry after a failed publication
+    nd.transition(state, "done")
+    return entry
+
+
+def append_record(entry: dict[str, Any], retry: bool) -> None:
+    log = nd.runs_root() / "runs.jsonl"
+    line = json.dumps(entry, sort_keys=True) + "\n"
+    if retry and log.exists():
+        with log.open() as handle:
+            if any(previous == line for previous in handle):
+                return
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as handle:
+        handle.write(line)
 
 
 def cmd_record(args: argparse.Namespace) -> None:
     state = load_or_fail(args.run)
     current = state["state"]
-    if current != "record" and "record" not in nd.EDGES.get(current, ()):
+    folder = nd.run_dir(state["run_id"])
+    path = folder / nd.ENDPOINT_FILE
+    pending = folder / nd.PENDING_ENDPOINT_FILE
+    outcome = state.get("record_outcome") or {}
+    retry = current == "done" and outcome.get("result") == args.result == "ok" and pending.is_file()
+    if not retry and current != "record" and "record" not in nd.EDGES.get(current, ()):
         fix = "Record is reachable from verify, diagnose or rollback; advance there first"
         refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
-    endpoint: tuple[Path | None, str] = (None, "")
-    if args.result == "ok":  # before the run is done, so a failed write can be recorded again
+    has_endpoint, why = retry, ""
+    if not retry:
+        data, why = endpoint_handoff(state) if args.result == "ok" else (None, "")
+        has_endpoint = data is not None
+        path.unlink(missing_ok=True)  # withdraw files left by older versions before retrying
+        # Stage while the run can still be retried. Publish after saving both state and log.
+        if data is not None:
+            try:
+                nd.write_atomic(pending, json.dumps(data, indent=2, sort_keys=True) + "\n")
+            except OSError as exc:
+                fix = "Make the run folder writable, then run the same record command again"
+                refuse(current, "endpoint_write_failed", f"cannot stage endpoint.json: {exc}", fix,
+                       nd.EXIT_PRECONDITION)
+        else:
+            pending.unlink(missing_ok=True)
         try:
-            endpoint = write_endpoint(state)
-        except OSError as exc:
-            fix = "Make the run folder writable, then run the same record command again"
-            refuse(current, "endpoint_write_failed", f"cannot write endpoint.json: {exc}", fix,
-                   nd.EXIT_PRECONDITION)
-    if endpoint[0] is None:  # a file left by an interrupted earlier record must not outlive it
-        (nd.run_dir(state["run_id"]) / "endpoint.json").unlink(missing_ok=True)
-    if current != "record":
-        nd.transition(state, "record")
-    nd.transition(state, "done")
-    entry = {
-        "run_id": state["run_id"],
-        "target": state["target"],
-        "model": nd.input_value(state, "model"),
-        "result": args.result,
-        "reason": args.reason,
-        "attempts": state["attempts"],
-        "ts": nd.utc_now().isoformat(),
-    }
-    fd = os.open(nd.runs_root() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as handle:
-        handle.write(json.dumps(entry, sort_keys=True) + "\n")
+            outcome = finish_record(state, args.result, args.reason, has_endpoint)
+        except BaseException:
+            pending.unlink(missing_ok=True)
+            raise
+    try:
+        append_record(outcome, retry)
+        if has_endpoint:
+            pending.replace(path)
+    except OSError as exc:
+        if not has_endpoint:
+            raise
+        fix = "Restore write access, then run the same record command again"
+        refuse("done", "endpoint_publish_failed", f"cannot publish endpoint.json: {exc}", fix,
+               nd.EXIT_PRECONDITION)
     facts: dict[str, Any] = {"run_id": state["run_id"], "result": args.result}
     if args.result == "ok":
-        path, why = endpoint
-        if path:
+        if has_endpoint:
             facts["endpoint_file"] = str(path)
             facts["benchmark"] = (
                 "To benchmark it, nim-benchmark takes this file: nimbench.py check --from "

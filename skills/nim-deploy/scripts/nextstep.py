@@ -31,6 +31,7 @@ RENDERERS = {
     "helm": "render_k8s.py --run {run} --kind helm",
     "nim-operator": "render_k8s.py --run {run} --kind nim-operator",
 }
+PORT_FORWARD_URL = "http://localhost:8000"
 INSTRUCTION = (
     "Show this summary to the user. Run approve only after the user replies with the token."
 )
@@ -196,7 +197,7 @@ def endpoint_url(state: dict[str, Any]) -> str:
         return str(nd.input_value(state, "url"))
     if state["target"] == "docker":
         return str(runners.runner_of(state).ready_url(nd.run_inputs(state)))
-    return "http://localhost:8000"  # Kubernetes: reached through port_forward
+    return PORT_FORWARD_URL  # Kubernetes: reached through port_forward
 
 
 def triage_command(state: dict[str, Any]) -> str:

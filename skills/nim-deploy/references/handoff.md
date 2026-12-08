@@ -147,7 +147,7 @@ back) deletes the file. It holds what the checks proved and where it came from, 
 | `schema` | `nim-deploy/endpoint-v1` |
 | `endpoint`, `model` | the URL that answered `verify.py ready`, and the served model that answered `verify.py smoke` |
 | `run_id`, `target`, `image`, `model_profile`, `profile_check` | the run, so a benchmark report can say what it measured |
-| `context`, `namespace`, `port_forward` | Kubernetes only: the URL is `localhost` through `port_forward`, which must be running while the benchmark runs; a nim-benchmark client pod cannot use it |
+| `context`, `namespace`, `port_forward` | Kubernetes only. The file includes the port-forward command when verification used its local URL. Keep it running during a benchmark from this machine. A client pod needs a URL it can reach. |
 
 nim-benchmark takes it with `nimbench.py check|perf|accuracy --from FILE` in place of `--endpoint`
 and `--model`, and records the run in its manifest. Its plan still needs its own approval: this

@@ -65,6 +65,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 TARGETS = ("docker", *REQUIRED)
 MANIFESTS = {"nim-operator": "nimservice.yaml"}  # targets deployed with kubectl apply -f FILE
 MAX_VISITS = 3
+ENDPOINT_FILE = "endpoint.json"
+PENDING_ENDPOINT_FILE = ".endpoint.json.pending"
 APPROVAL_TTL = timedelta(minutes=60)
 DOCS_TTL = timedelta(minutes=60)  # a docs check older than this is stale at approval time
 # Input sources the skill chose itself (recomputed when the image changes); others are the
@@ -448,8 +450,13 @@ def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = Non
         )
     for artifact in artifacts or []:
         state.setdefault("artifacts", {})[str(artifact)] = sha256_file(artifact)
+    if to == "apply":  # checks of an earlier deployment no longer count
+        state.pop("verify", None)
+        state.pop("record_outcome", None)
     if to == "diagnose":  # the deployment is in doubt: withdraw its nim-benchmark handoff
-        (run_dir(state["run_id"]) / "endpoint.json").unlink(missing_ok=True)
+        folder = run_dir(state["run_id"])
+        (folder / PENDING_ENDPOINT_FILE).unlink(missing_ok=True)
+        (folder / ENDPOINT_FILE).unlink(missing_ok=True)
     state["attempts"][to] = visits + 1
     state.setdefault("history", []).append({"from": current, "to": to, "at": utc_now().isoformat()})
     state["state"] = to

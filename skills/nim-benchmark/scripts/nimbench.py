@@ -25,6 +25,7 @@ import argparse
 import ipaddress
 import json
 import shutil
+import socket
 import subprocess
 import sys
 import urllib.parse
@@ -109,11 +110,18 @@ def update_manifest(
     """Add one mode's section to the run's manifest.json and return the manifest."""
     path = out / "manifest.json"
     manifest: dict[str, Any] = nb_common.read_json(path) if path.exists() else {}
+    for mode in nb_compare.MODES:
+        previous = manifest.get(mode)
+        if isinstance(previous, dict):
+            for field in ("endpoint", "model"):
+                if field in manifest:
+                    previous.setdefault(field, manifest[field])
+    endpoint = nb_common.split_endpoint(args.endpoint)[0]
     manifest.update(
         {
             "schema": "nim-benchmark/manifest-v1",
             "skill_version": nb_common.VERSION,
-            "endpoint": nb_common.split_endpoint(args.endpoint)[0],
+            "endpoint": endpoint,
             "model": args.model,
             "endpoint_models": names,
         }
@@ -122,6 +130,7 @@ def update_manifest(
     manifest[section] = {
         k: v for k, v in data.items() if k not in ("key_env", "judge_key_env", "endpoint", "model")
     }
+    manifest[section].update(endpoint=endpoint, model=args.model)
     # Each section names the deployment its own numbers came from, and only when this run was
     # given --from: a later run never credits older numbers to its deployment, or the reverse.
     if getattr(args, "deploy_handoff", None):
@@ -293,12 +302,13 @@ def result_fingerprint(folder: Path, mode: str) -> str | None:
         paths = sorted((folder / mode).rglob("scores.json")) if mode == "accuracy" else []
         paths.append(folder / mode / "summary.json")
         evidence = {str(p.relative_to(folder)): p.read_text() for p in paths}
+        section = manifest[mode]
         evidence["manifest"] = nb_common.canonical_json(
             {
-                "mode": manifest[mode],
+                "mode": {k: v for k, v in section.items() if k not in ("endpoint", "model")},
                 "plan_id": plans.get(mode),
-                "endpoint": manifest.get("endpoint"),
-                "model": manifest.get("model"),
+                "endpoint": section.get("endpoint", manifest.get("endpoint")),
+                "model": section.get("model", manifest.get("model")),
             }
         )
         return nb_common.sha256_text(nb_common.canonical_json(evidence))
@@ -782,24 +792,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def parses(url: str) -> bool:
+def valid_handoff_url(url: str) -> bool:
     try:
         parts = urllib.parse.urlsplit(url)
         parts.port  # noqa: B018 - raises on a bad port
     except ValueError:
         return False
-    return bool(parts.hostname)
+    return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None
 
 
 def is_loopback(url: str) -> bool:
     """True when the URL names this machine (localhost, 127.0.0.0/8, ::1 in any spelling)."""
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    host = (urllib.parse.urlsplit(url).hostname or "").lower().removesuffix(".")
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        try:  # accept the same alternate numeric IPv4 forms as the system resolver, without DNS
+            address = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
     return address.is_loopback or address.is_unspecified
 
 
@@ -826,23 +841,29 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
         message = f"{path} is not a nim-deploy endpoint file ({DEPLOY_SCHEMA})"
         return [error("bad_handoff", message, fix)], EXIT_INPUT
     endpoint, model = data.get("endpoint"), data.get("model")
-    if not (isinstance(endpoint, str) and is_url(endpoint) and parses(endpoint)) or not (
+    if not (isinstance(endpoint, str) and valid_handoff_url(endpoint)) or not (
         isinstance(model, str) and model
     ):
-        return [error("bad_handoff", f"{path} has no endpoint URL or model", fix)], EXIT_INPUT
+        message = f"{path} needs an endpoint URL without credentials and a model"
+        return [error("bad_handoff", message, fix)], EXIT_INPUT
     if data.get("result") != "ok":
         run_id, result = data.get("run_id"), data.get("result")
         message = f"nim-deploy run {run_id} was not verified (result {result!r})"
         fix = "Finish the deployment with nim-deploy first, or give --endpoint and --model"
         return [error("handoff_not_verified", message, fix)], EXIT_PRECONDITION
+    if args.api_key_env and not args.endpoint:
+        message = "--from with --api-key-env needs an explicit --endpoint"
+        fix = "Give the trusted endpoint URL for this key with --endpoint"
+        return [error("handoff_endpoint_required", message, fix)], EXIT_INPUT
     errors: Errors = []
     deployed = nb_common.split_endpoint(endpoint)[0]
     if args.endpoint and nb_common.split_endpoint(args.endpoint)[0] != deployed:
+        expected = nb_common.strip_userinfo(args.endpoint)
         errors.append(
             error(
                 "handoff_mismatch",
-                f"--endpoint {args.endpoint} is not {endpoint} from {path}",
-                "Drop --endpoint to use the deployed one, or drop --from",
+                f"--endpoint {expected} is not {endpoint} from {path}",
+                "Use a handoff for the expected endpoint, or drop --from and give --model",
             )
         )
     if args.model and args.model != model:
