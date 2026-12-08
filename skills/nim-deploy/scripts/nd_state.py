@@ -292,6 +292,27 @@ def record_pending(state: dict[str, Any]) -> bool:
     )
 
 
+def update_verification(
+    state: dict[str, Any], key: str, facts: dict[str, Any] | None, to: str | None
+) -> bool:
+    """Store a probe result only if its run snapshot still matches the saved state."""
+    with handoff_lock(state["run_id"]):
+        latest = load_state(state["run_id"])
+        if latest != state:
+            state.clear()
+            state.update(latest)
+            return False
+        if facts is None:
+            (state.get("verify") or {}).pop(key, None)
+        else:
+            state.setdefault("verify", {})[key] = facts
+        if to in EDGES.get(state["state"], ()) and state.get("attempts", {}).get(to, 0) < MAX_VISITS:
+            _transition(state, to, None)
+        else:
+            save_state(state)
+        return True
+
+
 def record_triage(run_id: str, facts: dict[str, Any]) -> dict[str, Any]:
     with handoff_lock(run_id):
         state = load_state(run_id)

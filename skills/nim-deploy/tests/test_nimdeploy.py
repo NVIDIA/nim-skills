@@ -520,7 +520,7 @@ def test_advancing_to_apply_clears_verification_from_an_earlier_deployment(
     assert not (nd.run_dir("run1") / "endpoint.json").exists()
 
 
-@pytest.mark.parametrize("fail_at", ["log", "publish"])
+@pytest.mark.parametrize("fail_at", ["log", "partial_log", "publish"])
 def test_record_can_retry_a_handoff_after_saving_done(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, fail_at: str
 ) -> None:
@@ -533,6 +533,8 @@ def test_record_can_retry_a_handoff_after_saving_done(
 
     def fail_log(path: str | Path, *args: Any, **kwargs: Any) -> int:
         if Path(path) == log:
+            if fail_at == "partial_log":
+                log.write_text('{"run_id":"earlier"}\n{"attempts":')
             raise OSError("Run log is unavailable")
         return open_file(path, *args, **kwargs)
 
@@ -543,7 +545,7 @@ def test_record_can_retry_a_handoff_after_saving_done(
 
     args = ("record", "run1", "--result", "ok", "--reason", "verified")
     with monkeypatch.context() as patch:
-        if fail_at == "log":
+        if fail_at in ("log", "partial_log"):
             patch.setattr(os, "open", fail_log)
         else:
             patch.setattr(Path, "replace", fail_publish)
@@ -557,7 +559,10 @@ def test_record_can_retry_a_handoff_after_saving_done(
     code, payload = call(capsys, *args)
     assert code == 0 and Path(payload["facts"]["endpoint_file"]) == path
     assert path.exists() and not pending.exists()
-    entry, = [json.loads(line) for line in log.read_text().splitlines()]
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    if fail_at == "partial_log":
+        assert entries.pop(0) == {"run_id": "earlier"}
+    entry, = entries
     assert (entry["run_id"], entry["result"], entry["reason"]) == ("run1", "ok", "verified")
 
 

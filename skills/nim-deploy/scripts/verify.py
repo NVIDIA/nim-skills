@@ -39,23 +39,17 @@ TRIAGE_RULES = Path(__file__).resolve().parent / "log-triage.json"
 NIM_HEALTH, FALLBACK_HEALTH = "/v1/health/ready", "/health"
 
 
-def advance(state: dict[str, Any] | None, *path: str) -> None:
-    """Follow the given states while each edge is legal; stop silently otherwise."""
-    for to in path if state else ():
-        assert state is not None
-        if to not in nd.EDGES.get(state["state"], ()):
-            return
-        try:
-            nd.transition(state, to)
-        except ValueError as exc:
-            nd.log(f"verify: {exc}")
-            return
-
-
-def remember(state: dict[str, Any] | None, key: str, facts: dict[str, Any]) -> None:
-    if state is not None:
-        state.setdefault("verify", {})[key] = facts
-        nd.save_state(state)
+def remember(
+    state: dict[str, Any] | None, key: str, facts: dict[str, Any] | None, to: str | None = None
+) -> None:
+    if state is not None and not nd.update_verification(state, key, facts, to):
+        nd.emit(
+            False, state["state"], "status",
+            errors=[nd.error(
+                "verification_superseded", "The run changed while verification was in progress",
+                "Check nimdeploy.py status before retrying verification",
+            )], code=nd.EXIT_PRECONDITION,
+        )
 
 
 def finish(
@@ -258,13 +252,10 @@ def port_problem(state: dict[str, Any] | None) -> dict[str, str] | None:
 
 def cmd_ready(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
-    if state is not None and (state.get("verify") or {}).pop("smoke", None) is not None:
-        nd.save_state(state)  # a new readiness check: an earlier smoke result no longer counts
-    advance(state, "wait_ready")
+    remember(state, "smoke", None, "wait_ready")
     mismatch = port_problem(state)
     if mismatch:
-        remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]})
-        advance(state, "diagnose")
+        remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]}, "diagnose")
         finish(state, False, "diagnose", {"ready": False, "url": args.url}, [mismatch])
     base = args.url.rstrip("/")
     auto = args.health_path == "auto"
@@ -292,16 +283,14 @@ def cmd_ready(args: argparse.Namespace) -> None:
                     facts.update(profile_check=check, warnings=profile_warning(check))
                 if check and check["status"] == "mismatch":
                     profile_mismatch(state, facts, check)
-                remember(state, "ready", facts)
-                advance(state, "verify")
+                remember(state, "ready", facts, "verify")
                 finish(state, True, "verify", facts)
             last = f"/v1/models -> {status or detail}"
         if time.monotonic() + args.interval > deadline:
             break
         time.sleep(args.interval)
     facts = {"ready": False, "polls": polls, "url": base, "last": last, "health_path": health}
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     fix = (
         "Run verify.py triage (--docker NAME or --k8s NS/POD --context CTX) "
         "and show the matches to the user"
@@ -326,8 +315,7 @@ def profile_mismatch(
 ) -> NoReturn:
     """The server runs another profile than the pinned one: not done; diagnose and ask."""
     facts["ready"] = False
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     message = (
         f"the server runs profile {', '.join(check['found'])}, not the pinned {check['expected']} "
         "(chosen in nim-select)"
@@ -341,8 +329,7 @@ def profile_mismatch(
 
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
-    if state is not None and (state.get("verify") or {}).pop("smoke", None) is not None:
-        nd.save_state(state)  # a new attempt: only its own result may count
+    remember(state, "smoke", None)  # only this attempt's result may count
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
     _, ids, _ = served_ids(base)
@@ -392,8 +379,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
             )
         finish(state, True, "record", facts)
     facts = {"model": model, "url": base, "latency_ms": latency, "status": status}
-    remember(state, "smoke", facts)
-    advance(state, "diagnose")
+    remember(state, "smoke", facts, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]
     finish(
         state,

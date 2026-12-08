@@ -72,13 +72,19 @@ def endpoint(routes: dict[str, Any]) -> Iterator[str]:
         server.server_close()
 
 
-def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, Any]]:
+def run(
+    capsys: pytest.CaptureFixture[str], *argv: str, forbidden_output: str | None = None
+) -> tuple[int, dict[str, Any]]:
     code = 0
     try:
         verify.main(list(argv))
     except SystemExit as exit_info:
         code = int(exit_info.code or 0)
-    payload = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    if forbidden_output is not None:
+        assert forbidden_output not in captured.out
+        assert forbidden_output not in captured.err
+    payload = json.loads(captured.out)
     assert_contract(payload)
     return code, payload
 
@@ -230,9 +236,28 @@ def test_a_url_with_credentials_is_refused_without_echoing_them(
 ) -> None:
     secret = secrets.token_hex(8)
     for url in (f"http://user:{secret}@localhost:8000", f"http://user:{secret}@[::1"):
-        code, payload = run(capsys, command, "--url", url)
+        code, payload = run(capsys, command, "--url", url, forbidden_output=secret)
         assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
         assert secret not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("command", ["ready", "smoke"])
+def test_delayed_verification_cannot_replace_diagnosis(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    make_run(DOCKER_VALUES, target="docker", state="verify" if command == "smoke" else "wait_ready")
+
+    def probe(url: str, *_args: Any) -> tuple[int, Any, str]:
+        if url.endswith("/v1/models"):
+            return 200, MODELS, ""
+        if url.endswith(("/v1/chat/completions", "/v1/health/ready")):
+            nd.transition(nd.load_state("run1"), "diagnose")
+        return 200, CHAT, ""
+
+    monkeypatch.setattr(verify, "get_json", probe)
+    code, result = run(capsys, command, "--url", "http://localhost:8000", "--run", "run1")
+    assert (code, result["errors"][0]["code"]) == (3, "verification_superseded")
+    assert nd.load_state("run1")["state"] == "diagnose"
 
 
 # --- triage ---------------------------------------------------------------------------------

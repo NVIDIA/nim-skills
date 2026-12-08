@@ -14,6 +14,7 @@ Prints one JSON object. Exit codes: 0 ok, 2 bad input, 3 precondition failed, 5 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -537,13 +538,27 @@ def finish_record(state: dict[str, Any], result: str, reason: str, handoff: bool
 
 def append_record(entry: dict[str, Any], retry: bool) -> None:
     log = nd.runs_root() / "runs.jsonl"
-    line = json.dumps(entry, sort_keys=True) + "\n"
-    if retry and log.exists():
-        with log.open() as handle:
+    line = (json.dumps(entry, sort_keys=True) + "\n").encode()
+    fd = os.open(log, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        end = handle.seek(0, os.SEEK_END)
+        if end:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.seek(0)
+                prefix, _, tail = handle.read().rpartition(b"\n")
+                try:
+                    json.loads(tail)
+                except (UnicodeDecodeError, ValueError):
+                    handle.truncate(len(prefix) + 1 if prefix else 0)
+                else:
+                    handle.write(b"\n")
+                    handle.flush()
+        if retry:
+            handle.seek(0)
             if any(previous == line for previous in handle):
                 return
-    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as handle:
         handle.write(line)
 
 

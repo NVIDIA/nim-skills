@@ -903,7 +903,7 @@ def test_from_a_deploy_file_gives_the_endpoint_and_model(
 def test_a_handoff_accepts_an_uppercase_http_scheme(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    path = deploy_file(tmp_path, endpoint="HTTP://gpu-01:8000")
+    path = deploy_file(tmp_path, endpoint="HTTP://nim.example.test:8000")
     code, _ = run(["check", "--from", str(path)], capsys)
     assert code == 0
 
