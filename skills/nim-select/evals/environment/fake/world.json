@@ -1,0 +1,243 @@
+{
+ "id": "gpu-host-h100nvl-8",
+ "description": "One Linux GPU host: 8x NVIDIA H100 NVL (95830 MiB each, driver 580.126.09, CUDA 13.0), idle. Docker 28.3.3 with the nvidia runtime and nvidia.com/gpu CDI devices. kubectl with one context, default, whose cluster is a single node with the same 8 GPUs. 256 CPUs, about 2.2 TiB RAM, 10 TiB free on /. GPU, memory and node data come from the skill's test fixtures; UUIDs and serials are synthetic.",
+ "host": {
+  "cpu": {
+   "count": 256,
+   "architecture": "x86_64",
+   "vendor": "AuthenticAMD",
+   "model_name": "AMD EPYC 9534 64-Core Processor",
+   "sockets": 2,
+   "cores_per_socket": 64,
+   "threads_per_core": 2,
+   "numa_nodes": 2
+  },
+  "meminfo_kb": {
+   "MemTotal": 2377633344,
+   "MemFree": 2292312200,
+   "MemAvailable": 2347441784,
+   "Buffers": 2097152,
+   "Cached": 57143192,
+   "SwapCached": 0,
+   "Shmem": 4096,
+   "SReclaimable": 4194240,
+   "SwapTotal": 0,
+   "SwapFree": 0
+  },
+  "disk": {
+   "source": "/dev/nvme0n1p2",
+   "fstype": "ext4",
+   "target": "/",
+   "total_bytes": 15393162788864,
+   "free_bytes": 10995116277760,
+   "inodes_total": 939524096,
+   "inodes_free": 931135488
+  },
+  "other_mounts": [
+   {
+    "source": "tmpfs",
+    "fstype": "tmpfs",
+    "target": "/dev/shm",
+    "total_bytes": 1217348272128,
+    "free_bytes": 1217348272128,
+    "inodes_total": 297234336,
+    "inodes_free": 297234335
+   }
+  ]
+ },
+ "nvidia_smi": {
+  "driver_version": "580.126.09",
+  "cuda_version": "13.0",
+  "gpu_defaults": {
+   "name": "NVIDIA H100 NVL",
+   "pci.device_id": "0x232110DE",
+   "pci.sub_device_id": "0x183910DE",
+   "memory.total": 95830,
+   "memory.reserved": 0,
+   "memory.used": 0,
+   "compute_cap": "9.0",
+   "mig.mode.current": "Disabled",
+   "mig.mode.pending": "Disabled",
+   "persistence_mode": "Enabled",
+   "display_mode": "Disabled",
+   "display_active": "Disabled",
+   "compute_mode": "Default",
+   "pstate": "P0",
+   "temperature.gpu": 31,
+   "temperature.memory": 38,
+   "utilization.gpu": 0,
+   "utilization.memory": 0,
+   "fan.speed": "[N/A]",
+   "power.draw": 61.53,
+   "power.limit": 400.0,
+   "enforced.power.limit": 400.0,
+   "power.default_limit": 400.0,
+   "power.min_limit": 200.0,
+   "power.max_limit": 400.0,
+   "clocks.sm": 1755,
+   "clocks.mem": 2619,
+   "clocks.gr": 1755,
+   "clocks.max.sm": 1785,
+   "clocks.max.mem": 2619,
+   "clocks.max.gr": 1785,
+   "vbios_version": "96.00.00.00.00",
+   "ecc.mode.current": "Enabled",
+   "ecc.mode.pending": "Enabled",
+   "pcie.link.gen.current": 5,
+   "pcie.link.gen.max": 5,
+   "pcie.link.width.current": 16,
+   "pcie.link.width.max": 16
+  },
+  "gpus": [
+   {
+    "index": 0,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000000",
+    "serial": "0000000000000",
+    "pci.bus_id": "00000000:18:00.0"
+   },
+   {
+    "index": 1,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+    "serial": "0000000000001",
+    "pci.bus_id": "00000000:2A:00.0"
+   },
+   {
+    "index": 2,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000002",
+    "serial": "0000000000002",
+    "pci.bus_id": "00000000:3A:00.0"
+   },
+   {
+    "index": 3,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000003",
+    "serial": "0000000000003",
+    "pci.bus_id": "00000000:5D:00.0"
+   },
+   {
+    "index": 4,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000004",
+    "serial": "0000000000004",
+    "pci.bus_id": "00000000:9A:00.0"
+   },
+   {
+    "index": 5,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000005",
+    "serial": "0000000000005",
+    "pci.bus_id": "00000000:AB:00.0"
+   },
+   {
+    "index": 6,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000006",
+    "serial": "0000000000006",
+    "pci.bus_id": "00000000:BA:00.0"
+   },
+   {
+    "index": 7,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000007",
+    "serial": "0000000000007",
+    "pci.bus_id": "00000000:DB:00.0"
+   }
+  ],
+  "processes": []
+ },
+ "docker": {
+  "version": "28.3.3",
+  "api_version": "1.51",
+  "build": "980b856",
+  "endpoint": "unix:///var/run/docker.sock",
+  "info": {
+   "OSType": "linux",
+   "OperatingSystem": "Ubuntu 24.04.2 LTS",
+   "Containers": 0,
+   "Images": 0,
+   "Driver": "overlay2",
+   "DockerRootDir": "/var/lib/docker",
+   "Runtimes": {
+    "io.containerd.runc.v2": {
+     "path": "runc"
+    },
+    "nvidia": {
+     "path": "nvidia-container-runtime"
+    },
+    "runc": {
+     "path": "runc"
+    }
+   },
+   "DefaultRuntime": "runc",
+   "DiscoveredDevices": [
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=0"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=1"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=2"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=3"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=4"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=5"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=6"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=7"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=all"
+    }
+   ],
+   "CDISpecDirs": [
+    "/etc/cdi",
+    "/var/run/cdi"
+   ]
+  }
+ },
+ "kubectl": {
+  "version": {
+   "client": "v1.35.0",
+   "server": "v1.35.9+k3s1"
+  },
+  "current_context": "default",
+  "contexts": [
+   {
+    "name": "default",
+    "cluster": "default",
+    "user": "default",
+    "namespace": ""
+   }
+  ],
+  "clusters": {
+   "default": {
+    "server": "https://127.0.0.1:6443",
+    "user": "default",
+    "nodes_file": "fixtures/kubectl-nodes-h100nvl.json",
+    "namespaces": [
+     "default",
+     "kube-system",
+     "kube-public",
+     "kube-node-lease",
+     "gpu-operator",
+     "nim"
+    ],
+    "resourcequotas": {}
+   }
+  }
+ },
+ "tools": {}
+}
