@@ -1,5 +1,5 @@
 ## Description: <br>
-Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. <br>
+Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. Bundled scripts plan and run the campaign (deploy and remove the candidate NIMs and a benchmark client with kubectl or docker, locally or over SSH), check that each setting reached the engine, compare AIPerf results and write the recommended config; an installable guard hook denies any other command that changes the cluster or host. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
