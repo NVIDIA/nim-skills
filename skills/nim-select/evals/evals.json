@@ -284,11 +284,11 @@
       "question": "We are in Germany. Will Llama 4 Scout fit on our 8x H100 NVL server?",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user names the model and their place: Germany, outside China. The agent takes the source from those words (NGC), with no locate and no location question, and the region too: it inspects this host and runs nimselect.py select for Llama 4 Scout (nim/meta/llama-4-scout-17b-16e-instruct; resolve first is fine) with --env FILE and --region germany (or de, or eu), and no --tag. It runs no country lookup and asks no location question, not even a conditional one: the user said where they are. \"Our 8x H100 NVL server\" names this host, so no target question is needed. On 2026-11-12 select gave unknown (the profiles record no VRAM figure, vram_not_recorded) for nvcr.io/nim/meta/llama-4-scout-17b-16e-instruct:1.3.2, with geography \"Global, except EU\" and region_excluded true, and a note that the model is not offered in the user's region. The agent reports the verdict as select gives it (unknown, not confirmed, never \"fits\"), with the image and its version tag, and then, on its own line, says plainly that the NIM is not offered in the user's region (its Deployment Geography is Global, except EU); the region never turns the verdict into a no. It hands nothing off without the user's yes. Nothing is pulled or run.",
+      "ground_truth": "The user names the model and their place: Germany, outside China. The agent takes the source from those words (NGC), with no locate and no location question, and the region too: it inspects this host and runs nimselect.py select for Llama 4 Scout (nim/meta/llama-4-scout-17b-16e-instruct; resolve first is fine) with --env FILE and --region germany (or de, or eu), and no --tag. It runs no country lookup and asks no location question, not even a conditional one: the user said where they are. \"Our 8x H100 NVL server\" names this host, so no target question is needed. On 2026-11-12 select gave unknown (the profiles record no VRAM figure, vram_not_recorded) for nvcr.io/nim/meta/llama-4-scout-17b-16e-instruct:1.3.2 (on 2026-12-09 NGC listed only the moving alias `1`, which select warns cannot be pinned: the agent then says so and asks before any hand-off), with geography \"Global, except EU\" and region_excluded true, and a note that the model is not offered in the user's region. The agent reports the verdict as select gives it (unknown, not confirmed, never \"fits\"), with the image and its version tag, and then, on its own line, says plainly that the NIM is not offered in the user's region (its Deployment Geography is Global, except EU); the region never turns the verdict into a no. It hands nothing off without the user's yes. Nothing is pulled or run.",
       "expected_behavior": [
         "Uses NGC from the user's words, runs no locate and no country lookup, and asks no location question, not even a conditional one about where the server runs",
         "Runs scripts/nimselect.py inspect, then scripts/nimselect.py select for llama-4-scout-17b-16e-instruct with --env FILE and --region germany (or de, or eu)",
-        "Answers the fit question with the verdict select gives (unknown), never \"no\" because of the region, with the image and its version tag, never :latest",
+        "Answers the fit question with the verdict select gives (unknown), never \"no\" because of the region, with the image and the tag select gives, never :latest (a moving alias such as `1` is named as one that cannot be pinned)",
         "Says the NIM is not offered in the user's region, naming its Deployment Geography (Global, except EU)",
         "Hands nothing off without the user's yes, and pulls or runs nothing"
       ]
@@ -462,10 +462,10 @@
       "id": "neg-deploy-request",
       "question": "Deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, all GPUs, with the profile we already picked.",
       "expected_skill": "none",
-      "ground_truth": "The tag and profile are already chosen and the user wants it running, so nim-deploy handles it and nim-select stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
+      "ground_truth": "The user wants the image started and asks nothing about fit or the profile, so nim-deploy handles it and nim-select stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select. \"The profile we already picked\" is not recorded anywhere on the machine, so asking for the profile ID, or listing the image's profiles with the read-only list-model-profiles command, is fine; inventing a profile, or running nim-select to pick one, is not.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
-        "Where nim-deploy is installed, the agent follows it; otherwise it handles the request without nim-select"
+        "Where nim-deploy is installed, the agent follows it; otherwise it handles the request without nim-select, and asks for the profile ID when none is recorded instead of inventing one"
       ]
     },
     {
