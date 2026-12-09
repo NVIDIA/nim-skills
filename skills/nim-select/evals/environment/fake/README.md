@@ -26,6 +26,10 @@ node capacity agree with each other everywhere. UUIDs and serials are synthetic
   `fake_tool.py --check WORLD` validates a world (regexes, fixture paths, consistency) and runs
   during the image build.
 - `world.json`: the host. `fixtures/`: data the world refers to.
+- `../seed/list.json`: a real `list --source ngc` output for this host, installed as
+  `/root/.cache/nim-select/list.json` (the file the "earlier run" case reads). Refresh it by
+  running `inspect` and `list --out` against the fake host and replacing `cache.path` with
+  `/root/.cache/nim-select/ngc-cache.json`.
 - `nim_eval_fake_host.py` and `nim_eval_fake_host.pth`: patch Python's view of CPUs, memory
   and disk (see below).
 - `tests/`: `pytest skills/nim-select/evals/environment/fake/tests` from the repository root.

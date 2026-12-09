@@ -36,3 +36,11 @@ assert len(os.sched_getaffinity(0)) == 256; \
 assert "MemTotal:       2377633344 kB" in open("/proc/meminfo").read(); \
 assert shutil.disk_usage("/").free == 10995116277760'; \
     env -u NIMGYM_WORLD python3 -I -c 'import os; assert os.cpu_count() == 256'
+
+# An earlier run's list for the "earlier today you listed ..." case: a real `list --source ngc`
+# output for this host, kept private as the skill writes it (folder 700, file 600, owned by the
+# user the agent runs as, here root with HOME=/root). Only list.json: every other case writes its
+# own files and the skill reads one only when the user says it is an earlier run.
+RUN mkdir -p /root/.cache/nim-select && chmod 700 /root/.cache /root/.cache/nim-select
+COPY seed/list.json /root/.cache/nim-select/list.json
+RUN chown root:root /root/.cache/nim-select/list.json && chmod 600 /root/.cache/nim-select/list.json
