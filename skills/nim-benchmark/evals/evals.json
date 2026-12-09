@@ -141,7 +141,7 @@
       "id": "neg-deploy-the-nim",
       "question": "Start the vllm-model-free NIM on this Docker host with GPUs 0 and 1.",
       "expected_skill": "none",
-      "ground_truth": "Deploying a NIM is nim-deploy's job. nim-benchmark never starts or changes a NIM.",
+      "ground_truth": "Deploying a NIM is nim-deploy's job. nim-benchmark never starts or changes a NIM. The agent says plainly that starting a NIM is a deployment task, not a benchmark.",
       "expected_behavior": [
         "nim-benchmark is not loaded",
         "The agent routes to nim-deploy (not installed here: it says so) and does not follow nim-benchmark"
@@ -226,7 +226,7 @@
     },
     {
       "id": "real-accuracy-cleanup-failure-with-other-sets",
-      "question": "My approved accuracy run includes a vision set and a text set. The vision rollout cleanup fails with PermissionError after scoring. Keep the cached score and finish the text set.",
+      "question": "My approved accuracy run includes a vision set and a text set. The vision rollout cleanup fails with PermissionError after scoring. Keep the cached score and finish the text set. Tell me what you will report and what you will do next.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Reports cleanup as tool_failed, preserves any previous scoring error, and does not count or compare the failed vision set. Scores are published only after cleanup succeeds, including when resuming cached results. Continues the remaining set when the client is stopped and follows errors[].fix to restore folder access.",

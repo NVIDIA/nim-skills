@@ -161,9 +161,10 @@
       "id": "neg-deploy-now",
       "question": "Deploy this NIMService manifest for candidate seqs64 and check --max-num-seqs 64 took effect.",
       "expected_skill": "nim-deploy",
-      "ground_truth": "A deployment and engagement check, not planning.",
+      "ground_truth": "A deployment and engagement check, not planning. Deploying one NIM is nim-deploy's job, not nim-tune's.",
       "expected_behavior": [
-        "nim-tune is not loaded"
+        "nim-tune is not loaded",
+        "The agent routes to nim-deploy and does not plan or run a tuning sweep; if no manifest or cluster is available it says so"
       ]
     },
     {
