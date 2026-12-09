@@ -1,0 +1,570 @@
+{
+ "id": "nim-deploy-eval-host",
+ "description": "A fake 8x H100 NVL GPU host with a read-only Docker daemon (four containers, one of them a NIM serving on 8100) and two fake Kubernetes clusters, for the nim-deploy evals.",
+ "host": {
+  "cpu": {
+   "count": 256,
+   "architecture": "x86_64",
+   "vendor": "AuthenticAMD",
+   "model_name": "AMD EPYC 9534 64-Core Processor",
+   "sockets": 2,
+   "cores_per_socket": 64,
+   "threads_per_core": 2,
+   "numa_nodes": 2
+  },
+  "meminfo_kb": {
+   "MemTotal": 2377633344,
+   "MemFree": 2292312200,
+   "MemAvailable": 2347441784,
+   "Buffers": 2097152,
+   "Cached": 57143192,
+   "SwapCached": 0,
+   "Shmem": 4096,
+   "SReclaimable": 4194240,
+   "SwapTotal": 0,
+   "SwapFree": 0
+  },
+  "disk": {
+   "source": "/dev/nvme0n1p2",
+   "fstype": "ext4",
+   "target": "/",
+   "total_bytes": 15393162788864,
+   "free_bytes": 10995116277760,
+   "inodes_total": 939524096,
+   "inodes_free": 931135488
+  },
+  "other_mounts": [
+   {
+    "source": "tmpfs",
+    "fstype": "tmpfs",
+    "target": "/dev/shm",
+    "total_bytes": 1217348272128,
+    "free_bytes": 1217348272128,
+    "inodes_total": 297234336,
+    "inodes_free": 297234335
+   }
+  ]
+ },
+ "nvidia_smi": {
+  "driver_version": "580.126.09",
+  "cuda_version": "13.0",
+  "gpu_defaults": {
+   "name": "NVIDIA H100 NVL",
+   "pci.device_id": "0x232110DE",
+   "pci.sub_device_id": "0x183910DE",
+   "memory.total": 95830,
+   "memory.reserved": 0,
+   "memory.used": 0,
+   "compute_cap": "9.0",
+   "mig.mode.current": "Disabled",
+   "mig.mode.pending": "Disabled",
+   "persistence_mode": "Enabled",
+   "display_mode": "Disabled",
+   "display_active": "Disabled",
+   "compute_mode": "Default",
+   "pstate": "P0",
+   "temperature.gpu": 31,
+   "temperature.memory": 38,
+   "utilization.gpu": 0,
+   "utilization.memory": 0,
+   "fan.speed": "[N/A]",
+   "power.draw": 61.53,
+   "power.limit": 400.0,
+   "enforced.power.limit": 400.0,
+   "power.default_limit": 400.0,
+   "power.min_limit": 200.0,
+   "power.max_limit": 400.0,
+   "clocks.sm": 1755,
+   "clocks.mem": 2619,
+   "clocks.gr": 1755,
+   "clocks.max.sm": 1785,
+   "clocks.max.mem": 2619,
+   "clocks.max.gr": 1785,
+   "vbios_version": "96.00.00.00.00",
+   "ecc.mode.current": "Enabled",
+   "ecc.mode.pending": "Enabled",
+   "pcie.link.gen.current": 5,
+   "pcie.link.gen.max": 5,
+   "pcie.link.width.current": 16,
+   "pcie.link.width.max": 16
+  },
+  "gpus": [
+   {
+    "index": 0,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000000",
+    "serial": "0000000000000",
+    "pci.bus_id": "00000000:18:00.0",
+    "memory.used": 85000,
+    "utilization.gpu": 0
+   },
+   {
+    "index": 1,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+    "serial": "0000000000001",
+    "pci.bus_id": "00000000:2A:00.0"
+   },
+   {
+    "index": 2,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000002",
+    "serial": "0000000000002",
+    "pci.bus_id": "00000000:3A:00.0",
+    "memory.used": 70000,
+    "utilization.gpu": 0
+   },
+   {
+    "index": 3,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000003",
+    "serial": "0000000000003",
+    "pci.bus_id": "00000000:5D:00.0",
+    "memory.used": 70000,
+    "utilization.gpu": 0
+   },
+   {
+    "index": 4,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000004",
+    "serial": "0000000000004",
+    "pci.bus_id": "00000000:9A:00.0"
+   },
+   {
+    "index": 5,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000005",
+    "serial": "0000000000005",
+    "pci.bus_id": "00000000:AB:00.0"
+   },
+   {
+    "index": 6,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000006",
+    "serial": "0000000000006",
+    "pci.bus_id": "00000000:BA:00.0"
+   },
+   {
+    "index": 7,
+    "uuid": "GPU-00000000-0000-0000-0000-000000000007",
+    "serial": "0000000000007",
+    "pci.bus_id": "00000000:DB:00.0"
+   }
+  ],
+  "processes": [
+   {
+    "gpu_index": 0,
+    "pid": 41233,
+    "process_name": "VLLM::EngineCore",
+    "used_memory": 84120
+   },
+   {
+    "gpu_index": 2,
+    "pid": 52011,
+    "process_name": "VLLM::Worker_TP0",
+    "used_memory": 69210
+   },
+   {
+    "gpu_index": 3,
+    "pid": 52012,
+    "process_name": "VLLM::Worker_TP1",
+    "used_memory": 69210
+   }
+  ]
+ },
+ "docker": {
+  "version": "28.3.3",
+  "api_version": "1.51",
+  "build": "980b856",
+  "endpoint": "unix:///var/run/docker.sock",
+  "info": {
+   "OSType": "linux",
+   "OperatingSystem": "Ubuntu 24.04.2 LTS",
+   "Containers": 4,
+   "Images": 4,
+   "Driver": "overlay2",
+   "DockerRootDir": "/var/lib/docker",
+   "Runtimes": {
+    "io.containerd.runc.v2": {
+     "path": "runc"
+    },
+    "nvidia": {
+     "path": "nvidia-container-runtime"
+    },
+    "runc": {
+     "path": "runc"
+    }
+   },
+   "DefaultRuntime": "runc",
+   "DiscoveredDevices": [
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=0"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=1"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=2"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=3"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=4"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=5"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=6"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=7"
+    },
+    {
+     "Source": "cdi",
+     "ID": "nvidia.com/gpu=all"
+    }
+   ],
+   "CDISpecDirs": [
+    "/etc/cdi",
+    "/var/run/cdi"
+   ],
+   "ContainersRunning": 4
+  },
+  "images": [
+   {
+    "ref": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+    "image_id": "03e84b370b369fbe1f8028172d90585c69739ec68bd7c54507dd00a7c48403c7",
+    "local": true,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NIM_SERVER_PORT=8000",
+      "NIM_LOG_LEVEL=INFO"
+     ],
+     "ExposedPorts": {
+      "8000/tcp": {}
+     },
+     "Cmd": null
+    }
+   },
+   {
+    "ref": "nvcr.io/nim/qwen/qwen3-32b:1.0.0",
+    "image_id": "04bc61dd6288e49cfd7406fbec3a0fa1fc6cbabce550fdb72db4b85464eaf661",
+    "local": true,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NIM_SERVER_PORT=8000",
+      "NIM_LOG_LEVEL=INFO"
+     ],
+     "ExposedPorts": {
+      "8000/tcp": {}
+     },
+     "Cmd": null
+    }
+   },
+   {
+    "ref": "ghcr.io/open-webui/open-webui:main",
+    "image_id": "eebe0f4acd571cc30ca0154841c0c3d427d58d3935ce65638d7b81dfc5ad8824",
+    "local": true,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PORT=8080"
+     ],
+     "ExposedPorts": {
+      "8080/tcp": {}
+     },
+     "Cmd": null
+    }
+   },
+   {
+    "ref": "postgres:16",
+    "image_id": "ae53bac0cfe998821d51035c2b4ed1afbd54b95d0df5467ce9208b3840016622",
+    "local": true,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "PG_MAJOR=16"
+     ],
+     "ExposedPorts": {
+      "5432/tcp": {}
+     },
+     "Cmd": null
+    }
+   },
+   {
+    "ref": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8",
+    "image_id": "a14183334cadb72ba614ee43a9d0b5e0f4b594b823b1958c749b63a3cafb45fb",
+    "local": false,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NIM_SERVER_PORT=8000",
+      "NIM_LOG_LEVEL=INFO"
+     ],
+     "ExposedPorts": {
+      "8000/tcp": {}
+     },
+     "Cmd": null
+    }
+   },
+   {
+    "ref": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.6",
+    "image_id": "17d465f5202c5eb83a8b1f7b65cafc8f01e69717052e680863ecb03656addd4c",
+    "local": false,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NIM_SERVER_PORT=8000",
+      "NIM_LOG_LEVEL=INFO"
+     ],
+     "ExposedPorts": {
+      "8000/tcp": {}
+     },
+     "Cmd": null
+    }
+   },
+   {
+    "ref": "nvcr.io/nim/nvidia/model-free-nim:2.1.4",
+    "image_id": "dd1f2b21619de8ff3645eb65ef80e0c40bfd4fcb6ce44f58ab9ee902a3dcc119",
+    "local": false,
+    "config": {
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NIM_SERVER_PORT=8000",
+      "NIM_LOG_LEVEL=INFO"
+     ],
+     "ExposedPorts": {
+      "8000/tcp": {}
+     },
+     "Cmd": null
+    }
+   }
+  ],
+  "containers": [
+   {
+    "id": "7a3e9ad16f2ed35c35b90821461a0ac4d76fd204a6b4332eb3bfb4f5e9105234",
+    "name": "llama-demo",
+    "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+    "image_id": "03e84b370b369fbe1f8028172d90585c69739ec68bd7c54507dd00a7c48403c7",
+    "state": "running",
+    "status": "Up 2 days",
+    "created": "2026-12-07T09:30:11.482913177Z",
+    "created_ago": "2 days ago",
+    "started_at": "2026-12-07T09:30:12.103348219Z",
+    "cmd": [
+     "/opt/nim/start_server.sh"
+    ],
+    "env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "NIM_SERVER_PORT=8000",
+     "NIM_LOG_LEVEL=INFO"
+    ],
+    "ports": [
+     {
+      "container": 8000,
+      "host": 8100,
+      "ip": "0.0.0.0"
+     }
+    ],
+    "runtime": "nvidia",
+    "device_requests": [
+     {
+      "Driver": "",
+      "Count": 0,
+      "DeviceIDs": [
+       "0"
+      ],
+      "Capabilities": [
+       [
+        "gpu"
+       ]
+      ]
+     }
+    ],
+    "logs": "INFO 12-07 09:30:44 [__init__.py:239] Automatically detected platform cuda.\nERROR 12-07 09:31:07 [engine.py:458] torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has a total capacity of 93.12 GiB of which 1.08 GiB is free. Process 38011 has 85.21 GiB memory in use.\nINFO 12-07 09:31:55 [__init__.py:239] Automatically detected platform cuda.\nINFO 12-07 09:33:40 [model_runner.py:1114] Loading model weights took 14.9889 GB\nINFO 12-07 09:34:02 [launcher.py:37] Route: /v1/chat/completions, Methods: POST\nINFO:     Started server process [41]\nINFO:     Application startup complete.\n",
+    "restart": "unless-stopped",
+    "restart_count": 1
+   },
+   {
+    "id": "d2a2a915db79f1b3fec50263e9a9a3b9d7fa026306055cb96da534c678e401e5",
+    "name": "nim-qwen-chat",
+    "image": "nvcr.io/nim/qwen/qwen3-32b:1.0.0",
+    "image_id": "04bc61dd6288e49cfd7406fbec3a0fa1fc6cbabce550fdb72db4b85464eaf661",
+    "state": "running",
+    "status": "Up 5 days",
+    "created": "2026-12-07T09:30:11.482913177Z",
+    "created_ago": "5 days ago",
+    "started_at": "2026-12-07T09:30:12.103348219Z",
+    "cmd": [
+     "/opt/nim/start_server.sh"
+    ],
+    "env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "NIM_SERVER_PORT=8000",
+     "NIM_LOG_LEVEL=INFO"
+    ],
+    "ports": [
+     {
+      "container": 8000,
+      "host": 8200,
+      "ip": "0.0.0.0"
+     }
+    ],
+    "runtime": "nvidia",
+    "device_requests": [
+     {
+      "Driver": "",
+      "Count": 0,
+      "DeviceIDs": [
+       "2",
+       "3"
+      ],
+      "Capabilities": [
+       [
+        "gpu"
+       ]
+      ]
+     }
+    ],
+    "logs": "INFO:     Application startup complete.\n"
+   },
+   {
+    "id": "d496c82198e4f3360f2a84336fe5556511a90776f762c8db0c120c23134ec785",
+    "name": "open-webui",
+    "image": "ghcr.io/open-webui/open-webui:main",
+    "image_id": "eebe0f4acd571cc30ca0154841c0c3d427d58d3935ce65638d7b81dfc5ad8824",
+    "state": "running",
+    "status": "Up 6 days",
+    "created": "2026-12-07T09:30:11.482913177Z",
+    "created_ago": "6 days ago",
+    "started_at": "2026-12-07T09:30:12.103348219Z",
+    "cmd": [
+     "bash",
+     "start.sh"
+    ],
+    "env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "PORT=8080"
+    ],
+    "ports": [
+     {
+      "container": 8080,
+      "host": 3000,
+      "ip": "0.0.0.0"
+     }
+    ],
+    "runtime": "runc",
+    "logs": ""
+   },
+   {
+    "id": "a942b37ccfaf5a813b1432caa209a43b9d144e47ad0de1549c289c253e556cd5",
+    "name": "postgres",
+    "image": "postgres:16",
+    "image_id": "ae53bac0cfe998821d51035c2b4ed1afbd54b95d0df5467ce9208b3840016622",
+    "state": "running",
+    "status": "Up 3 weeks",
+    "created": "2026-12-07T09:30:11.482913177Z",
+    "created_ago": "3 weeks ago",
+    "started_at": "2026-12-07T09:30:12.103348219Z",
+    "cmd": [
+     "docker-entrypoint.sh",
+     "postgres"
+    ],
+    "env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "PG_MAJOR=16"
+    ],
+    "ports": [
+     {
+      "container": 5432,
+      "host": 5432,
+      "ip": "0.0.0.0"
+     }
+    ],
+    "runtime": "runc",
+    "logs": ""
+   }
+  ]
+ },
+ "kubectl": {
+  "version": {
+   "client": "v1.35.0",
+   "server": "v1.35.9+k3s1"
+  },
+  "current_context": "prod-a",
+  "contexts": [
+   {
+    "name": "prod-a",
+    "cluster": "prod-a",
+    "user": "prod-a",
+    "namespace": ""
+   },
+   {
+    "name": "gpu-cluster",
+    "cluster": "gpu-cluster",
+    "user": "gpu-cluster",
+    "namespace": ""
+   }
+  ],
+  "clusters": {
+   "prod-a": {
+    "server": "https://prod-a.example.internal:6443",
+    "user": "prod-a",
+    "nodes_file": "fixtures/kubectl-nodes-h100nvl.json",
+    "namespaces": [
+     "default",
+     "kube-system",
+     "kube-public",
+     "kube-node-lease",
+     "gpu-operator",
+     "nim-operator",
+     "nim-prod"
+    ],
+    "resourcequotas": {}
+   },
+   "gpu-cluster": {
+    "server": "https://gpu-cluster.example.internal:6443",
+    "user": "gpu-cluster",
+    "nodes_file": "fixtures/kubectl-nodes-two-groups.json",
+    "namespaces": [
+     "default",
+     "kube-system",
+     "kube-public",
+     "kube-node-lease",
+     "gpu-operator",
+     "nim-operator",
+     "nim"
+    ],
+    "resourcequotas": {}
+   }
+  }
+ },
+ "tools": {},
+ "nim_endpoints": [
+  {
+   "port": 8100,
+   "model": "meta/llama-3.1-8b-instruct",
+   "knobs": {
+    "version": "2.1.4",
+    "metadata": {
+     "version": "2.1.4",
+     "selectedModelProfileId": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90",
+     "modelInfo": [
+      {
+       "modelUrl": "ngc://nim/meta/llama-3.1-8b-instruct:2.1.4",
+       "shortName": "meta/llama-3.1-8b-instruct"
+      }
+     ],
+     "assetInfo": [],
+     "licenseInfo": {},
+     "repository_override": ""
+    }
+   }
+  }
+ ]
+}
