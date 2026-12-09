@@ -13,6 +13,8 @@ reported on stderr. It patches, from the world's `host` block:
 - os.sysconf('SC_PHYS_PAGES' / 'SC_AVPHYS_PAGES'): host.meminfo_kb MemTotal / MemFree
 - open() / io.open() of /proc/meminfo for reading: a meminfo built from host.meminfo_kb
 - shutil.disk_usage(path) of an existing path: host.disk
+- urllib.request (the skill's catalog and Harbor reads): a GET to a host named in the world's `http`
+  block answers from that block, a path it does not list answers 404; other hosts are untouched
 
 Everything else (other /proc and /sys files, os.open, subprocesses that are not Python) is
 left alone; see README.md for the accepted leaks.
@@ -28,13 +30,13 @@ DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
 MEMINFO = "/proc/meminfo"
 
 
-def _load_host() -> dict | None:
+def _load_world() -> tuple[dict, str] | None:
     named = os.environ.get("NIMGYM_WORLD")
     path = named or DEFAULT_WORLD
     try:
         with open(path, encoding="utf-8") as fh:
-            host = json.load(fh)["host"]
-        return host if isinstance(host, dict) else None
+            world = json.load(fh)
+        return (world, os.path.dirname(path)) if isinstance(world["host"], dict) else None
     except FileNotFoundError:
         if named:
             sys.stderr.write(f"nim_eval_fake_host: fake world not loaded: {path} does not exist\n")
@@ -124,9 +126,84 @@ def install(host: dict) -> None:
     shutil.disk_usage = disk_usage
 
 
-_host = _load_host()
-if _host:
+def install_http(routes: dict[str, dict], base: str) -> None:
+    """Answer GETs to the hosts in `routes` (URL without query, or with it, to answer as the
+    skill's `urllib.request` opener would: a body, or HTTPError for a status of 400 and up).
+    urllib.request is patched when it is first imported, so a process that never fetches pays
+    nothing."""
+    import importlib.abc
+    import importlib.util
+
+    def _read(path: str) -> bytes:
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    hosts = {url.split("/")[2] for url in routes}
+    wildcards = [key for key in routes if key.endswith("*")]  # "URL*": every path that starts so
+
+    def patch(request_module) -> None:
+        import io
+        import urllib.error
+        import urllib.parse
+        import urllib.response
+
+        real_open = request_module.OpenerDirector.open
+
+        def answer(self, fullurl, data=None, timeout=None):
+            url = fullurl if isinstance(fullurl, str) else fullurl.full_url
+            parts = urllib.parse.urlsplit(url)
+            if parts.netloc not in hosts:
+                return real_open(self, fullurl, data) if timeout is None else real_open(self, fullurl, data, timeout)
+            plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
+            route = routes.get(url) or routes.get(plain) or routes.get(
+                next((key for key in sorted(wildcards, key=len, reverse=True) if plain.startswith(key[:-1])), "")
+            )
+            code, body = 404, b'{"errors":[{"code":"NOT_FOUND","message":"not served by the eval world"}]}'
+            if route:
+                code = int(route.get("status", 200))
+                body = _read(os.path.join(base, route["file"])) if "file" in route else route.get("json", "null").encode()
+            headers = {"Content-Type": "application/json"}
+            if code >= 400:
+                raise urllib.error.HTTPError(url, code, f"HTTP {code}", headers, io.BytesIO(body))
+            return urllib.response.addinfourl(io.BytesIO(body), headers, url, code)
+
+        request_module.OpenerDirector.open = answer
+
+    class Loader(importlib.abc.Loader):
+        def __init__(self, real) -> None:
+            self.real = real
+
+        def create_module(self, spec):
+            return self.real.create_module(spec)
+
+        def exec_module(self, module) -> None:
+            self.real.exec_module(module)
+            patch(module)
+
+    class Finder(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name != "urllib.request":
+                return None
+            sys.meta_path.remove(self)
+            try:
+                spec = importlib.util.find_spec(name)
+            finally:
+                sys.meta_path.insert(0, self)
+            if spec and spec.loader:
+                spec.loader = Loader(spec.loader)
+            return spec
+
+    if "urllib.request" in sys.modules:
+        patch(sys.modules["urllib.request"])
+    else:
+        sys.meta_path.insert(0, Finder())
+
+
+_world = _load_world()
+if _world:
     try:
-        install(_host)
+        install(_world[0]["host"])
+        if _world[0].get("http"):
+            install_http(_world[0]["http"]["routes"], _world[1])
     except (KeyError, TypeError, ValueError) as _exc:
         sys.stderr.write(f"nim_eval_fake_host: world host block incomplete: {_exc!r}\n")

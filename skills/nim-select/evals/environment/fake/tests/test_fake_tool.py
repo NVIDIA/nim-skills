@@ -291,3 +291,36 @@ def test_python_warns_when_the_named_world_is_missing(tmp_path):
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
     assert "fake world not loaded" in result.stderr
     assert int(result.stdout) == os.cpu_count()
+
+
+CND_ANSWERS = """
+import json, urllib.error, urllib.request
+def get(url):
+    try:
+        with urllib.request.build_opener().open(urllib.request.Request(url), timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+host = "https://io.chancloud.com/api/v2.0/projects/cnd/repositories"
+print(json.dumps([
+    [n["name"] for n in get(host + "?page_size=100&page=1")[1]][:2],
+    get(host + "/qwen%252Fqwen3.5-35b-a3b/artifacts/1.0.0?with_label=true")[1]["extra_attrs"]["config"]["Labels"],
+    get("https://resource.turingcm.com/api/v2.0/projects/qwen/repositories/qwen3.6-27b/artifacts/9.9")[0],
+    get(host + "/z-ai%252Fglm-5.3-flash/artifacts?with_tag=true")[1],
+    get("https://nim.turingcm.com/server/resource/nimImages/simple-list")[0],
+    get("https://tgc.turing-agi.com/tgc/api/resources?page=1&size=100&search=qwen")[0],
+    get("https://tgc.turing-agi.com/tgc/api/resources/100341")[0],
+    get("https://tgc.turing-agi.com/nothing")[0],
+]))
+"""
+
+
+def test_python_reads_the_cnd_catalogs_from_the_world():
+    env = {**os.environ, "NIMGYM_WORLD": str(WORLD)}
+    result = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); import nim_eval_fake_host\n" % str(FAKE) + CND_ANSWERS],
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    names, labels, missing, unlisted, simple, search, detail, nothing = json.loads(result.stdout)
+    assert names == ["cnd/nim-base-container/vllm-model-free-nim-spark", "cnd/qwen/qwen3.5-35b-a3b"]
+    assert labels["com.nvidia.nim.version"] == "1.7.0-variant"
+    assert (missing, unlisted, simple, search, detail, nothing) == (404, [], 200, 200, 200, 404)

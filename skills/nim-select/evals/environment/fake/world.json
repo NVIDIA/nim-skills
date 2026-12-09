@@ -239,5 +239,49 @@
    }
   }
  },
+ "http": {
+  "description": "CND catalog hosts the skill reads, answered by nim_eval_fake_host at their real names (no redirect variable exists). A host here answers only the URLs listed (query ignored unless listed); any other path on it answers 404. A URL ending in * answers every path that starts so; the Lichan repositories other than the two with artifact fixtures list no image.",
+  "routes": {
+   "https://io.chancloud.com/api/v2.0/projects/cnd/repositories": {
+    "file": "fixtures/cnd/lichan-repositories.json"
+   },
+   "https://io.chancloud.com/api/v2.0/projects/cnd/repositories/qwen%252Fqwen3.5-35b-a3b/artifacts/1.0.0": {
+    "file": "fixtures/cnd/lichan-artifact-qwen3.5-35b-a3b-1.0.0.json"
+   },
+   "https://io.chancloud.com/api/v2.0/projects/cnd/repositories/qwen%252Fqwen3.5-35b-a3b/artifacts": {
+    "file": "fixtures/cnd/lichan-artifacts-qwen3.5-35b-a3b.json"
+   },
+   "https://io.chancloud.com/api/v2.0/projects/cnd/repositories/qwen3.6-35b-a3b-spark/artifacts": {
+    "file": "fixtures/cnd/lichan-artifacts-qwen3.6-35b-a3b-spark.json"
+   },
+   "https://io.chancloud.com/api/v2.0/projects/cnd/repositories/qwen%252Fqwen3.6-35b-a3b-spark/artifacts": {
+    "file": "fixtures/cnd/lichan-artifacts-qwen3.6-35b-a3b-spark.json"
+   },
+   "https://resource.turingcm.com/api/v2.0/projects/qwen/repositories/qwen3.6-27b/artifacts/1.0": {
+    "file": "fixtures/cnd/turingcm-index-qwen3.6-27b.json"
+   },
+   "https://resource.turingcm.com/api/v2.0/projects/qwen/repositories/qwen3.6-27b/artifacts": {
+    "file": "fixtures/cnd/turingcm-artifacts-qwen3.6-27b.json"
+   },
+   "https://resource.turingcm.com/api/v2.0/projects/qwen/repositories/qwen3.6-27b/artifacts/sha256:efd6e93849fa23ee07f46e79bbb4d55a513d97d3537311b60b310805f97a3986": {
+    "file": "fixtures/cnd/turingcm-child-qwen3.6-27b.json"
+   },
+   "https://nim.turingcm.com/server/resource/nimImages/simple-list": {
+    "file": "fixtures/cnd/turingcm-simple-list.json"
+   },
+   "https://nim.turingcm.com/server/resource/nimImages/getNimImagesById?id=-20": {
+    "file": "fixtures/cnd/turingcm-detail-qwen3.6-27b.json"
+   },
+   "https://tgc.turing-agi.com/tgc/api/resources": {
+    "file": "fixtures/cnd/tgc-search-qwen3.6-27b.json"
+   },
+   "https://tgc.turing-agi.com/tgc/api/resources/100341": {
+    "file": "fixtures/cnd/tgc-detail-qwen3.6-27b.json"
+   },
+   "https://io.chancloud.com/api/v2.0/projects/cnd/repositories/*": {
+    "json": "[]"
+   }
+  }
+ },
  "tools": {}
 }

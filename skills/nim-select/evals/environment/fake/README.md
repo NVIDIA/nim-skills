@@ -81,8 +81,12 @@ The fake covers the tools above and Python's own calls. These still show the rea
 - `uname`, `hostname`, `platform.machine()` and `arch`: the container's real values (the world
   says x86_64; run the image on amd64).
 - Tools that are not faked (`helm`, `crictl`, `nvidia-ctk`, `docker compose`, `top`): absent or real.
-- Network is live: NGC, the location check (Google `generate_204`, Cloudflare) and the China
-  NIM distributor hosts answer for real. The skill no longer has variables to redirect them.
+- Network is live for NGC and the location check (Google `generate_204`, Cloudflare). The skill
+  has no variables to redirect them.
+- The China NIM distributor catalogs (`io.chancloud.com`, `resource.turingcm.com`,
+  `nim.turingcm.com`, `tgc.turing-agi.com`) are answered by `nim_eval_fake_host` at their real
+  names, from the `http` block of `world.json` and the files in `fixtures/cnd/`. A path the block
+  does not list answers 404. Lichan repositories other than the two with fixtures list no image.
 - `docker manifest inspect` fails with an auth error rather than reading the registry.
 
 ## Adding a world
