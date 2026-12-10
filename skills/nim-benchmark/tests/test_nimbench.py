@@ -983,6 +983,29 @@ def test_handoff_refuses_userinfo_without_printing_it(
     assert password not in json.dumps(payload)
 
 
+@pytest.mark.parametrize("suffix", ["?access_token=", "#"])
+def test_handoff_refuses_url_queries_and_fragments_without_printing_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], suffix: str,
+) -> None:
+    secret = token_hex(12)
+    path = deploy_file(tmp_path, endpoint=CAND + suffix + secret)
+    code, payload = run(["check", "--from", str(path), "--endpoint", BASE], capsys)
+    assert (code, payload["errors"][0]["code"]) == (2, "bad_handoff")
+    assert secret not in json.dumps(payload)
+
+
+def test_handoff_mismatch_does_not_print_the_explicit_endpoint_query(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = deploy_file(tmp_path)
+    secret = token_hex(12)
+    code, payload = run(
+        ["check", "--from", str(path), "--endpoint", BASE + "?access_token=" + secret], capsys,
+    )
+    assert (code, payload["errors"][0]["code"]) == (3, "handoff_mismatch")
+    assert secret not in json.dumps(payload)
+
+
 @pytest.mark.parametrize(
     ("changes", "code", "error_code"),
     [

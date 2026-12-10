@@ -115,6 +115,23 @@ def test_get_json_reports_a_malformed_url_without_its_credentials(host: str) -> 
     assert password not in detail
 
 
+@pytest.mark.parametrize("suffix", ["?access_token=", "#"])
+def test_verification_refuses_query_or_fragment_without_disclosing_it(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, suffix: str,
+) -> None:
+    secret = token_hex(12)
+
+    def never_probe(*_args: Any) -> Any:
+        pytest.fail("Verification must reject this URL before probing it")
+
+    monkeypatch.setattr(verify, "get_json", never_probe)
+    code, payload = run(
+        capsys, "ready", "--url", "http://nim.example.test" + suffix + secret,
+        forbidden_output=secret,
+    )
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_INPUT, "bad_input")
+
+
 def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture[str]) -> None:
     routes = {
         "/v1/health/ready": [(503, {}), (503, {}), (200, {"status": "ready"})],
@@ -686,3 +703,67 @@ def test_triage_uses_latest_state_after_recording(
         assert code == 0 and payload["state"] == latest["state"] == "diagnose"
         assert latest["history"][-1]["from"] == "done"
         assert not path.exists()
+
+
+def test_exhausted_readiness_recheck_preserves_published_handoff(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = make_run(K8S_VALUES, state="done")
+    state["attempts"]["wait_ready"] = nd.MAX_VISITS
+    nd.save_state(state)
+    path = nd.run_dir("run1") / nd.ENDPOINT_FILE
+    path.write_text("{}")
+
+    def never_probe(*_args: Any) -> Any:
+        pytest.fail("An exhausted recheck must stop before probing")
+
+    monkeypatch.setattr(verify, "get_json", never_probe)
+    code, payload = run(capsys, "ready", "--url", "http://nim.example.test", "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "too_many_attempts")
+    assert path.is_file() and nd.load_state("run1") == state
+
+
+@pytest.mark.parametrize("command", ["ready", "smoke", "triage"])
+def test_verification_reports_unavailable_run_lock(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    state = make_run(K8S_VALUES, state="verify")
+    original_open = Path.open
+
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == ".endpoint.lock":
+            raise PermissionError("Cannot open handoff lock")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(verify, "collect_logs", lambda _args: SAMPLES["cuda-oom"])
+    probe_args = ("--url", "http://nim.example.test")
+    args = ("--log", "fake.log") if command == "triage" else probe_args
+    code, payload = run(capsys, command, *args, "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_update_failed")
+    assert nd.load_state("run1") == state
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_ambiguous_smoke_recheck_withdraws_earlier_handoff(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, pending: bool,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+        path = Path(record_ok(capsys)["endpoint_file"])
+        if pending:
+            path = path.rename(path.with_name(nd.PENDING_ENDPOINT_FILE))
+        monkeypatch.setattr(verify, "served_ids", lambda _url: (200, ["a", "b"], ""))
+        code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "model_ambiguous")
+    assert not path.exists()
+    latest = nd.load_state("run1")
+    assert latest["state"] == "verify" and "smoke" not in latest["verify"]
+    assert record_ok(capsys)["endpoint_file"] is None

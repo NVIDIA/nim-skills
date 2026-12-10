@@ -799,7 +799,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def valid_handoff_url(url: str) -> bool:
-    if any(ord(char) < 32 or ord(char) == 127 for char in url):
+    if any(char in "?#" or ord(char) < 32 or ord(char) == 127 for char in url):
         return False
     try:
         parts = urllib.parse.urlsplit(url)
@@ -852,7 +852,7 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
     if not (isinstance(endpoint, str) and valid_handoff_url(endpoint)) or not (
         isinstance(model, str) and model
     ):
-        message = f"{path} needs an endpoint URL without credentials and a model"
+        message = f"{path} needs a model and an endpoint URL without credentials, query, or fragment"
         return [error("bad_handoff", message, fix)], EXIT_INPUT
     if data.get("result") != "ok":
         run_id, result = data.get("run_id"), data.get("result")
@@ -866,11 +866,10 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
     errors: Errors = []
     deployed = nb_common.split_endpoint(endpoint)[0]
     if args.endpoint and nb_common.split_endpoint(args.endpoint)[0] != deployed:
-        expected = nb_common.strip_userinfo(args.endpoint)
         errors.append(
             error(
                 "handoff_mismatch",
-                f"--endpoint {expected} is not {endpoint} from {path}",
+                f"--endpoint does not match the endpoint in {path}",
                 "Use a handoff for the expected endpoint, or drop --from and give --model",
             )
         )

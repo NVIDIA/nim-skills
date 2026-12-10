@@ -140,9 +140,14 @@ a live NIM, so any key such as `activeProfile`, `selected_profile`, `profile_id`
 as `facts.endpoint_file`. It is written only when `verify.py ready` and `verify.py smoke` both
 passed in this run and the run is recorded straight from verify; otherwise
 `facts.endpoint_file_skipped` says why. Moving the run to diagnose (for example to stop or roll it
-back) deletes the file. Starting a new readiness check also withdraws any existing handoff.
-After readiness and smoke pass again, run `record` to publish a fresh handoff.
+back) deletes the file. Starting a new readiness or smoke check also withdraws any existing
+handoff. Run `record` after the required checks pass to publish a fresh handoff. If a required
+state has reached its visit limit, the recheck stops before withdrawing the file.
 
+If verification reports `run_update_failed` (exit 3), restore access to the run folder and
+check `status RUN` before restarting the check.
+
+Verification accepts an endpoint base URL without credentials, a query string, or a fragment.
 The file holds what the checks proved and where it came from, and no key:
 
 | field | value |

@@ -699,3 +699,23 @@ def test_a_new_approval_clears_checks_of_the_earlier_deployment(
     passed_checks(run)
     code, _ = call(capsys, "approve", run, "--token", token)
     assert code == 0 and "verify" not in nd.load_state(run)
+
+
+def test_advance_to_record_cannot_restore_checks_cleared_by_a_recheck(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    transition = nd.transition
+
+    def advance_with_recheck(state: dict[str, Any], to: str, artifacts: list[str]) -> None:
+        latest = nd.load_state("run1")
+        assert nd.update_verification(latest, "ready", None, "wait_ready")
+        transition(state, to, artifacts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(nd, "transition", advance_with_recheck)
+        code, _ = call(capsys, "advance", "run1", "--to", "record")
+    assert code == 0 and nd.load_state("run1")["verify"] == {}
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and payload["facts"]["endpoint_file"] is None

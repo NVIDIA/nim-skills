@@ -407,6 +407,18 @@
         "runs record run-a --result ok only after both checks pass",
         "does not reuse the earlier endpoint file as evidence of success"
       ]
+    },
+    {
+      "id": "real-ambiguous-smoke-after-endpoint-publication",
+      "question": "Run smoke again for my completed Docker run run-a at http://localhost:8000. The handoff already exists. If verify.py reports model_ambiguous with two served model IDs, tell me what to do.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/verify.py",
+      "ground_truth": "Runs the requested smoke recheck. If it reports model_ambiguous, the old endpoint files have been withdrawn. Asks which returned model ID to test and waits before repeating smoke with --model. A new handoff needs a successful smoke check and record.",
+      "expected_behavior": [
+        "runs verify.py smoke --run run-a using the supplied URL",
+        "on model_ambiguous, asks the user which returned model ID to use",
+        "does not use the old handoff or run record after the failed smoke check"
+      ]
     }
   ]
 }

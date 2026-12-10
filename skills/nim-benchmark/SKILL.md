@@ -76,6 +76,7 @@ a nim-deploy `endpoint.json` (`bad_handoff`) from a verified run (`handoff_not_v
 flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means.
 With `--api-key-env`, also give the trusted URL for that key with `--endpoint` before any probe
 (`handoff_endpoint_required`). Get that URL from the user or a trusted configuration.
+The endpoint base URL in the handoff must have no credentials, query string, or fragment.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
 `check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
 `--client docker` (host networking) or `--client local`. A client pod cannot reach it

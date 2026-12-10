@@ -57,7 +57,7 @@ EDGES: dict[str, tuple[str, ...]] = {
     "diagnose": ("rollback", "render", "record"),
     "rollback": ("record",),
     "record": ("done",),
-    "done": ("wait_ready", "diagnose"),  # a finished deployment can be rechecked or stopped
+    "done": ("wait_ready", "verify", "diagnose"),  # a finished run can be rechecked or stopped
 }
 # The supported targets.
 # The docker target's required inputs come from its runner (runners/__init__.py).
@@ -302,16 +302,19 @@ def update_verification(
             state.clear()
             state.update(latest)
             return False
+        if facts is None and state["state"] == "done" and to in ("wait_ready", "verify"):
+            transition_locked(state, to, None)
+            return True
         if facts is None:
             (state.get("verify") or {}).pop(key, None)
         else:
             state.setdefault("verify", {})[key] = facts
         if to in EDGES.get(state["state"], ()) and state.get("attempts", {}).get(to, 0) < MAX_VISITS:
-            _transition(state, to, None)
+            transition_locked(state, to, None)
         else:
             if key == "ready" and facts is None:
                 reset_readiness(state)
-            elif to == "diagnose":
+            elif facts is None or to == "diagnose":
                 withdraw_handoff(state["run_id"])
             save_state(state)
         return True
@@ -331,7 +334,7 @@ def record_triage(
         if "diagnose" in EDGES.get(state["state"], ()) and (
             state.get("attempts", {}).get("diagnose", 0) < MAX_VISITS
         ):
-            _transition(state, "diagnose", None)
+            transition_locked(state, "diagnose", None)
         else:
             reset_readiness(state)
             save_state(state)
@@ -518,26 +521,38 @@ def reset_readiness(state: dict[str, Any]) -> None:
 
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
     """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
-    if to in ("diagnose", "wait_ready"):
+    if to in ("diagnose", "wait_ready", "verify", "record"):
         with handoff_lock(state["run_id"]):
             # A record may have finished since the command loaded its state.
             latest = load_state(state["run_id"])
             state.clear()
             state.update(latest)
-            _transition(state, to, artifacts)
+            transition_locked(state, to, artifacts)
     else:
-        _transition(state, to, artifacts)
+        transition_locked(state, to, artifacts)
 
 
-def _transition(state: dict[str, Any], to: str, artifacts: list[str] | None) -> None:
+class VisitLimitError(ValueError):
+    """A required run state has used all allowed visits."""
+
+
+def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | None) -> None:
+    """Apply a transition to current state. The caller holds the lock for handoff changes."""
     current = state["state"]
     if to not in EDGES.get(current, ()):
         raise ValueError(f"illegal transition {current} -> {to}")
-    visits = state.setdefault("attempts", {}).get(to, 0)
-    if visits >= MAX_VISITS:
-        raise ValueError(
-            f"state {to!r} already had {visits} visit(s); ask the user before retrying"
+    attempts = state.setdefault("attempts", {})
+    required = (to,)
+    if current == "done" and to in ("wait_ready", "verify"):
+        required = ("wait_ready", "verify", "record", "done") if to == "wait_ready" else (
+            "verify", "record", "done"
         )
+    for step in required:
+        visits = attempts.get(step, 0)
+        if visits >= MAX_VISITS:
+            raise VisitLimitError(
+                f"state {step!r} already had {visits} visit(s); ask the user before retrying"
+            )
     for artifact in artifacts or []:
         state.setdefault("artifacts", {})[str(artifact)] = sha256_file(artifact)
     if to == "apply":  # checks of an earlier deployment no longer count
@@ -547,7 +562,10 @@ def _transition(state: dict[str, Any], to: str, artifacts: list[str] | None) -> 
         withdraw_handoff(state["run_id"])
     if to == "wait_ready":
         reset_readiness(state)
-    state["attempts"][to] = visits + 1
+    if current == "done" and to == "verify":
+        (state.get("verify") or {}).pop("smoke", None)
+        withdraw_handoff(state["run_id"])
+    attempts[to] = attempts.get(to, 0) + 1
     state.setdefault("history", []).append({"from": current, "to": to, "at": utc_now().isoformat()})
     state["state"] = to
     save_state(state)

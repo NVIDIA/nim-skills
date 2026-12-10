@@ -372,6 +372,20 @@ def cmd_advance(args: argparse.Namespace) -> None:
             "Pass an existing file to --artifact",
             nd.EXIT_PRECONDITION,
         )
+    except nd.VisitLimitError as exc:
+        refuse(
+            state["state"], "too_many_attempts", str(exc),
+            "Stop retrying and ask the user how to proceed.", nd.EXIT_PRECONDITION,
+        )
+    except ValueError as exc:
+        refuse(
+            state["state"], "illegal_transition", str(exc), "Check status before retrying",
+        )
+    except OSError as exc:
+        refuse(
+            "unknown", "run_update_failed", f"cannot update the run: {exc}",
+            "Restore access to the run folder, then check status", nd.EXIT_PRECONDITION,
+        )
     report(state)
 
 
@@ -521,7 +535,7 @@ def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]
 
 def finish_record(state: dict[str, Any], result: str, reason: str, handoff: bool) -> dict[str, Any]:
     if state["state"] != "record":
-        nd.transition(state, "record")
+        nd.transition_locked(state, "record", None)
     entry = {
         "run_id": state["run_id"],
         "target": state["target"],
@@ -533,7 +547,7 @@ def finish_record(state: dict[str, Any], result: str, reason: str, handoff: bool
     }
     if handoff:
         state["record_outcome"] = entry  # saved with done, for a retry after a failed publication
-    nd.transition(state, "done")
+    nd.transition_locked(state, "done", None)
     return entry
 
 

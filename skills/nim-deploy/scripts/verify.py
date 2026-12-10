@@ -49,10 +49,31 @@ def verification_superseded(state: dict[str, Any]) -> NoReturn:
     )
 
 
+def run_update_failed(exc: OSError) -> NoReturn:
+    nd.emit(
+        False, "unknown", "status",
+        errors=[nd.error(
+            "run_update_failed", f"cannot update verification state: {exc}",
+            "Restore access to the run folder, then check nimdeploy.py status",
+        )], code=nd.EXIT_PRECONDITION,
+    )
+
+
 def remember(
     state: dict[str, Any] | None, key: str, facts: dict[str, Any] | None, to: str | None = None
 ) -> None:
-    if state is not None and not nd.update_verification(state, key, facts, to):
+    if state is None:
+        return
+    try:
+        saved = nd.update_verification(state, key, facts, to)
+    except OSError as exc:
+        run_update_failed(exc)
+    except nd.VisitLimitError as exc:
+        nimdeploy.refuse(
+            state["state"], "too_many_attempts", str(exc),
+            "Stop retrying and ask the user how to proceed", nd.EXIT_PRECONDITION,
+        )
+    if not saved:
         verification_superseded(state)
 
 
@@ -78,7 +99,7 @@ def finish(
 
 
 def endpoint_url(value: str) -> str:
-    """argparse type for --url: no user:password@, which would be stored and printed."""
+    """Accept a base URL without credentials, query strings, or fragments."""
     # The messages never repeat the value: it may hold a credential.
     try:
         netloc = urllib.parse.urlsplit(value).netloc
@@ -86,6 +107,8 @@ def endpoint_url(value: str) -> str:
         raise argparse.ArgumentTypeError("could not be parsed as a URL") from None
     if "@" in netloc:
         raise argparse.ArgumentTypeError("must not contain user:password@; NIM endpoints take none")
+    if "?" in value or "#" in value:
+        raise argparse.ArgumentTypeError("must not contain a query string or fragment")
     return value
 
 
@@ -333,7 +356,8 @@ def profile_mismatch(
 
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
-    remember(state, "smoke", None)  # only this attempt's result may count
+    recheck = "verify" if state is not None and state["state"] == "done" else None
+    remember(state, "smoke", None, recheck)
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
     _, ids, _ = served_ids(base)
@@ -472,7 +496,10 @@ def cmd_triage(args: argparse.Namespace) -> None:
     if not matches:
         facts["tail"] = [line[:300] for line in lines[-20:]]
     if state is not None:
-        state, recorded = nd.record_triage(state, {"matches": [match["id"] for match in matches]})
+        try:
+            state, recorded = nd.record_triage(state, {"matches": [match["id"] for match in matches]})
+        except OSError as exc:
+            run_update_failed(exc)
         if not recorded:
             verification_superseded(state)
     finish(state, True, "ask_user", facts)
