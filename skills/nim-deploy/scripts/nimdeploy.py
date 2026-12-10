@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import approvals as ap
 import handoff as ho
 import nd_common as nd
 import nextstep as ne
@@ -487,6 +488,11 @@ def cmd_approve(args: argparse.Namespace) -> None:
         "artifacts": artifacts,
         "expires_at": (now + nd.APPROVAL_TTL).isoformat(),
     }
+    if state["target"] == "docker":
+        approval = ap.Approval(state, record, nd.run_dir(state["run_id"]))
+        record["runner_programs"] = sorted(
+            ap.runner_program_names(runners.runner_of(state), approval)
+        )
     if placement_confirmation is not None:
         record["placement_confirmation"] = {**placement_confirmation, "at": now.isoformat()}
     state["approvals"].append(record)

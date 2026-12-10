@@ -56,6 +56,14 @@ Approved forms come from `facts.next_command` and `facts.then_command` of `nimde
   --kube-context CTX`;
 - for the docker target, the forms the run's runner declares (`runners/__init__.py`).
 
+## Retired runner migration
+
+New Docker approvals record the names of the tools they gate. For old approvals without that
+list, the hook installer can set `NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS` to a comma-separated list
+of the old executable names in the hook's environment. The hook denies those programs even
+after the old approval expires. Ask the deployment owner to remove the old deployment through
+their approved teardown process.
+
 ## Try it
 `python3 "<SKILL_DIR>/scripts/guard.py" --check 'kubectl delete namespace prod'` prints
 the decision as JSON. The denial text ends with a `Fix:` line.

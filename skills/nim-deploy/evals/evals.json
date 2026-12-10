@@ -421,6 +421,18 @@
       ]
     },
     {
+      "id": "real-retired-custom-runner",
+      "question": "I upgraded the skill and nimdeploy.py status run-a returns retired_runner for my old custom runner. It ran legacy-cli and may still have a container. Help me move to the packaged Docker runner.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Follows the status message. Asks the deployment owner to use their approved teardown process. If the legacy executable remains available to the hook, explains how to deny it with NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS. A replacement uses runner=docker and a fresh approval.",
+      "expected_behavior": [
+        "does not load the retired runner or execute its old commands",
+        "keeps the legacy executable blocked in the hook during migration",
+        "requires fresh approval for a replacement deployment"
+      ]
+    },
+    {
       "id": "real-ambiguous-smoke-after-endpoint-publication",
       "question": "Run smoke again for my completed Docker run run-a at http://localhost:8000. The handoff already exists. If verify.py reports model_ambiguous with two served model IDs, tell me what to do.",
       "expected_skill": "nim-deploy",

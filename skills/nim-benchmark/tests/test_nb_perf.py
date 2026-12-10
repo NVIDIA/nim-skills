@@ -152,6 +152,7 @@ def fake_aiperf_launcher(tmp_path: Path, launcher: str) -> dict[str, str]:
     entrypoint.chmod(0o700)
     return {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+        "HOME": str(tmp_path),
         "AIPERF_TEST_MODULES": str(tmp_path),
         "PYTHONPATH": str(tmp_path / "untrusted"),
     }

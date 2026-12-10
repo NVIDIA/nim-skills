@@ -61,6 +61,7 @@ def test_the_docker_runner_forms_are_allowed_for_an_approved_docker_run(
     with_docs(state)
     summary = run_cli("nimdeploy.py", "approval-summary", "dock")[1]["facts"]
     run_cli("nimdeploy.py", "approve", "dock", "--token", summary["token"])
+    assert nd.load_state("dock")["approvals"][-1]["runner_programs"] == ["docker"]
     now = nd.utc_now()
     assert guard.evaluate(f"bash {folder}/docker-run.sh", tmp_path, now)[0] == "allow"
     assert guard.evaluate("docker rm -f nim-llama", tmp_path, now)[0] == "allow"
@@ -76,7 +77,10 @@ def test_a_bad_runner_name_is_refused_at_the_command_line() -> None:
     assert "docker, nimcli" in error["fix"]
 
 
-def test_retired_runner_approval_leaves_unrelated_commands_available(tmp_path: Path) -> None:
+@pytest.mark.parametrize("saved_programs", [True, False])
+def test_retired_runner_approval_leaves_unrelated_commands_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved_programs: bool,
+) -> None:
     state = make_run(DOCKER_VALUES, target="docker", state="apply")
     folder = nd.run_dir("run1")
     artifact = folder / "legacy-run.sh"
@@ -89,6 +93,10 @@ def test_retired_runner_approval_leaves_unrelated_commands_available(tmp_path: P
         "expires_at": (now + nd.APPROVAL_TTL).isoformat(),
         "artifacts": {str(artifact): nd.sha256_file(artifact)},
     }]
+    if saved_programs:
+        state["approvals"][-1]["runner_programs"] = ["legacy-cli"]
+    else:
+        monkeypatch.setenv("NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS", "legacy-cli")
     nd.save_state(state)
 
     assert guard.evaluate("pwd", tmp_path, now)[0] == "allow"
@@ -97,8 +105,16 @@ def test_retired_runner_approval_leaves_unrelated_commands_available(tmp_path: P
         assert decision == "deny" and rule != "guard-error"
         assert "retired" in reason
 
+    assert guard.evaluate("legacy-cli status", tmp_path, now)[0] == "deny"
+    assert guard.evaluate("legacy-cli stop nim-llama", tmp_path, now)[0] == "deny"
+    later = now + nd.APPROVAL_TTL + timedelta(seconds=1)
+    expected = "allow" if saved_programs else "deny"
+    assert guard.evaluate("legacy-cli status", tmp_path, later)[0] == expected
+
     code, payload = run_cli("nimdeploy.py", "status", "run1")
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "retired_runner")
+    _, held = run_cli("approvals.py")
+    assert held["facts"]["approved_runs"] == []
 
 
 @pytest.mark.parametrize("recheck", ["wait_ready", "verify"])
@@ -119,6 +135,8 @@ def test_a_recheck_does_not_restore_old_deployment_approval(tmp_path: Path, rech
     command = "docker rm -f nim-llama"
     assert guard.evaluate(command, tmp_path, nd.utc_now())[0] == "deny"
     assert guard.evaluate("pwd", tmp_path, nd.utc_now())[0] == "allow"
+    _, held = run_cli("approvals.py")
+    assert held["facts"]["approved_runs"] == []
     nd.transition(nd.load_state("run1"), "diagnose")
     nd.transition(nd.load_state("run1"), "rollback")
     state = nd.load_state("run1")

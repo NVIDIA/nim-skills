@@ -312,6 +312,18 @@ def evaluate(command_line: str, cwd: Path, now: datetime) -> Decision:
         )
         return "deny", "unparseable", reason
     commands = [command for pipeline in pipelines for command in pipeline]
+    retired = {
+        name.strip()
+        for name in os.environ.get("NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS", "").split(",")
+        if name.strip()
+    }
+    for command in commands:
+        if command.prog in retired:
+            return (
+                "deny", "retired-runner-program",
+                f"[retired-runner-program] {command.prog} belongs to a retired runner. "
+                "Fix: ask the deployment owner to use their approved teardown process.",
+            )
     for pipeline in pipelines:
         texts = [c.norm for c in pipeline]
         texts += [" | ".join(texts)] if len(pipeline) > 1 else []

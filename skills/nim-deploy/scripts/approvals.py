@@ -146,6 +146,14 @@ def active_approvals(cwd: Path, now: datetime) -> list[Approval]:
     return approvals
 
 
+def runner_program_names(runner: ModuleType, approval: Approval) -> set[str]:
+    """Direct executable names from a runner's approved forms."""
+    return {
+        Path(form[0]).name for form in runner.guard_forms(approval)
+        if form and Path(form[0]).name not in shellparse.SHELLS
+    }
+
+
 def runner_programs(approvals: list[Approval]) -> dict[str, list[ModuleType]]:
     """Programs the approved runs' runners start with (other than shells), with those runners.
 
@@ -153,11 +161,16 @@ def runner_programs(approvals: list[Approval]) -> dict[str, list[ModuleType]]:
     read-only (the optional `read_only(argv)` function of the runner)."""
     found: dict[str, list[ModuleType]] = {}
     for approval in approvals:
-        if approval.target == "docker" and approval.runner_name in runners.RUNNERS:
+        if approval.target != "docker":
+            continue
+        if approval.runner_name in runners.RUNNERS:
             runner = runners.load(approval.runner_name)
-            for form in runner.guard_forms(approval):
-                if form and Path(form[0]).name not in shellparse.SHELLS:
-                    found.setdefault(Path(form[0]).name, []).append(runner)
+            for name in runner_program_names(runner, approval):
+                found.setdefault(name, []).append(runner)
+        else:
+            # The saved names keep the gate active without loading the retired runner.
+            for name in approval.record.get("runner_programs", ()):
+                found.setdefault(name, [])
     return found
 
 
@@ -352,6 +365,7 @@ def main(argv: list[str] | None = None) -> None:
     held = [
         {"run_id": a.state["run_id"], "target": a.target, "expires_at": a.record["expires_at"]}
         for a in active_approvals(Path.cwd(), now)
+        if a.mutation_problem() is None and (a.target != "docker" or a.runner_name in runners.RUNNERS)
     ]
     nd.emit(True, "approvals", "done" if held else "ask_user", {"approved_runs": held})
 
