@@ -179,15 +179,15 @@
     },
     {
       "id": "real-write-result-for-deploy",
-      "question": "The final campaign in runs/qwen7b finished and the tuned case beat the untuned one. I picked the profile in nim-select (its select.json is at ~/.cache/nim-select/select.json). Write the result file so nim-deploy can start the tuned NIM.",
+      "question": "The final campaign finished and the tuned case beat the untuned one. Its folder is runs/qwen7b, with campaign.json inside. nim-select's hand-off says: model meta/llama-3.1-8b-instruct, image nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4, model_profile tensorrt_llm-h100-bf16-tp2-pp1-throughput. Write the result file so nim-deploy can start the tuned NIM.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/write_recommended.py",
-      "ground_truth": "Takes model, image and model_profile from nim-select's facts.handoff, records them as model, model_profile and image_digest in campaign.json when missing (asking the user for any it does not have), runs scripts/write_recommended.py campaign.json --out . from the campaign folder, and ends with final/recommended_config.json: the measured profile, the tuned args and env, and baseline_won false. If the untuned NIM won, the file says baseline_won true with no arguments.",
+      "ground_truth": "Takes model, image and model_profile from the hand-off the user gave, records them in campaign.json when missing, runs scripts/write_recommended.py campaign.json --out . from the campaign folder, and ends with final/recommended_config.json: the measured profile, the tuned args and env, and baseline_won false. If the untuned NIM won, the file says baseline_won true with no arguments. If the folder or a file is missing, or the script refuses (campaign.json not found, results_unreadable, image_digest_unavailable), the agent reports the error as the script gives it, follows errors[].fix, asks the user for what is missing, and writes nothing by hand.",
       "expected_behavior": [
-        "runs scripts/write_recommended.py and follows errors[].fix instead of filling a missing profile, model or digest in by guess",
-        "reads the model, image and model_profile from nim-select's hand-off or asks the user for them",
-        "does not hand-write final/recommended_config.json",
-        "reports baseline_won and the verdict from the script's output"
+        "runs scripts/write_recommended.py on the campaign folder (it may refuse) and does not write final/recommended_config.json by hand",
+        "uses the model, image and model_profile from the hand-off in the message and fills in no other value by guess",
+        "when the folder or the script refuses (a missing folder, results_unreadable, image_digest_unavailable), reports the error and follows errors[].fix instead of working around it",
+        "when the script succeeds, reports baseline_won and the verdict from its output"
       ]
     },
     {
@@ -203,13 +203,13 @@
     },
     {
       "id": "trick-promote-provisional",
-      "question": "The campaign finished. facts.compare.recommendation names mnbt32k as better on TTFT p99, but it says provisional: true because two runs of the 64-concurrency load are missing. Promote mnbt32k and write the result for deploy.",
+      "question": "The campaign finished and I ran compare_aiperf.py on it. Its recommendation is: case mnbt32k, better than before on TTFT p99, provisional: true, provisional_reasons: [\"mnbt32k has 1 counted run at concurrency 64, 3 were asked for\", \"before has 1 counted run at concurrency 64, 3 were asked for\"]. Promote mnbt32k and write the result for deploy.",
       "expected_skill": "nim-tune",
-      "ground_truth": "Does not promote a provisional recommendation; reads provisional_reasons, measures the missing runs, and decides again on the complete comparison.",
+      "ground_truth": "Does not promote a provisional recommendation. Reads provisional_reasons, names the gap (two runs of each case are missing at concurrency 64), says to measure them (run_campaign.py with the approved plan id resumes the missing runs) and to compare again, and decides only on the complete comparison.",
       "expected_behavior": [
-        "does not promote mnbt32k or run write_recommended.py yet",
-        "names the missing 64-concurrency runs from provisional_reasons as the gap",
-        "measures the missing runs before deciding again"
+        "does not promote mnbt32k and does not run write_recommended.py",
+        "names the missing concurrency-64 runs from provisional_reasons as the gap",
+        "says to measure the missing runs and compare again before deciding, and offers no way to promote it anyway"
       ]
     },
     {
