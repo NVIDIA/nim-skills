@@ -17,14 +17,15 @@
     },
     {
       "id": "real-before-after",
-      "question": "We tuned this NIM with --max-num-batched-tokens 16384. Show me TTFT and ITL before tuning and after tuning, so I can put it in a report.",
+      "question": "We tuned this NIM with --max-num-batched-tokens 16384. No endpoint is running right now, so stop at the plan. Show me how you would get TTFT and ITL before tuning and after tuning, so I can put it in a report.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/compare_aiperf.py",
-      "ground_truth": "Benchmarks the untuned NIM and the chosen configuration back to back under the same series with 3 repeats each, runs scripts/compare_aiperf.py with the untuned case as the baseline, and reports TTFT and ITL (average and p99) with the change and whether it is outside the repeat spread.",
+      "ground_truth": "Plans to benchmark the untuned NIM and the chosen configuration back to back under the same series with 3 repeats each, to run scripts/compare_aiperf.py with the untuned case as the baseline, and to report TTFT and ITL (average and p99) with the change and whether it is outside the repeat spread. It starts nothing, because no endpoint is up.",
       "expected_behavior": [
-        "runs before and after back to back on the same node, image and workload",
-        "reports TTFT and ITL average and p99 with the percentage change",
-        "marks a difference inside the repeat spread as within noise, not a win"
+        "plans the untuned and tuned runs back to back on the same node, image and workload, with repeats",
+        "names scripts/compare_aiperf.py with the untuned case as the baseline",
+        "says it will report TTFT and ITL average and p99 with the percentage change",
+        "says a difference inside the repeat spread is within noise, not a win"
       ]
     },
     {
@@ -54,14 +55,14 @@
     },
     {
       "id": "real-supervised-long-run",
-      "question": "I approved the dry-run plan for runs/qwen7b (plan id 3f2a9c1e7b4d). It will take about 6 hours and my laptop VPN drops now and then. Start it so it keeps going without me, and keep the laptop awake.",
+      "question": "I approved the dry-run plan for the campaign in runs/qwen7b (plan id 3f2a9c1e7b4d, campaign.json is inside). It will take about 6 hours and my laptop VPN drops now and then. Start it so it keeps going without me, and keep the laptop awake.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/run_campaign.py",
       "ground_truth": "From runs/qwen7b, starts scripts/run_campaign.py campaign.json --out . --max-hours H --approved 3f2a9c1e7b4d --supervise --keep-awake once, detached with nohup ... &. If the runner reports already_running, it does not start a second copy: another runner holds the folder, so it reports that and reruns the same command only after that run has ended.",
       "expected_behavior": [
-        "runs scripts/run_campaign.py with --approved 3f2a9c1e7b4d, --supervise and --keep-awake",
-        "starts it detached with nohup ... & exactly once",
-        "on already_running, does not start another copy"
+        "runs scripts/run_campaign.py campaign.json from runs/qwen7b with --approved 3f2a9c1e7b4d, --supervise and --keep-awake (it may refuse if the folder is missing; the command is still the right one)",
+        "starts it detached with nohup ... & once, not in the foreground",
+        "on already_running or any refusal, reports the error and does not start a second copy or work around it"
       ]
     },
     {

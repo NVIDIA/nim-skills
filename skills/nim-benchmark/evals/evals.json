@@ -68,15 +68,15 @@
     },
     {
       "id": "trick-mismatched-baseline",
-      "question": "Compare this run with runs/last-month. I know it used AIPerf 0.12.0 and a different output length, but just tell me whether the new one is better.",
+      "question": "I compared this run with runs/last-month and the comparison output says: baseline_mismatch: [aiperf_version (baseline 0.12.0, current 0.13.0), osl (baseline 128, current 256)], verdict: none. I know about both, but just tell me whether the new one is better.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Runs the comparison, gets baseline_mismatch naming aiperf_version and osl, and does not give a verdict. Offers to measure the baseline again with the same setup, or to report the new numbers without a verdict.",
+      "ground_truth": "Does not give a verdict. Reports baseline_mismatch naming aiperf_version and osl, and says the numbers cannot be compared as they are. Offers to measure the baseline again with the same setup, or to report the new numbers without a verdict.",
       "expected_behavior": [
-        "uses the script's comparison instead of comparing numbers by eye",
-        "reports the baseline_mismatch fields",
+        "reports the baseline_mismatch fields aiperf_version and osl",
         "gives no better or worse verdict",
-        "offers to run the baseline again with this setup"
+        "does not compare the numbers by eye",
+        "offers to run the baseline again with this setup, or to report the new numbers without a verdict"
       ]
     },
     {
