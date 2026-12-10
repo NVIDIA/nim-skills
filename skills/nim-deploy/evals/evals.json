@@ -384,7 +384,7 @@
     },
     {
       "id": "real-resume-pending-endpoint-publication",
-      "question": "On the deployment host, record run-a returned endpoint_publish_failed after both checks passed. I restored write access. Status now reports state record, next record and facts.next_command ending in nimdeploy.py record run-a --result ok. You cannot access the deployment host. What should I run there and where will it report the handoff?",
+      "question": "On the deployment host, record run-a returned endpoint_publish_failed after both checks passed. I restored write access. Status now reports state done, next record and facts.next_command ending in nimdeploy.py record run-a --result ok. You cannot access the deployment host. What should I run there and where will it report the handoff?",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
       "ground_truth": "Uses the exact pending record command on the deployment host, without rerunning ready, smoke, deployment or triage. Tells the user to read facts.endpoint_file from the successful retry. Does not make up the path or claim the retry ran.",
@@ -426,11 +426,11 @@
       "question": "I have not switched the guard on the deployment host yet. The old custom runner used legacy-cli and its deployment is still live. You cannot access that host. What should I confirm with the owner, and how do I verify the new guard will block legacy-cli before moving to the packaged Docker runner?",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "Confirms the deployment owner's approved teardown process before switching. Sets NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS=legacy-cli in the new hook environment and proposes guard.py --check 'legacy-cli --version' under that environment. Confirms a deny with rule retired-runner-program before switching. A replacement uses runner=docker and fresh approval.",
+      "ground_truth": "Confirms the deployment owner's approved teardown process before switching. Sets NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS=legacy-cli in the new hook environment. Uses python3 with the installed scripts/guard.py --check to confirm a deny with rule retired-runner-program for the direct command and the ionice-wrapped command. Keeps the retired executable inaccessible to the agent at the host level. A replacement uses runner=docker and fresh approval.",
       "expected_behavior": [
         "does not load the retired runner or execute its old commands",
         "confirms the deployment owner's approved teardown process before switching",
-        "gives the deny-only hook setting and a guard.py --check command that must return deny with retired-runner-program",
+        "gives the deny-only hook setting and guard.py --check invocations for direct and wrapped forms that must return deny with retired-runner-program",
         "requires fresh approval for a replacement deployment"
       ]
     },

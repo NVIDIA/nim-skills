@@ -49,6 +49,7 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     "nohup": (set(), 0),
     "time": ({"-f", "--format", "-o", "--output"}, 0),
     "nice": ({"-n"}, 0),
+    "ionice": ({"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"}, 0),
     "stdbuf": ({"-i", "-o", "-e"}, 0),
     "command": (set(), 0),
     "exec": ({"-a"}, 0),

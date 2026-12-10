@@ -107,6 +107,15 @@ def test_retired_runner_approval_leaves_unrelated_commands_available(
 
     assert guard.evaluate("legacy-cli status", tmp_path, now)[0] == "deny"
     assert guard.evaluate("legacy-cli stop nim-llama", tmp_path, now)[0] == "deny"
+    expected_rule = "runner-command" if saved_programs else "retired-runner-program"
+    for command in (
+        "ionice legacy-cli status",
+        "ionice -c 3 legacy-cli status",
+        "ionice --class 3 -- /usr/local/bin/legacy-cli status",
+    ):
+        decision, rule, _ = guard.evaluate(command, tmp_path, now)
+        assert (decision, rule) == ("deny", expected_rule)
+    assert guard.evaluate("ionice -c 3 pwd", tmp_path, now)[0] == "allow"
     later = now + nd.APPROVAL_TTL + timedelta(seconds=1)
     expected = "allow" if saved_programs else "deny"
     assert guard.evaluate("legacy-cli status", tmp_path, later)[0] == expected
