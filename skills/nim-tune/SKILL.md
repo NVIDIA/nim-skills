@@ -12,6 +12,7 @@ description: >-
   measured configuration. prep_dataset.py downloads the Hugging Face UltraChat dataset and
   tokenizer files for a local benchmark only with --approve-download. tune_guard.py is an optional
   shell hook that checks direct mutation commands and credential patterns.
+  Tests: testenv.py isolates test subprocess environments.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
