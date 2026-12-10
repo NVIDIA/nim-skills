@@ -7,8 +7,8 @@ description: >-
   nimselect.py dispatches selection commands. env_inspect.py reads
   host or Kubernetes capacity. ngc_api.py, cnd.py and registry_labels.py read catalog, image
   and profile metadata. fit.py compares profiles with the supplied GPU and host facts. choose.py
-  ranks image versions and listing.py builds compatible-model lists. listing.py caches NGC
-  replies and ns_common.py handles private JSON files under ~/.cache/nim-select/ by default.
+  ranks image versions. listing.py builds model lists and caches NGC replies by default.
+  ns_common.py reads and writes private JSON; result files require --out.
   locality.py uses timezone, language and Google reachability to suggest a registry, and provides
   the Cloudflare country lookup the agent calls after consent. Selection does not pull or deploy.
   Developer tests: tests/ns_testkit.py provides local HTTP fixtures, mocks and subprocesses;
@@ -33,7 +33,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 ## When not to use
-- The user only wants to pull, start, or deploy a selected image: leave `nim-select` unloaded and use `nim-deploy`. This includes a confirmed selection in a saved result file. Pass that file intact for deployment with `new --from FILE`. If the file is missing, ask for it. If `nim-deploy` is unavailable, explain the handoff and keep the selection as recorded.
+- The user only wants to pull, start, or deploy a selected image: leave `nim-select` unloaded and use `nim-deploy`. Pass a confirmed selection file intact with `new --from FILE`. If the selected profile or its file is missing, ask for it before attempting deployment. If `nim-deploy` is unavailable, explain the handoff and leave the target untouched.
 - A NIM that is already running (check its endpoint, health or logs): `nim-deploy`.
 - Tuning for latency, throughput or GPU cost on a workload: `nim-tune`.
 - A model for a use case ("the best model for coding"): choosing or ranking models by use case is not supported yet. Say so; name, shortlist or rank no model from your own knowledge, and give no GPU count for any model. Offer the list of models compatible with the user's GPUs (it ranks nothing) or a check of a model they name, and run nothing until the user picks one.

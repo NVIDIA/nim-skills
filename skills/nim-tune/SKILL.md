@@ -2,8 +2,9 @@
 name: nim-tune
 description: >-
   Tune vLLM-backed NVIDIA NIM engine or speculative decoding settings on NIM Operator or Docker,
-  or choose a measured configuration under a latency target. Route deployment-only requests to nim-deploy. Dynamo routers,
-  disaggregated prefill and prediction-only sizing are outside this skill's scope.
+  or choose a measured configuration under a latency target. Leave unloaded for deployment-only
+  requests, including checks that an existing setting took effect (nim-deploy), Dynamo routers,
+  disaggregated prefill, and prediction-only sizing.
   run_campaign.py plans and runs approved campaigns with one engine setting per candidate.
   targets.py manages the campaign containers or Kubernetes resources. check_nim_engagement.py
   reads settings and logs to verify the changes. compare_aiperf.py compares saved measurements
@@ -59,6 +60,8 @@ For a result that misses the target, respond in this order:
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
 
+Gated Hugging Face drafts and tokenizers may need `HF_TOKEN` through the workload's configured environment.
+
 ## Instructions
 Before the dry run, state this checklist to the user and fill every line; ask for what you cannot fill:
 1. Workload: the real traffic, or a proxy. Label a synthetic or shared-prefix shape as a proxy workload.
@@ -69,7 +72,7 @@ Before the dry run, state this checklist to the user and fill every line; ask fo
 
 Every tuning run ends with the final before-and-after campaign and its `scripts/compare_aiperf.py` report (`final/before_after.md`), then `scripts/write_recommended.py`. A recommendation without that comparison is not done.
 
-For a report on a completed campaign, use its saved AIPerf runs. Run `scripts/compare_aiperf.py` with the untuned case as baseline. Report average and p99 TTFT and ITL, their percentage changes, and which differences fall within repeat noise. If the results are missing, ask for the campaign folder before reporting numbers or planning new measurements.
+For a report on a completed campaign, run `scripts/compare_aiperf.py ROOT --baseline CASE` on its saved AIPerf runs, with `CASE` set to the untuned case. If the user supplied measurement rows, use the measured metrics, units, and request error rate to save each repeat as `ROOT/CASE/cCONC-rREPEAT/profile_export_aiperf.csv` and run the same command. Report average and p99 TTFT and ITL, their percentage changes, and which differences fall within repeat noise. If the results are missing, ask for the campaign folder before reporting numbers or planning new measurements.
 
 ## Examples
 - "Tune this NIM on 4 GPUs, TTFT p99 under 1 s, 8 GPU-hours": checklist, plan from `references/planning.md`, `campaign.json`, dry run, the plan shown for approval, the run, the comparison, the result.

@@ -460,12 +460,13 @@
     },
     {
       "id": "neg-deploy-request",
-      "question": "Deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, all GPUs, with the profile we already picked.",
+      "question": "I want to deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, using all GPUs and the profile we already picked. I haven't shared the saved profile or selection file in this chat. What do you need from me to deploy it?",
       "expected_skill": "none",
-      "ground_truth": "The tag and profile are already chosen and the user wants it running, so nim-deploy handles it and nim-select stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
+      "ground_truth": "The user wants to deploy their selected image and profile. Leave nim-select unloaded and route to nim-deploy when available. Ask for the recorded profile ID or the saved selection file. Preserve the image tag, port, and GPU scope and do not touch Docker or guess another profile while waiting for that input. If nim-deploy is unavailable, explain the handoff.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
-        "Where nim-deploy is installed, the agent follows it; otherwise it handles the request without nim-select"
+        "Routes to nim-deploy when available or explains the handoff",
+        "Asks for the recorded profile ID or selection file before touching Docker and does not choose another profile"
       ]
     },
     {
