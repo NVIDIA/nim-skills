@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 import guard
@@ -73,3 +74,54 @@ def test_a_bad_runner_name_is_refused_at_the_command_line() -> None:
     error = payload["errors"][0]
     assert (code, error["code"]) == (2, "bad_runner")
     assert "docker, nimcli" in error["fix"]
+
+
+def test_retired_runner_approval_leaves_unrelated_commands_available(tmp_path: Path) -> None:
+    state = make_run(DOCKER_VALUES, target="docker", state="apply")
+    folder = nd.run_dir("run1")
+    artifact = folder / "legacy-run.sh"
+    artifact.write_text("#!/bin/sh\n")
+    now = nd.utc_now()
+    state["runner"] = "retired"
+    state["approvals"] = [{
+        **nd.approval_bindings(state),
+        "at": now.isoformat(),
+        "expires_at": (now + nd.APPROVAL_TTL).isoformat(),
+        "artifacts": {str(artifact): nd.sha256_file(artifact)},
+    }]
+    nd.save_state(state)
+
+    assert guard.evaluate("pwd", tmp_path, now)[0] == "allow"
+    for command in (f"bash {artifact}", "docker rm -f nim-llama"):
+        decision, rule, reason = guard.evaluate(command, tmp_path, now)
+        assert decision == "deny" and rule != "guard-error"
+        assert "retired" in reason
+
+    code, payload = run_cli("nimdeploy.py", "status", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "retired_runner")
+
+
+@pytest.mark.parametrize("recheck", ["wait_ready", "verify"])
+def test_a_recheck_does_not_restore_old_deployment_approval(tmp_path: Path, recheck: str) -> None:
+    state = make_run(DOCKER_VALUES, target="docker", state="done")
+    now = nd.utc_now()
+    old_approval = {
+        **nd.approval_bindings(state),
+        "at": (now - timedelta(minutes=1)).isoformat(),
+        "expires_at": (now + nd.APPROVAL_TTL).isoformat(),
+        "artifacts": {},
+    }
+    state["record_outcome"] = {"result": "ok"}
+    state["approvals"] = [old_approval]
+    nd.save_state(state)
+    nd.transition(nd.load_state("run1"), recheck)
+
+    command = "docker rm -f nim-llama"
+    assert guard.evaluate(command, tmp_path, nd.utc_now())[0] == "deny"
+    assert guard.evaluate("pwd", tmp_path, nd.utc_now())[0] == "allow"
+    nd.transition(nd.load_state("run1"), "diagnose")
+    nd.transition(nd.load_state("run1"), "rollback")
+    state = nd.load_state("run1")
+    state["approvals"].append({**old_approval, "at": nd.utc_now().isoformat()})
+    nd.save_state(state)
+    assert guard.evaluate(command, tmp_path, nd.utc_now())[0] == "allow"

@@ -59,6 +59,26 @@ class Approval:
     def target(self) -> str | None:
         return self.record.get("target")
 
+    @property
+    def runner_name(self) -> str:
+        return runners.name_for(self.record.get("runner"))
+
+    def mutation_problem(self) -> str | None:
+        """A verification recheck requires fresh approval for subsequent mutations."""
+        recheck = next(
+            (
+                entry for entry in reversed(self.state.get("history", []))
+                if entry.get("from") == "done" and entry.get("to") in ("wait_ready", "verify")
+            ),
+            None,
+        )
+        if recheck is not None:
+            reopened = timestamp(recheck, "at")
+            approved = timestamp(self.record, "at")
+            if reopened is None or approved is None or approved <= reopened:
+                return "the approval predates the verification recheck; get fresh approval"
+        return None
+
     def artifacts_problem(self) -> str | None:
         """None when every approved artifact still hashes as approved."""
         for path, wanted in (self.record.get("artifacts") or {}).items():
@@ -97,12 +117,16 @@ def runs_roots(cwd: Path) -> list[Path]:
     return roots
 
 
-def approval_expiry(record: Any) -> datetime | None:
+def timestamp(record: Any, field: str) -> datetime | None:
     try:
-        expires = datetime.fromisoformat(str(record["expires_at"]).replace("Z", "+00:00"))
+        value = datetime.fromisoformat(str(record[field]).replace("Z", "+00:00"))
     except (KeyError, TypeError, ValueError):
         return None
-    return expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)  # noqa: UP017
+
+
+def approval_expiry(record: Any) -> datetime | None:
+    return timestamp(record, "expires_at")
 
 
 def active_approvals(cwd: Path, now: datetime) -> list[Approval]:
@@ -129,8 +153,8 @@ def runner_programs(approvals: list[Approval]) -> dict[str, list[ModuleType]]:
     read-only (the optional `read_only(argv)` function of the runner)."""
     found: dict[str, list[ModuleType]] = {}
     for approval in approvals:
-        if approval.target == "docker":
-            runner = runners.load(approval.record.get("runner"))
+        if approval.target == "docker" and approval.runner_name in runners.RUNNERS:
+            runner = runners.load(approval.runner_name)
             for form in runner.guard_forms(approval):
                 if form and Path(form[0]).name not in shellparse.SHELLS:
                     found.setdefault(Path(form[0]).name, []).append(runner)
@@ -299,7 +323,9 @@ def resolved(argv: list[str], cwd: Path) -> list[str]:
 
 def check_runner(argv: list[str], cwd: Path, approval: Approval) -> str | None:
     """The command must be exactly one of the forms the approved run's runner declares."""
-    forms = runners.load(approval.record.get("runner")).guard_forms(approval)
+    if approval.runner_name not in runners.RUNNERS:
+        return f"runner {approval.runner_name!r} is no longer packaged"
+    forms = runners.load(approval.runner_name).guard_forms(approval)
     if resolved(argv, cwd) not in [resolved(list(form), cwd) for form in forms]:
         allowed = "; ".join(shlex.join(form) for form in forms)
         return f"is not one of the forms approved for this run ({allowed})"

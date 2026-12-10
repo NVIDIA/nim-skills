@@ -188,6 +188,15 @@ def enter_render_when_ready(state: dict[str, Any]) -> bool:
 
 
 def report(state: dict[str, Any]) -> NoReturn:
+    runner = runners.name_of(state) if state["target"] == "docker" else None
+    if runner is not None and runner not in runners.RUNNERS:
+        refuse(
+            state["state"], "retired_runner",
+            f"Runner {runner!r} is no longer packaged",
+            "Ask the deployment owner to remove the old deployment through their approved "
+            "teardown process. Use runner=docker or runner=nimcli for a replacement run.",
+            nd.EXIT_PRECONDITION,
+        )
     nd.emit(True, state["state"], ne.next_step(state)[0], ne.status_facts(state))
 
 

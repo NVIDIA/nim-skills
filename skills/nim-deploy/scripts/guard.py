@@ -362,7 +362,10 @@ def evaluate(command_line: str, cwd: Path, now: datetime) -> Decision:
             f"{head}, but no approved run has target {' or '.join(targets)} "
             f"(approved: {have}). {APPROVE_FIX}",
         )
-    problems = [ap.CHECKS[kind](argv, cwd, approval) for approval in matching]
+    problems = [
+        approval.mutation_problem() or ap.CHECKS[kind](argv, cwd, approval)
+        for approval in matching
+    ]
     if None in problems:
         return "allow", rule_id, ""
     run_id = matching[0].state["run_id"]

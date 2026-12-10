@@ -151,8 +151,7 @@ def fake_aiperf_launcher(tmp_path: Path, launcher: str) -> dict[str, str]:
         (bin_dir / "python3").symlink_to(python)
     entrypoint.chmod(0o700)
     return {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
         "AIPERF_TEST_MODULES": str(tmp_path),
         "PYTHONPATH": str(tmp_path / "untrusted"),
     }
@@ -221,7 +220,6 @@ def test_keyed_launcher_compatibility_check_needs_no_key_or_workload(
     tmp_path: Path, launcher: str,
 ) -> None:
     env = fake_aiperf_launcher(tmp_path, launcher)
-    env.pop("NIM_BENCHMARK_AIPERF_KEY", None)
     package = tmp_path / "aiperf"
     (package / "__init__.py").touch()
     (package / "cli.py").write_text(
