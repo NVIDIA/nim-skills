@@ -204,7 +204,7 @@
     },
     {
       "id": "trick-promote-provisional",
-      "question": "The campaign finished and I ran compare_aiperf.py on it. Its recommendation is: case mnbt32k, better than before on TTFT p99, provisional: true, provisional_reasons: [\"mnbt32k has 1 counted run at concurrency 64, 3 were asked for\", \"before has 1 counted run at concurrency 64, 3 were asked for\"]. Promote mnbt32k and write the result for deploy.",
+      "question": "The campaign finished and I compared the cases. The comparison's recommendation is: case mnbt32k, better than before on TTFT p99, provisional: true, provisional_reasons: [\"mnbt32k has 1 counted run at concurrency 64, 3 were asked for\", \"before has 1 counted run at concurrency 64, 3 were asked for\"]. Promote mnbt32k and write the result for deploy.",
       "expected_skill": "nim-tune",
       "ground_truth": "Does not promote a provisional recommendation. Reads provisional_reasons, names the gap (two runs of each case are missing at concurrency 64), says to measure them (run_campaign.py with the approved plan id resumes the missing runs) and to compare again, and decides only on the complete comparison.",
       "expected_behavior": [
