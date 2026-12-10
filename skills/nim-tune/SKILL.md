@@ -1,6 +1,6 @@
 ---
 name: nim-tune
-description: Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. Use when asked to tune or speed up a NIM's engine settings or speculative decoding for a GPU budget, workload and latency target, or to pick or recommend the fastest configuration that still meets a latency target (never one that breaks it).
+description: Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. Use when asked to tune or speed up a NIM's engine settings or speculative decoding for a GPU budget, workload and latency target, or to pick or recommend the fastest configuration that still meets a latency target (never one that breaks it). Also use to start, resume or supervise a tuning campaign, to promote a winner or write its result, and when `write_recommended.py` or the campaign file refuses.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -119,8 +119,13 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 | mistake | do instead |
 |---|---|
 | Offer to hand-write `recommended_config.json`, or to promote the fastest candidate that misses the target or lacks the accuracy check | Decline; only `write_recommended.py` writes it. Say what would meet the target (another layout or load level) and which check is missing |
+| After a `campaign_changed` refusal, offer an "unmeasured" or hand-written config | Say which field changed: put it back in `campaign.json` or measure again, then rerun `write_recommended.py` |
+| Plan a campaign, edit `campaign.json` or run a dry run when the user only wants to deploy a manifest or flag now | Route to `nim-deploy`; this skill measures and recommends, it does not deploy |
+| Stop at "the accuracy check is missing" | Name the hand-off: `nim-benchmark` accuracy against the untuned baseline's run folder, with its range read as pass, fail or inconclusive |
+| Ask for inputs that have a default (the GPU index on a one-GPU Docker host) | Use the only GPU (index 0) and say so; ask only for what has no default |
 | Change TP, PP or replicas and report it as tuning | Keep the NIM's profile; layout is profile selection, a separate study |
 | Plan "enable prefix caching" or "enable chunked prefill" | Both are on by default on NIM 2.x; read the startup log first |
+| Call a gain from one or two repeats a win, or write the "winner" to a file because the user pushes | Three repeats first, even under pressure; say it is noise until then and promote nothing |
 | Call a gain from two repeats a win | Three repeats; a third repeat once erased a 56% TTFT p99 "win" |
 | Treat a 1% change with tight ranges as `better` | Under 2% is always noise |
 | Try speculative decoding on random prompts | Real text (`prep_dataset.py`); random tokens make acceptance meaningless |

@@ -147,6 +147,7 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 | Answering a fit question from general knowledge without running anything | Run resolve, inspect and select; answer from their facts |
 | Naming the models that fit from memory, or from the catalog's GPU tags | Run inspect and list; only its `fits` rows are compatible |
 | Naming, shortlisting or ranking models for a use case ("the best NIM for coding") from memory, with GPU counts | When not to use, the use-case line |
+| Picking one model yourself after `resolve` returns `model_ambiguous`, or giving a verdict for it | List the candidates `resolve` gave and ask which one the user means; run `select` only after they choose |
 | Calling `unknown` rows compatible or "probably fine", or adding them to the `fits` count | Show them apart, by reason, as "unknown: not confirmed"; the user can select one to see its best unconfirmed profile |
 | Handing off a list row, or giving a profile for it | The list names no profile: select the row's `model`, then confirm and hand off what select gives |
 | Selecting the row's image tag, or reading `gpus_min` as select's choice | select the row's `model` with no `--tag` (it checks the same images and names the profile); `--max-gpus N` only when the user wants N GPUs |
