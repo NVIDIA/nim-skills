@@ -4,8 +4,10 @@ description: >-
   Check NVIDIA NIM compatibility before pulling an image. Separate read-only commands inspect
   host or Kubernetes capacity, check GPU and host requirements, and match published profiles to
   list compatible models or choose an NGC or China distributor image, fixed tag and profile.
+  The commands read catalog and registry metadata. By default, they keep results and an NGC
+  cache under ~/.cache/nim-select/.
   Registry selection can use local timezone, language and a Google reachability probe.
-  A separate country lookup uses Cloudflare only with user consent. Use for fit checks,
+  Ask for consent before invoking the separate Cloudflare country lookup. Use for fit checks,
   including requests to pull and run an image to check fit. Route deploy-only requests to nim-deploy.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
