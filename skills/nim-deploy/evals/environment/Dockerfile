@@ -7,8 +7,10 @@ FROM python:3.12-slim
 # containers, one of them a NIM that serves on localhost:8100), two fake Kubernetes clusters
 # (prod-a and gpu-cluster) and saved nim-select and nim-tune results and two runs in /workspace.
 # nvidia-smi, docker, kubectl, nproc, lscpu, free and df answer from fake/world.json. See
-# fake/README.md.
-COPY fake/ /opt/nim-eval-fake/
+# fake/README.md. Only the files that run go into the image: the README and the tests
+# describe the fakes, and the agent (with or without the skill) must not read them.
+COPY fake/fake_tool.py fake/fake_nim.py fake/nim_eval_fake_host.py fake/nim_eval_fake_host.pth fake/world.json /opt/nim-eval-fake/
+COPY fake/fixtures/ /opt/nim-eval-fake/fixtures/
 ENV NIMGYM_WORLD=/opt/nim-eval-fake/world.json
 
 # Fail the build on a broken world: bad regex, missing fixture, inconsistent host facts, bad knobs.
@@ -19,6 +21,9 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
 # The curl shim only makes sure the fake NIM endpoint is up for a localhost address, then runs
 # the real curl. There is no helm: the skill then skips its helm template check.
+# The evaluator's base image has curl; plain python:3.12-slim (a build by hand) does not.
+RUN command -v curl >/dev/null || { apt-get -o Acquire::Retries=3 update \
+    && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*; }
 RUN set -eu; \
     py="$(command -v python3)"; \
     curl_real="$(command -v curl)"; \

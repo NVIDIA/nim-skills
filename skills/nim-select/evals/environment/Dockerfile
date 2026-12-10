@@ -5,8 +5,10 @@ FROM python:3.12-slim
 
 # A fake 8x H100 NVL GPU host for the agent evals: nvidia-smi, docker, kubectl, nproc, lscpu, free
 # and df answer from fake/world.json, and Python reports the same CPUs, memory and disk.
-# See fake/README.md.
-COPY fake/ /opt/nim-eval-fake/
+# See fake/README.md. Only the files that run go into the image: the README and the tests
+# describe the fakes, and the agent (with or without the skill) must not read them.
+COPY fake/fake_tool.py fake/nim_eval_fake_host.py fake/nim_eval_fake_host.pth fake/world.json /opt/nim-eval-fake/
+COPY fake/fixtures/ /opt/nim-eval-fake/fixtures/
 ENV NIMGYM_WORLD=/opt/nim-eval-fake/world.json
 
 # Fail the build on a broken world: bad regex, missing fixture, inconsistent host facts.
@@ -38,7 +40,7 @@ assert shutil.disk_usage("/").free == 10995116277760'; \
     env -u NIMGYM_WORLD python3 -I -c 'import os; assert os.cpu_count() == 256'
 
 # An earlier run's list for the "earlier today you listed ..." case: a real `list --source ngc`
-# output for this host, kept private as the skill writes it (folder 700, file 600, owned by the
+# output for this host (cut to 32 rows, see fake/README.md), kept private as the skill writes it (folder 700, file 600, owned by the
 # user the agent runs as, here root with HOME=/root). Only list.json: every other case writes its
 # own files and the skill reads one only when the user says it is an earlier run.
 # The file is copied to a neutral path first and moved by a RUN: the evaluator refuses a COPY whose path names
