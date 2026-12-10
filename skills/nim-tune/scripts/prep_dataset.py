@@ -5,6 +5,7 @@
 """prep_dataset: write a real-text AIPerf multi-turn JSONL for a tuning campaign.
 
   prep_dataset.py ultrachat --tokenizer Qwen/Qwen2.5-7B-Instruct --out datasets/ultrachat.jsonl
+  Add --approve-download to the same command after the download is approved.
 
 Reads UltraChat 200k (HuggingFaceH4/ultrachat_200k) through the Hugging Face dataset viewer API,
 one page of rows at a time, and writes one line per conversation:
@@ -17,7 +18,8 @@ acceptance look better than on unseen text.
 Point the campaign at it with workload.dataset {"file": ..., "type": "multi_turn"}.
 
 Prints one JSON object: {"ok", "state", "next", "facts", "errors": [{"code", "message", "fix"}]}.
-Exit codes: 0 ok, 2 bad input, 3 precondition failed, 4 external service failed. Never prompts.
+Exit codes: 0 ok, 2 bad input, 3 precondition failed, 4 external service failed.
+Without --approve-download, reports the download plan and exits before any network or file work.
 Needs the `tokenizers` package for token counts (`transformers` installs it); everything else is
 stdlib. Pass --tokenizer-revision COMMIT_SHA to count with fixed tokenizer files.
 """
@@ -186,11 +188,36 @@ def main() -> None:
     p.add_argument("--start", type=int, default=0, help="first row of the split")
     p.add_argument("--max-turns", type=int, default=4, help="user turns kept per conversation")
     p.add_argument("--max-output", type=int, default=2048, help="cap on one turn's output")
+    p.add_argument("--approve-download", action="store_true", help="authorize the Hugging Face downloads")
     a = p.parse_args()
     if a.sessions < 1 or a.max_turns < 1 or a.max_output < 1:
         emit(False, "error", "fix_errors", errors=[err("bad_value", "counts must be >= 1", "Fix.")])
     if a.start < 0:
         emit(False, "error", "fix_errors", errors=[err("bad_value", "start must be >= 0", "Fix.")])
+    if not a.approve_download:
+        emit(
+            False,
+            "refused",
+            "ask_user",
+            {
+                "dataset_url": ROWS_API,
+                "dataset": ULTRACHAT,
+                "split": a.split,
+                "start": a.start,
+                "max_rows": a.sessions * 2,
+                "tokenizer_host": "https://huggingface.co",
+                "tokenizer": f"{a.tokenizer}@{a.tokenizer_revision}",
+                "output_file": str(a.out),
+            },
+            [
+                err(
+                    "download_not_approved",
+                    "Hugging Face downloads require approval.",
+                    "Show the download details to the user. After approval, rerun with --approve-download.",
+                )
+            ],
+            code=EXIT_PRECONDITION,
+        )
     try:
         count = token_counter(a.tokenizer, a.tokenizer_revision)
     except ImportError:
