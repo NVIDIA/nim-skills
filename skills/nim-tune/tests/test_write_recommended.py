@@ -19,7 +19,7 @@ import pytest
 from testenv import base_env
 
 TESTS = Path(__file__).resolve().parent
-SCRIPTS = TESTS.parents[1] / "skills" / "nim-tune" / "scripts"
+SCRIPTS = TESTS.parent / "scripts"
 SCRIPT = SCRIPTS / "write_recommended.py"
 sys.path.insert(0, str(SCRIPTS))
 import write_recommended as wr  # noqa: E402
@@ -301,7 +301,7 @@ def test_the_runner_refuses_an_empty_gpu_name(run_dir: Path) -> None:
 
 
 def test_the_two_schema_copies_are_identical() -> None:
-    consumer = SCRIPTS.parent.parent / "nim-deploy" / "references" / "tune-result.schema.json"
+    consumer = TESTS.parents[1] / "nim-deploy" / "references" / "tune-result.schema.json"
     if not consumer.exists():
         pytest.skip("nim-deploy is not installed next to nim-tune")
     assert consumer.read_bytes() == wr.SCHEMA.read_bytes()

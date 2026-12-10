@@ -37,6 +37,7 @@ import registry_labels as rl
 from ns_testkit import (
     CLOSED,
     SCRIPTS,
+    TESTS,
     fake_docker,
     fixture,
     run_cli,
@@ -821,7 +822,7 @@ def environment_reads(source: str, module: str) -> tuple[set[str], list[str]]:
 def documented_variables() -> set[str]:
     """The names in the first column of the table under 'What the scripts read from the
     environment' in references/security.md."""
-    text = (SCRIPTS.parent / "references" / "security.md").read_text(encoding="utf-8")
+    text = (TESTS.parent / "references" / "security.md").read_text(encoding="utf-8")
     section = text.split("## What the scripts read from the environment", 1)[1].split("\n## ")[0]
     rows = [line for line in section.splitlines() if line.startswith("| `")]
     return {name for row in rows for name in re.findall(r"`([A-Z][A-Z0-9_]*)`", row.split("|")[1])}

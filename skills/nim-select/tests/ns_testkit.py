@@ -28,9 +28,7 @@ from typing import Any
 
 import pytest
 
-TESTS = Path(__file__).resolve().parent
-SCRIPTS = TESTS.parents[1] / "skills" / "nim-select" / "scripts"
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import cnd
 import env_inspect
 import listing
@@ -39,6 +37,8 @@ import ngc_api
 import ns_common as ns
 import registry_labels as rl
 
+TESTS = Path(__file__).resolve().parent
+SCRIPTS = TESTS.parent / "scripts"
 FIXTURES = TESTS / "fixtures"
 CONTRACT_KEYS = {"ok", "state", "next", "facts", "errors"}
 

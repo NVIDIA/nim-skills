@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SCRIPT = Path(__file__).resolve().parents[2] / "skills" / "nim-tune" / "scripts" / "compare_aiperf.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "compare_aiperf.py"
 HEADER = "Metric,avg,min,max,sum,p1,p5,p10,p25,p50,p75,p90,p95,p99,std\n"
 
 

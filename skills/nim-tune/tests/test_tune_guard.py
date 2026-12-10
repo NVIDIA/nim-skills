@@ -15,8 +15,7 @@ from pathlib import Path
 from typing import Any
 from testenv import base_env
 
-SKILL_DIR = Path(__file__).resolve().parents[2] / "skills" / "nim-tune"
-SCRIPT = SKILL_DIR / "scripts" / "tune_guard.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "tune_guard.py"
 
 
 def hook(command: str) -> int:
@@ -157,7 +156,7 @@ def test_check_mode_prints_contract_json() -> None:
 
 
 def test_hook_doc_table_rows_have_the_same_column_count() -> None:
-    doc = SKILL_DIR / "references" / "hook.md"
+    doc = Path(__file__).resolve().parents[1] / "references" / "hook.md"
     rows = [ln for ln in doc.read_text().splitlines() if ln.startswith("|")]
     counts = {len(re.split(r"(?<!\\)\|", ln)) for ln in rows}
     assert len(counts) == 1, counts
@@ -289,7 +288,7 @@ def test_a_resource_named_like_a_verb_is_not_the_verb() -> None:
 
 
 def hook_command() -> str:
-    doc = SKILL_DIR / "references" / "hook.md"
+    doc = Path(__file__).resolve().parents[1] / "references" / "hook.md"
     text = doc.read_text()
     assert "onFailure" not in text  # not a Claude Code hook option
     block = re.search(r"```json\n(.*?)\n```", text, re.DOTALL)
@@ -319,7 +318,7 @@ def test_the_documented_hook_command_fails_closed(tmp_path: Path) -> None:
     # folder this checkout keeps the skill in
     project = tmp_path / "project"
     (project / ".agents" / "skills").mkdir(parents=True)
-    (project / ".agents" / "skills" / "nim-tune").symlink_to(SKILL_DIR)
+    (project / ".agents" / "skills" / "nim-tune").symlink_to(Path(__file__).resolve().parents[1])
     assert (project / ".agents/skills/nim-tune/scripts/tune_guard.py").is_file()
     ls = json.dumps({"tool_input": {"command": "ls"}})
     rm = json.dumps({"tool_input": {"command": "kubectl delete pod x"}})

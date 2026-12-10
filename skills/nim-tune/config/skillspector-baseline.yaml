@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Add this file at skills/nim-tune/config/skillspector-baseline.yaml.
-# Scope: reviewed findings in the shipped files from pipelines 84867212 and 85241956.
+# Scope: the six false positives reported in Slack for pipeline 84867212.
+# Plus the SKILL.md --privileged prohibition flagged in pipeline 85241956.
 # Reviewed against nim-skills PR 4, commit 00b5ef256eda15362fdabb480e11e60c2440ebc5.
 # Each exception matches a rule ID, exact file path and exact matched text.
 # These rules do not bind to file hashes: re-review them when these files change.
@@ -31,6 +32,20 @@ rules:
       Reviewed 2026-11-25: hard rule 3 names --privileged among the options the
       agent must never use itself ("Never docker run, --privileged, or kubectl
       apply"). It forbids privileged containers; it does not run one.
+  - id: PE5
+    path: tests/test_docker_target.py
+    message: --device=/dev/
+    reason: >-
+      Reviewed 2026-11-23: the negative test supplies --device=/dev/nvidia1
+      and asserts bad_run_args with exit code 2. The fixture uses a local
+      fake Docker executable.
+  - id: PE5
+    path: tests/test_docker_target.py
+    message: --privileged
+    reason: >-
+      Reviewed 2026-11-23: the negative test supplies --privileged and asserts
+      bad_run_args with exit code 2. The fixture uses a local fake Docker
+      executable.
   - id: PE3
     path: scripts/tune_guard.py
     message: kubeconfig

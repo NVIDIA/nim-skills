@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from testenv import base_env
 
-SCRIPT = Path(__file__).resolve().parents[2] / "skills" / "nim-tune" / "scripts" / "run_campaign.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_campaign.py"
 _spec = importlib.util.spec_from_file_location("run_campaign", SCRIPT)
 assert _spec and _spec.loader
 rc = importlib.util.module_from_spec(_spec)

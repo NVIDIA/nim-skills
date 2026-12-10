@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from testenv import base_env
 
-SCRIPT = Path(__file__).resolve().parents[2] / "skills" / "nim-tune" / "scripts" / "check_nim_engagement.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_nim_engagement.py"
 # launch line as logged by vllm-model-free-nim 2.1.4 on the NIM Operator (2026-10-25)
 LAUNCH = json.dumps(
     {

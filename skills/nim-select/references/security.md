@@ -112,9 +112,9 @@ send no credentials: no NGC API key, no registry login, no token. `kubectl` uses
 the `--context` you name.
 
 ## Tests
-The developer tests live in `tests/nim-select/` at the repository root. Only their test helpers
-point the scripts at local servers, fake programs, a test memory file, a test cache folder or a
-shorter list deadline. The `test_security.py` suite sets each variable listed above as having no
-effect and checks that no request or program changes. It also checks that a redirect is not followed and that
+Only test code points the scripts at local servers, fake programs, a test memory file, a test
+cache folder or a shorter list deadline: `tests/ns_testkit.py` patches the scripts' modules, and its
+runner applies the same patches before it runs a script. `tests/test_security.py` sets each variable listed above as having no effect and
+checks that no request and no program changes, checks that a redirect is not followed and that
 `--out` creates its folders private and refuses a shared folder, and parses every script to check
 that the environment variables it reads are the ones in the table above.

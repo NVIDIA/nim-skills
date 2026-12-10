@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from testenv import base_env
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "nim-tune" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 SCRIPT = SCRIPTS / "run_campaign.py"
 sys.path.insert(0, str(SCRIPTS))
 _rc_spec = importlib.util.spec_from_file_location("run_campaign", SCRIPT)
