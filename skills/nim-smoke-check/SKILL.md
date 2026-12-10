@@ -1,6 +1,6 @@
 ---
 name: nim-smoke-check
-description: "Tests which features of a running NVIDIA NIM LLM or VLM work, local, Kubernetes or hosted: health, chat, streaming, tools, reasoning, JSON schema, images, concurrency. Use when asked to smoke test or smoke check a NIM or its URL, or why a feature fails (before a restart or fix), or after a deploy."
+description: "Tests which features of a running NVIDIA NIM LLM or VLM work, local, Kubernetes or hosted: health, chat, streaming, tools, reasoning, JSON schema, images, concurrency. Use when asked to smoke test or smoke check a NIM or its URL, or why a feature fails (before a restart or fix), or after a deploy. Also use to read a smoke check report or its evidence: what pass, fail and not_applicable mean, why a check failed, and whether a result may be changed."
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

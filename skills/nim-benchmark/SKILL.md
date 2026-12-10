@@ -1,6 +1,6 @@
 ---
 name: nim-benchmark
-description: Measures a running NIM endpoint, text or vision-language, for speed with AIPerf and for accuracy with NeMo Gym, against an optional baseline, behind an approved plan id. Use when asked to benchmark a NIM, measure its latency or throughput, or check its accuracy.
+description: Measures a running NIM endpoint, text or vision-language, for speed with AIPerf and for accuracy with NeMo Gym, against an optional baseline, behind an approved plan id. Use when asked to benchmark a NIM, measure its latency or throughput, or check its accuracy. Also use to compare a run with a baseline folder, to choose a judge, to read an export or a cleanup failure, or whenever AIPerf or an approved plan id comes up.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -120,6 +120,8 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 | Run `aiperf profile` by hand for a quick number | `scripts/nimbench.py perf`: seeds, repeats, a cache salt and checks come with it |
 | Agree to approve a plan or run on AIPerf below 0.13.0, or say you will run `aiperf` directly once it is installed | Refuse: `pip install aiperf==0.13.0`, then a successful `--dry-run`, then the user's approval of its plan id; only an approved plan sends load |
 | Skip a repeat or start the next set or the baseline after a failed stop or cleanup | Keep the errors, warn that the client may still be sending load or running, and ask for approval to stop it first |
+| Keep an accuracy set's cached score, or its verdict, after its privacy cleanup failed | Report the cleanup as `tool_failed`, withhold that set's scores until cleanup succeeds, follow `errors[].fix`, and go on to another set only when no client is left running |
+| Keep an old speed verdict whose baseline manifest or `plan_ids` is malformed | Treat that baseline as unusable: drop the old verdict, report only the current results, and never edit saved baseline evidence |
 | Trust a run because AIPerf exited 0 | AIPerf can exit 0 with a short export; only the script's count matters |
 | Call a 0.5-point drop on GSM8K a pass or a fail | The paired range is about 1.2 points wide at 1,319 items: say `inconclusive` |
 | Compare a run with last month's folder | The manifest must match; a different AIPerf version or length is refused |
