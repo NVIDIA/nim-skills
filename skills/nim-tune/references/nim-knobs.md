@@ -106,7 +106,8 @@ Leave chunked prefill and prefix caching on (both default on). Keep `dtype` at `
 Phase 2, only after phase 1, starting from its winner, and only on a real text dataset
 (`workload.dataset`); random tokens make draft acceptance meaningless.
 
-- Dataset: `scripts/prep_dataset.py ultrachat --tokenizer HF_ID --out datasets/ultrachat.jsonl`
+- Dataset: Get user approval before downloading UltraChat or tokenizer files from Hugging Face.
+  `scripts/prep_dataset.py ultrachat --tokenizer HF_ID --out datasets/ultrachat.jsonl`
   writes 2,000 UltraChat 200k conversations (up to 4 user turns each) as AIPerf multi-turn JSONL,
   each turn sized by its real reply in the model's tokens. It reads the `test_sft` split: drafts
   are often trained on `train_sft`, which would flatter their acceptance. Runs are greedy

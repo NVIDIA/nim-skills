@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "prep_dataset.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "skills" / "nim-tune" / "scripts" / "prep_dataset.py"
 spec = importlib.util.spec_from_file_location("prep_dataset", SCRIPT)
 assert spec and spec.loader
 pd = importlib.util.module_from_spec(spec)

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "nim-tune" / "scripts"
 _spec = importlib.util.spec_from_file_location("targets_under_test", SCRIPTS / "targets.py")
 assert _spec and _spec.loader
 targets = importlib.util.module_from_spec(_spec)

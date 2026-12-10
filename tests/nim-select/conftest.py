@@ -10,13 +10,10 @@ The scripts' endpoints are built in; only test code (ns_testkit) points them els
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ns_testkit
 
 

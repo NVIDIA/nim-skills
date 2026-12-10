@@ -5,8 +5,8 @@ Thank you for your interest in contributing to nim-skills, the agent skills for 
 ## How to contribute
 
 1. Fork the repository and create a branch from `main`.
-2. Make your change. Each skill lives in its own folder under `skills/<skill-name>/`, with its `SKILL.md`, `references/`, `scripts/` and `tests/`.
-3. Run the tests of every skill you touched (`tests/` inside the skill folder) and keep them passing.
+2. Make your change. Each skill lives under `skills/<skill-name>/` with its `SKILL.md`, `references/` and `scripts/`.
+3. Run the tests for every skill you touched. Developer tests and fixtures for `nim-select` and `nim-tune` live in `tests/<skill-name>/`, outside the installable skill. The other skills keep their tests under `skills/<skill-name>/tests/`.
 4. Sign off every commit (see [Signing Your Work](#signing-your-work)).
 5. Open a [pull request](../../pulls) that describes the change and why it is needed.
 

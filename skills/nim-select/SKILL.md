@@ -1,6 +1,12 @@
 ---
 name: nim-select
-description: Read-only NVIDIA NIM selection from published profiles. Use for GPU fit checks, lists of compatible models, and choosing an NGC or China distributor image, fixed tag and profile. A request to pull and run an image to check fit still needs this pre-pull check. For requests that only ask to start or deploy an image, use nim-deploy.
+description: >-
+  Check NVIDIA NIM compatibility before pulling an image. Separate read-only commands inspect
+  host or Kubernetes capacity, check GPU and host requirements, and match published profiles to
+  list compatible models or choose an NGC or China distributor image, fixed tag and profile.
+  Registry selection can use local timezone, language and a Google reachability probe.
+  A separate country lookup uses Cloudflare only with user consent. Use for fit checks,
+  including requests to pull and run an image to check fit. Route deploy-only requests to nim-deploy.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
