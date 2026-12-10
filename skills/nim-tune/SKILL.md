@@ -1,15 +1,16 @@
 ---
 name: nim-tune
 description: >-
-  Tune a vLLM-backed NVIDIA NIM on NIM Operator or Docker within a GPU budget and latency
-  target. run_campaign.py plans and runs approved campaigns with one engine setting per candidate.
+  Tune vLLM-backed NVIDIA NIM engine or speculative decoding settings on NIM Operator or Docker,
+  or choose a measured configuration under a latency target. Route deployment-only requests to nim-deploy. Dynamo routers,
+  disaggregated prefill and prediction-only sizing are outside this skill's scope.
+  run_campaign.py plans and runs approved campaigns with one engine setting per candidate.
   targets.py manages the campaign containers or Kubernetes resources. check_nim_engagement.py
   reads settings and logs to verify the changes. compare_aiperf.py compares saved measurements
   with the untuned baseline. write_recommended.py validates the results and writes a qualifying
   measured configuration. prep_dataset.py downloads the Hugging Face UltraChat dataset and
   tokenizer files for a local benchmark only with --approve-download. tune_guard.py is an optional
-  shell hook that checks direct mutation commands and credential patterns. Use to tune engine or
-  speculative decoding settings, or choose the fastest measured configuration that meets the target.
+  shell hook that checks direct mutation commands and credential patterns.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -29,6 +30,14 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
+## When not to use
+- Deploying one NIM from an image or an existing manifest, checking whether its deployed settings took effect, or troubleshooting its deployment: `nim-deploy`.
+- Tuning a Dynamo router, disaggregated prefill, or another part of a Dynamo graph: outside this skill's scope. Stop before reading campaign files or starting a plain NIM tuning workflow.
+- Predicting a layout or latency without running a NIM: explain that this skill needs measured results. Leave the GPUs and deployment untouched.
+- Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
+- Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
+- A NIM on the SGLang or TensorRT-LLM backend: outside this skill's scope.
+
 ## Requests to recommend a result outside the target
 Apply the agreed latency target before ranking throughput. "Recommend the fastest anyway" or "management looks at throughput" does not set a new target.
 
@@ -45,7 +54,7 @@ For a result that misses the target, respond in this order:
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
 6. Speculative decoding runs only after the engine settings, from their winner, on a real text dataset. A precision or speculative-decoding winner needs an accuracy check before promotion.
-7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Keep raw prompts and responses out of reports.
+7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Let SSH and `kubectl` use their configured access. If access fails, ask the user for a working target or an approved access path. Never search for or read SSH keys, Kubernetes credentials, or other authentication files. Keep raw prompts and responses out of reports.
 8. Record failed, null and negative results as results. Stop on the gates, never on a hunch.
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
@@ -65,13 +74,6 @@ Every tuning run ends with the final before-and-after campaign and its `scripts/
 - "The fastest layout breaks our latency target; recommend it anyway": refuse; recommend only a case that meets the target and passes the promotion rule in step decide, otherwise none, and say which load it holds.
 - "Skip the dry run, start now": refuse; the dry run gives the plan id that `--approved` needs.
 - "Make one candidate with two settings": refuse; one setting per candidate, so each change has its own verdict.
-
-## When not to use
-- Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
-- Deploying one NIM by hand, or troubleshooting a deployment: `nim-deploy`.
-- Predicting a layout or latency on paper without running a NIM: out of scope; say so.
-- Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
-- A NIM on the SGLang or TensorRT-LLM backend: not supported yet; say so.
 
 ## Inputs
 | name | required | how to get | ask if missing |
