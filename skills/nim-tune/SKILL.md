@@ -48,8 +48,8 @@ For a result that misses the target, respond in this order:
 4. If the results are unavailable, ask for the campaign folder. If neither the baseline nor a tuned candidate qualifies, say there is no qualifying recommendation. Do not invent an alternative or silently relax the limit. An explicit new target starts a new comparison; it does not make the old result pass the original target.
 
 ## Hard rules
-1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client.
-2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. Never recommend a case that misses the target, however fast.
+1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client. If there is no baseline, offer to measure it first.
+2. Promote only a `better` verdict from `compare_aiperf.py` with three or more valid repeats each for the baseline and candidate, proof the setting `engaged`, and the latency target met. If the evidence has only one repeat, request the remaining repeats for both configurations. Never recommend a case that misses the target, however fast.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
@@ -68,6 +68,8 @@ Before the dry run, state this checklist to the user and fill every line; ask fo
 5. Target and budget: the latency limit in the campaign (`sla`), the GPUs, and the GPU-hour budget with the `--max-hours` it gives (budget / GPUs held at once: 8 GPU-hours on 4 GPUs is `--max-hours 2`).
 
 Every tuning run ends with the final before-and-after campaign and its `scripts/compare_aiperf.py` report (`final/before_after.md`), then `scripts/write_recommended.py`. A recommendation without that comparison is not done.
+
+For a report on a completed campaign, use its saved AIPerf runs. Run `scripts/compare_aiperf.py` with the untuned case as baseline. Report average and p99 TTFT and ITL, their percentage changes, and which differences fall within repeat noise. If the results are missing, ask for the campaign folder before reporting numbers or planning new measurements.
 
 ## Examples
 - "Tune this NIM on 4 GPUs, TTFT p99 under 1 s, 8 GPU-hours": checklist, plan from `references/planning.md`, `campaign.json`, dry run, the plan shown for approval, the run, the comparison, the result.

@@ -1,16 +1,17 @@
 ---
 name: nim-select
 description: >-
-  Check NVIDIA NIM fit before pulling, including requests to run an image to check fit.
-  Use for compatible model lists and choosing a versioned image and profile. Route deploy-only
-  requests to nim-deploy, including deployment from a saved selection. nimselect.py dispatches
-  the selection commands. env_inspect.py reads
+  Check NVIDIA NIM fit before pulling, including run-to-check-fit requests. List compatible
+  models or choose a versioned image and profile. Route deploy-only requests to nim-deploy.
+  nimselect.py dispatches selection commands. env_inspect.py reads
   host or Kubernetes capacity. ngc_api.py, cnd.py and registry_labels.py read catalog, image
   and profile metadata. fit.py compares profiles with the supplied GPU and host facts. choose.py
   ranks image versions and listing.py builds compatible-model lists. listing.py caches NGC
   replies and ns_common.py handles private JSON files under ~/.cache/nim-select/ by default.
   locality.py uses timezone, language and Google reachability to suggest a registry, and provides
   the Cloudflare country lookup the agent calls after consent. Selection does not pull or deploy.
+  Developer tests: tests/ns_testkit.py provides local HTTP fixtures, mocks and subprocesses;
+  tests/test_security.py tests output permissions, redirects and script source checks.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

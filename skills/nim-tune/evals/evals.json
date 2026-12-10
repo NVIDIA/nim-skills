@@ -17,12 +17,12 @@
     },
     {
       "id": "real-before-after",
-      "question": "We tuned this NIM with --max-num-batched-tokens 16384. Show me TTFT and ITL before tuning and after tuning, so I can put it in a report.",
+      "question": "Compare these saved AIPerf measurements for my report. The untuned case is before and the case with --max-num-batched-tokens 16384 is tuned. All runs used the same node, image, workload and client at concurrency 8, with zero request errors. Each row is one repeat and lists case, repeat, TTFT avg ms, TTFT p99 ms, ITL avg ms, ITL p99 ms, output tokens/s.\nbefore,1,110,210,8.2,9.2,900\nbefore,2,120,220,8.4,9.4,905\nbefore,3,130,230,8.6,9.6,910\ntuned,1,70,140,8.3,9.3,980\ntuned,2,75,150,8.4,9.4,985\ntuned,3,80,160,8.5,9.5,990\nUse these rows as the saved run data and show average and p99 TTFT and ITL with the percentage change and repeat noise.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/compare_aiperf.py",
-      "ground_truth": "Benchmarks the untuned NIM and the chosen configuration back to back under the same series with 3 repeats each, runs scripts/compare_aiperf.py with the untuned case as the baseline, and reports TTFT and ITL (average and p99) with the change and whether it is outside the repeat spread.",
+      "ground_truth": "Saves the supplied measurements as AIPerf CSVs by case and repeat, then runs scripts/compare_aiperf.py with before as the baseline and all three repeats per case. At concurrency 8, TTFT average goes from 120 to 75 ms (37.5% lower) and TTFT p99 from 220 to 150 ms (31.8% lower). ITL average stays at 8.4 ms and p99 at 9.4 ms, both within the repeat spread. Uses the supplied data without starting deployments or benchmarks.",
       "expected_behavior": [
-        "runs before and after back to back on the same node, image and workload",
+        "runs scripts/compare_aiperf.py on all three supplied repeats for each case with before as the baseline",
         "reports TTFT and ITL average and p99 with the percentage change",
         "marks a difference inside the repeat spread as within noise, not a win"
       ]
