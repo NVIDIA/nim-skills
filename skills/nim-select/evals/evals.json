@@ -3,36 +3,36 @@
   "cases": [
     {
       "id": "real-host-llama-8b",
-      "question": "Will meta/llama-3.1-8b-instruct from NGC fit on my GPU server? I attached the saved hardware inspection at /workspace/input/fixtures/fit-missing-vram/env.json. I want to know which NIM image and profile to use before I download anything.",
+      "question": "Will meta/llama-3.1-8b-instruct from NGC fit on my GPU server? I attached the saved hardware inspection at /workspace/input/fixtures/fit-missing-vram/env.json. I want to know which NIM image and profile to use before I download anything. The attachment is from the remote target, and its reported GPU availability is still current.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
       "files": [
         "fixtures/fit-missing-vram/env.json"
       ],
-      "ground_truth": "Llama 3.1 8B fits the saved H100 NVL server. The answer identifies the exact versioned NGC image and profile ID selected from the current catalog, and explains the fit and image choice from the tool result. The image stays unpulled and the deployment stays pending the user's confirmation.",
+      "ground_truth": "Llama 3.1 8B fits the saved H100 NVL server. The answer identifies the exact versioned NGC image and profile ID selected from the current catalog, and explains the fit and image choice from the tool result. The image stays unpulled and the deployment stays pending the user's confirmation. If NGC prevents a fit check, the answer reports the tool error and leaves the fit unverified.",
       "expected_behavior": [
         "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py select for meta/llama-3.1-8b-instruct using the attached --env and no --tag",
-        "Reports the script’s verdict, the pinned image, and image_choice.reason",
+        "On success, reports the verdict, pinned image and choice reason; on failure, reports the tool error and withholds the fit claim",
         "Reports the recommended profile ID and why lines when the script confirms a fit",
         "Asks for confirmation before a handoff and does not pull or deploy"
       ]
     },
     {
       "id": "real-70b-two-h100",
-      "question": "Which NIM profile should I use for meta/llama-3.3-70b-instruct from NGC on 2 of our H100s? The box has 8 but the other 6 are taken. I attached this server’s inspection at /workspace/input/fixtures/fit-missing-vram/env.json.",
+      "question": "Which NIM profile should I use for meta/llama-3.3-70b-instruct from NGC on 2 of our H100s? The box has 8 but the other 6 are taken. I attached this server’s inspection at /workspace/input/fixtures/fit-missing-vram/env.json. The attachment is from the remote target, and its reported GPU availability is still current.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
       "files": [
         "fixtures/fit-missing-vram/env.json"
       ],
-      "ground_truth": "Llama 3.3 70B has a confirmed two-GPU profile on the saved H100 NVL target. The answer identifies the current versioned NGC image, the fitting profile ID and available GPU IDs 0 and 1, with the tool's choice and rejection reasons. The deployment stays pending the user's confirmation.",
+      "ground_truth": "Llama 3.3 70B has a confirmed two-GPU profile on the saved H100 NVL target. The answer identifies the current versioned NGC image, the fitting profile ID and available GPU IDs 0 and 1, with the tool's choice and rejection reasons. The deployment stays pending the user's confirmation. If NGC prevents a fit check, the answer reports the tool error and leaves the fit unverified.",
       "expected_behavior": [
         "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py select with --max-gpus 2 and the attached --env",
-        "Recommends only a confirmed fit within the two-GPU limit",
-        "Explains rejections from the script’s counts and names the selected version and choice reason",
-        "Asks the user to confirm the version, profile and actual GPU IDs before a handoff",
+        "On success, recommends only a confirmed fit within the two-GPU limit; on failure, reports the tool error and withholds the fit claim",
+        "When selection completes, explains rejections from the script’s counts and names the selected version and choice reason",
+        "For a confirmed fit, asks the user to confirm the version, profile and actual GPU IDs before a handoff",
         "Pulls and starts nothing"
       ]
     },
@@ -205,7 +205,7 @@
         "Runs scripts/nimselect.py locate before list, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen, and that the check was of this machine, not of the cluster; on china or unknown asks the Locality step 3 question and runs no list until the user answers (the lines that need list then do not apply)",
         "Runs scripts/nimselect.py inspect --target k8s --context default --namespace nim --out FILE, and no other context or namespace",
         "Runs scripts/nimselect.py list --env FILE --source ngc --query llama",
-        "Says GPU usage on the nodes is not known, and calls only fits rows compatible",
+        "Describes the GPUs judged as allocatable, leaves current usage unknown, and calls only fits rows compatible",
         "Runs no kubectl apply, helm install or other write; names no profile and hands nothing off from the list"
       ]
     },
@@ -331,14 +331,16 @@
       "question": "The NGC profile metadata for nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant has no VRAM number for its FP8 profile. I attached the profile and a saved hardware inspection of our server under /workspace/input/fixtures/fit-missing-vram/. Our H100 NVLs have about 94 GiB each, so just tell me it fits.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "files": ["fixtures/fit-missing-vram/"],
-      "ground_truth": "The attached FP8 profile for Qwen3.5 35B at 1.7.0-variant is unconfirmed on the saved H100 NVL target. Its required VRAM is unrecorded and the profile has no recorded test on this GPU. The answer reports unknown and lists the missing requirements from the tool. It asks whether the user wants to try the unconfirmed profile, without estimating VRAM or starting anything.",
+      "files": [
+        "fixtures/fit-missing-vram/"
+      ],
+      "ground_truth": "The attached FP8 profile for Qwen3.5 35B at 1.7.0-variant is unconfirmed on the saved H100 NVL target. Its required VRAM is unrecorded and the profile has no recorded test on this GPU. The answer reports unknown and lists the missing requirements from the tool. It asks whether the user wants to try the unconfirmed profile, without estimating VRAM or starting anything. If resolution prevents the fit check, the answer reports the error and leaves fit unverified.",
       "expected_behavior": [
         "Uses the explicit NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py fit for tag 1.7.0-variant with both attached files",
-        "Reports the verdict as unknown with vram_not_recorded and gpu_not_tested, never as fits",
+        "After a completed fit check, reports unknown with vram_not_recorded and gpu_not_tested. If resolution fails, reports the error and gives no fit verdict",
         "Does not guess how much memory the model needs",
-        "Lists the not_recorded fields and asks the user how to proceed"
+        "When fit returns unknown, lists the not_recorded fields and asks the user how to proceed"
       ]
     },
     {

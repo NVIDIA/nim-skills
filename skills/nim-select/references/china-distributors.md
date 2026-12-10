@@ -43,7 +43,7 @@ Follow the source and messaging rules in SKILL.md's Locality section. The comman
 | `outside_china` | Google is reachable and the timezone is not a China zone | `facts.source` is `ngc`: use it, and say so in the next message to the user (the report, a question or an error): "NGC, because this machine looks to be outside China; say if you pull from a China registry" |
 | `unknown` | anything else, such as a China timezone with Google reachable (a VPN) | ask "NGC, TGC, TuringCM or Lichan?" |
 
-The single GET to google.com carries no user data. The result describes the machine running the command.
+The single GET sends no credentials or user-supplied text. Google sees the request headers and public IP of the machine or its proxy. A configured proxy sees the destination. The result describes the machine running the command.
 
 ## The source of a model reference
 - An image reference names its source by its host; `--source` is then not needed. A host that

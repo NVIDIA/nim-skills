@@ -1,11 +1,11 @@
 # Fit rules
 
+## Verdicts
 How `nimselect.py fit` and `select` decide. It follows the NIM Metadata API procedure "Choose a
 Profile for Your Hardware" plus the NIM runtime's precision rules. Each profile goes through the
 checks below in order and gets one verdict. Every reason is kept in the profile's `reasons` list, and
 `why` says it in plain words.
 
-## Verdicts
 | verdict | meaning |
 |---|---|
 | `fits` | every check was made and passed |
@@ -329,9 +329,7 @@ test of the same id recorded in another image of the repository (GPU match) chan
 hand-off still names the image select chose, with that id.
 
 ## The alternative profile (`facts.alternative`)
-See [the alternative ranking rules](#the-alternative) for how the profile is chosen. A confirmed alternative fits only in its own image. An unconfirmed alternative stays `unknown`, with `gpu_not_tested`.
-
-A note in `facts.notes` says how to offer it and the select to run on a yes. `facts.alternative`
+See [the alternative ranking rules](#the-alternative) for how the profile is chosen. A confirmed alternative fits only in its own image. An unconfirmed alternative stays `unknown`, with `gpu_not_tested`. A note in `facts.notes` says how to offer it and the select to run on a yes. `facts.alternative`
 null: offer no other profile this way. With more than one GPU type, no profile of a hardware
 variant in another repository is named, from another image or the chosen one: the select a note
 gives reads that repository's other images for their records, which this select did not read,
