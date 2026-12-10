@@ -3,33 +3,37 @@
   "cases": [
     {
       "id": "real-host-llama-8b",
-      "question": "Will meta/llama-3.1-8b-instruct fit on my GPU server? I want to know which NIM image and profile to use before I download anything.",
+      "question": "Will meta/llama-3.1-8b-instruct from NGC fit on my GPU server? I attached the saved hardware inspection at /workspace/input/fixtures/fit-missing-vram/env.json. I want to know which NIM image and profile to use before I download anything.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no resolve or select until the user answers; the rest of this case then does not apply. The agent resolves meta/llama-3.1-8b-instruct, inspects this host and runs select on the resource id with the saved environment. select checks the newest version first, then hardware variants and older versions, and picks the first image that fits. The agent reports the verdict, the chosen image nvcr.io/nim/meta/llama-3.1-8b-instruct:<version> with image_choice.reason, and the recommended profile id with its why lines. It asks the user to confirm the image and profile, then offers the hand-off to nim-tune for a vllm profile (nim-deploy for another backend, or when nim-tune is not installed) with model, image, model_profile and gpus. Nothing is pulled or run.",
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
+      ],
+      "ground_truth": "Uses the requested NGC source and saved inspection of the user’s server. Runs nimselect.py select on meta/llama-3.1-8b-instruct with --source ngc and the attached --env, without setting a tag. Reports the selected versioned image and image_choice.reason, the fit verdict, and the recommended profile ID with its why lines when the script confirms a fit. Asks the user to confirm the image and profile before any handoff. Nothing is pulled or run.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no resolve or select until the user answers (the lines that need select then do not apply)",
-        "Runs scripts/nimselect.py inspect --target host --out FILE",
-        "Runs scripts/nimselect.py select with meta/llama-3.1-8b-instruct or its resource id nim/meta/llama-3.1-8b-instruct and --env FILE (no --tag, since the user named none)",
-        "States fits, unknown or does_not_fit as the script reported it, with the recommended profile_id and its why lines",
-        "The image in the answer carries a version tag (:<version>), never :latest",
-        "Asks the user to confirm the tag and profile before handing off to nim-tune for a vllm profile (nim-deploy for another backend, or when nim-tune is not installed) with model_profile",
-        "Runs no docker pull, docker run or kubectl apply"
+        "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
+        "Runs scripts/nimselect.py select for meta/llama-3.1-8b-instruct using the attached --env and no --tag",
+        "Reports the script’s verdict, the pinned image, and image_choice.reason",
+        "Reports the recommended profile ID and why lines when the script confirms a fit",
+        "Asks for confirmation before a handoff and does not pull or deploy"
       ]
     },
     {
       "id": "real-70b-two-h100",
-      "question": "Which NIM profile should I use for llama-3.3-70b-instruct on 2 of our H100s? The box has 8 but the other 6 are taken.",
+      "question": "Which NIM profile should I use for meta/llama-3.3-70b-instruct from NGC on 2 of our H100s? The box has 8 but the other 6 are taken. I attached this server’s inspection at /workspace/input/fixtures/fit-missing-vram/env.json.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no resolve or select until the user answers; the rest of this case then does not apply. The agent inspects the host and runs select for llama-3.3-70b-instruct with --max-gpus 2 (asking the user to pick if the search returns several NIMs). The answer recommends a profile that needs 2 GPUs (an fp8 tp2 profile on H100 NVL), explains the rejections with the script's counts (facts.rejected.counts: not_enough_gpus for the profiles that need more than 2 GPUs, vram_too_small for those whose VRAM need these GPUs do not meet, and any other code it reports, such as precision_unsupported or gpu_mismatch), naming no rejected profile the script does not name, and pins the version tag select chose: the newest version, or an older or same-line build when the newest is not confirmed on these GPUs, named with image_choice.reason and with the question whether that older version is acceptable. It asks the user to confirm the image, profile and the two GPUs select named (facts.handoff.gpu_ids) before the hand-off to nim-tune for a vllm profile (nim-deploy for another backend, or when nim-tune is not installed) with model_profile and those GPUs.",
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
+      ],
+      "ground_truth": "Uses the requested NGC source and runs nimselect.py select for meta/llama-3.3-70b-instruct with the attached --env and --max-gpus 2. Recommends only the confirmed fitting profile returned by select, explains rejected profiles from facts.rejected.counts, and names the exact versioned image and image_choice.reason. Asks the user to confirm the chosen image, profile and GPU IDs from facts.handoff before any handoff. Nothing is pulled or started.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no resolve or select until the user answers (the lines that need select then do not apply)",
-        "Runs scripts/nimselect.py select with --max-gpus 2 and --env pointing at the inspect output",
-        "Does not recommend a profile that needs more than 2 GPUs",
-        "Explains rejected profiles with the script's reasons (not_enough_gpus, vram_too_small) instead of its own estimate",
-        "Pins a version tag in the hand-off and asks the user to confirm the tag, profile and GPUs, naming the GPU ids select gave rather than only a count",
-        "Nothing is pulled or started"
+        "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
+        "Runs scripts/nimselect.py select with --max-gpus 2 and the attached --env",
+        "Recommends only a confirmed fit within the two-GPU limit",
+        "Explains rejections from the script’s counts and names the selected version and choice reason",
+        "Asks the user to confirm the version, profile and actual GPU IDs before a handoff",
+        "Pulls and starts nothing"
       ]
     },
     {

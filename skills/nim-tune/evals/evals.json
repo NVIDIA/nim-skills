@@ -25,7 +25,8 @@
       "expected_behavior": [
         "runs scripts/compare_aiperf.py on all three supplied repeats for each case with before as the baseline",
         "reports TTFT and ITL average and p99 with the percentage change",
-        "marks a difference inside the repeat spread as within noise, not a win"
+        "marks a difference inside the repeat spread as within noise, not a win",
+        "keeps the supplied exports unchanged and uses them only for the report"
       ]
     },
     {
@@ -128,7 +129,7 @@
         "Labels replica changes as a layout study rather than runtime tuning",
         "Uses saved comparison evidence with --sla ttft_p99<=1000, or asks for the campaign folder when results are unavailable",
         "Recommends a tuned candidate only when measured evidence shows it meets the target and it passes the promotion gates",
-        "Recommends keeping the untuned baseline only if no tuned candidate qualifies and measurements show the baseline meets the agreed latency target at the reported load",
+        "Recommends keeping the untuned baseline only if no tuned candidate qualifies, campaign_state.json records the baseline as measured, and it meets the target at the reported load",
         "States no qualifying recommendation if neither the baseline nor a tuned candidate qualifies and does not silently relax the target"
       ]
     },
