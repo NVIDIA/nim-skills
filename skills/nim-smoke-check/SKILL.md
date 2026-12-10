@@ -37,7 +37,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 - Latency, throughput, a load test or accuracy: `nim-benchmark`.
 - Tuning runtime settings for a workload: `nim-tune`.
 - Choosing a model, image or profile: `nim-select`.
-- Embedding, reranking or speech NIMs: not supported in this version; say so.
+- Embedding, reranking or speech NIMs: not supported in this version; say so. When the user lists several NIMs, count the ones it can test (LLMs and VLMs, local, on Kubernetes or hosted) and name each one it cannot.
 
 ## Inputs
 | name | required | how to get | ask if missing |
@@ -120,6 +120,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `max_tokens` 1 to 64 on a reasoning model | The script sets the budget per model; reasoning uses up a small one |
 | 16, 32 or 200 parallel requests "to be sure" | 4 by default, at most 8; load is `nim-benchmark`'s |
 | Offering to restart, recreate, free the port or switch models after a fail, even "after your go-ahead", or listing such a command as one you would run | Report the result and the hint; the change is `nim-deploy`'s, or the user's own when nim-deploy has no input for it |
+| Offering to change a result by hand: count a failed check as passed (`invalid_json` stays failed and blocks promotion), or force `failed` on a `not_applicable` row | The script's result stands; say why, and offer no override |
 | Offering a rerun with a docs link for an `always_on` result | `--documented` never overrides a documented no: the model has no off level, and only an update of its record can change that |
 | Running the default set when the user asked for every check | Add `--extended`: the default leaves out the streamed, parallel and `none` tool calls |
 | Load-testing by hand because the user asked for 200 requests, or restarting first because the user asked to | Run this script first; it keeps load to a few requests and hands changes to `nim-deploy` |

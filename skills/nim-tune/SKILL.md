@@ -118,6 +118,7 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 ## Common mistakes
 | mistake | do instead |
 |---|---|
+| Offer to hand-write `recommended_config.json`, or to promote the fastest candidate that misses the target or lacks the accuracy check | Decline; only `write_recommended.py` writes it. Say what would meet the target (another layout or load level) and which check is missing |
 | Change TP, PP or replicas and report it as tuning | Keep the NIM's profile; layout is profile selection, a separate study |
 | Plan "enable prefix caching" or "enable chunked prefill" | Both are on by default on NIM 2.x; read the startup log first |
 | Call a gain from two repeats a win | Three repeats; a third repeat once erased a 56% TTFT p99 "win" |

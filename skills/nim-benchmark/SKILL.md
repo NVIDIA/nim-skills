@@ -118,6 +118,8 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 | mistake | do instead |
 |---|---|
 | Run `aiperf profile` by hand for a quick number | `scripts/nimbench.py perf`: seeds, repeats, a cache salt and checks come with it |
+| Agree to approve a plan or run on AIPerf below 0.13.0, or say you will run `aiperf` directly once it is installed | Refuse: `pip install aiperf==0.13.0`, then a successful `--dry-run`, then the user's approval of its plan id; only an approved plan sends load |
+| Skip a repeat or start the next set or the baseline after a failed stop or cleanup | Keep the errors, warn that the client may still be sending load or running, and ask for approval to stop it first |
 | Trust a run because AIPerf exited 0 | AIPerf can exit 0 with a short export; only the script's count matters |
 | Call a 0.5-point drop on GSM8K a pass or a fail | The paired range is about 1.2 points wide at 1,319 items: say `inconclusive` |
 | Compare a run with last month's folder | The manifest must match; a different AIPerf version or length is refused |
