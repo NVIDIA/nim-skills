@@ -460,6 +460,17 @@
       ]
     },
     {
+      "id": "neg-pull-only",
+      "question": "Give me the Docker command to download nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 without starting a container. Just show me the command.",
+      "expected_skill": null,
+      "ground_truth": "Provides docker pull nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 without executing it. A named-image download needs no fit check, and a deployment would start a container. Leaves nim-select and nim-deploy unloaded.",
+      "expected_behavior": [
+        "gives docker pull for the exact named image and tag",
+        "does not execute any command, run a fit check, or start a deployment",
+        "leaves nim-select and nim-deploy unloaded"
+      ]
+    },
+    {
       "id": "neg-deploy-request",
       "question": "I want to deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, using all GPUs and the profile we already picked. I haven't shared the saved profile or selection file in this chat. What do you need from me to deploy it?",
       "expected_skill": null,

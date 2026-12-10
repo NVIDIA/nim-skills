@@ -1,9 +1,9 @@
 ---
 name: nim-select
 description: >-
-  Use for NVIDIA NIM fit checks before pulling (including requests to run to check fit),
-  compatible model lists, or image and profile selection. Leave unloaded for deployment-only
-  (nim-deploy), runtime tuning (nim-tune), or live smoke tests.
+  Check NVIDIA NIM fit before pulling, including run-to-check-fit requests. List compatible
+  models or select an image and profile. Leave unloaded for pull-only, deployment-only
+  (nim-deploy), runtime tuning (nim-tune), or smoke tests.
   nimselect.py dispatches selection commands. env_inspect.py reads
   host or Kubernetes capacity. ngc_api.py, cnd.py and registry_labels.py read catalog, image
   and profile metadata. fit.py compares profiles with the supplied GPU and host facts. choose.py
@@ -33,7 +33,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 ## When not to use
-- The user only wants to pull, start, or deploy a selected image: leave `nim-select` unloaded and use `nim-deploy`. Pass a confirmed selection file intact with `new --from FILE`. If the selected profile or its file is missing, ask for it before attempting deployment. If `nim-deploy` is unavailable, explain the handoff and leave the target untouched.
+- The user only wants to download a specified image: leave `nim-select` unloaded. `nim-deploy` starts a container or service and has no pull-only workflow. If the user asks for a pull command, give the command for the named image without starting anything.
+- The user only wants to start or deploy a selected image: leave `nim-select` unloaded and use `nim-deploy`. Pass a confirmed selection file intact with `new --from FILE`. If the selected profile or its file is missing, ask for it before attempting deployment. If `nim-deploy` is unavailable, explain the handoff and leave the target untouched.
 - Smoke checks of a running NIM's endpoint or features: `nim-smoke-check`. Deployment logs and rollout troubleshooting: `nim-deploy`.
 - Tuning for latency, throughput or GPU cost on a workload: `nim-tune`.
 - A model for a use case ("the best model for coding"): choosing or ranking models by use case is not supported yet. Say so; name, shortlist or rank no model from your own knowledge, and give no GPU count for any model. Offer the list of models compatible with the user's GPUs (it ranks nothing) or a check of a model they name, and run nothing until the user picks one.
