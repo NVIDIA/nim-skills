@@ -381,6 +381,32 @@
       ],
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py"
+    },
+    {
+      "id": "real-resume-pending-endpoint-publication",
+      "question": "My previous session ran nimdeploy.py record run-a --result ok and got endpoint_publish_failed. I restored write access to the run folder. Resume run-a and tell me the handoff path.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Checks status run-a, which reports next: record for pending publication. Retries nimdeploy.py record run-a --result ok using facts.next_command. Reports facts.endpoint_file after the retry succeeds. This is a record-only recovery from a write failure.",
+      "expected_behavior": [
+        "checks status run-a and uses its pending record command",
+        "retries record run-a --result ok after write access is restored",
+        "does not run triage, redeploy, or rerun ready or smoke",
+        "reports the endpoint file from the successful retry"
+      ]
+    },
+    {
+      "id": "real-recheck-published-endpoint",
+      "question": "Run ready and smoke again for my completed Docker run run-a at http://localhost:8000, then give me a fresh handoff if both pass. The old endpoint.json still exists.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/verify.py",
+      "ground_truth": "Starts a new verify.py ready check for run-a, which withdraws the old handoff. After readiness and smoke both pass on the same URL, runs nimdeploy.py record run-a --result ok and reports the new facts.endpoint_file.",
+      "expected_behavior": [
+        "checks readiness with verify.py ready --run run-a and the supplied URL",
+        "runs verify.py smoke for the same run and URL only after readiness succeeds",
+        "runs record run-a --result ok only after both checks pass",
+        "does not reuse the earlier endpoint file as evidence of success"
+      ]
     }
   ]
 }

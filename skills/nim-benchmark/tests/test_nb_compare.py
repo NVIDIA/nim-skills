@@ -113,6 +113,29 @@ def test_accuracy_does_not_mix_deployment_generations(tmp_path: Path) -> None:
     assert "## Accuracy" not in nb_compare.report_md(manifest, folder, {})
 
 
+def test_perf_does_not_mix_deployment_generations(tmp_path: Path) -> None:
+    cand = make_perf_run(
+        tmp_path / "c", [40, 41, 42], [2.0, 2.0, 2.1], [600, 610, 620],
+        deployment={"sha256": "first"},
+    )
+    base = make_perf_run(tmp_path / "b", [80, 81, 82], [4.0, 4.1, 4.2], [300, 305, 310])
+    manifest = nb_common.read_json(cand / "manifest.json")
+    summary_path = cand / "perf" / "summary.json"
+    summary = nb_common.read_json(summary_path)
+    summary["deployment"] = "first"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert not problems and verdicts["perf"]["loads"]["8"]["verdict"] == "better"
+    assert "## Speed" in nb_compare.report_md(manifest, cand, verdicts)
+
+    summary["deployment"] = "second"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert "perf" not in verdicts
+    assert [problem["code"] for problem in problems] == ["baseline_mismatch"]
+    assert "## Speed" not in nb_compare.report_md(manifest, cand, verdicts)
+
+
 def test_lower_is_better_follows_the_metric_name() -> None:
     assert nb_compare.lower_is_better("ttft_p99") and nb_compare.lower_is_better("e2e_avg")
     assert not nb_compare.lower_is_better("otps_avg") and not nb_compare.lower_is_better("rps_avg")

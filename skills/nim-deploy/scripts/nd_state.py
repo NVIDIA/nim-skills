@@ -57,7 +57,7 @@ EDGES: dict[str, tuple[str, ...]] = {
     "diagnose": ("rollback", "render", "record"),
     "rollback": ("record",),
     "record": ("done",),
-    "done": ("diagnose",),  # a finished deployment can still be stopped: diagnose > rollback
+    "done": ("wait_ready", "diagnose"),  # a finished deployment can be rechecked or stopped
 }
 # The supported targets.
 # The docker target's required inputs come from its runner (runners/__init__.py).
@@ -309,21 +309,33 @@ def update_verification(
         if to in EDGES.get(state["state"], ()) and state.get("attempts", {}).get(to, 0) < MAX_VISITS:
             _transition(state, to, None)
         else:
+            if key == "ready" and facts is None:
+                reset_readiness(state)
+            elif to == "diagnose":
+                withdraw_handoff(state["run_id"])
             save_state(state)
         return True
 
 
-def record_triage(run_id: str, facts: dict[str, Any]) -> dict[str, Any]:
+def record_triage(
+    snapshot: dict[str, Any], facts: dict[str, Any],
+) -> tuple[dict[str, Any], bool]:
+    run_id = snapshot["run_id"]
     with handoff_lock(run_id):
         state = load_state(run_id)
-        state.setdefault("verify", {})["triage"] = facts
+        # A redeploy invalidates logs collected for the previous deployment.
+        if state.get("attempts", {}).get("apply", 0) != snapshot.get("attempts", {}).get("apply", 0):
+            return state, False
+        checks = state.setdefault("verify", {})
+        checks["triage"] = facts
         if "diagnose" in EDGES.get(state["state"], ()) and (
             state.get("attempts", {}).get("diagnose", 0) < MAX_VISITS
         ):
             _transition(state, "diagnose", None)
         else:
+            reset_readiness(state)
             save_state(state)
-        return state
+        return state, True
 
 
 def input_value(state: dict[str, Any], key: str) -> Any:
@@ -491,11 +503,24 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
     return None
 
 
+def withdraw_handoff(run_id: str) -> None:
+    folder = run_dir(run_id)
+    (folder / PENDING_ENDPOINT_FILE).unlink(missing_ok=True)
+    (folder / ENDPOINT_FILE).unlink(missing_ok=True)
+
+
+def reset_readiness(state: dict[str, Any]) -> None:
+    checks = state.get("verify", {})
+    checks.pop("ready", None)
+    checks.pop("smoke", None)
+    withdraw_handoff(state["run_id"])
+
+
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
     """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
-    if to == "diagnose":
+    if to in ("diagnose", "wait_ready"):
         with handoff_lock(state["run_id"]):
-            # A record may have finished since the diagnosis command loaded its state.
+            # A record may have finished since the command loaded its state.
             latest = load_state(state["run_id"])
             state.clear()
             state.update(latest)
@@ -518,10 +543,10 @@ def _transition(state: dict[str, Any], to: str, artifacts: list[str] | None) -> 
     if to == "apply":  # checks of an earlier deployment no longer count
         state.pop("verify", None)
         state.pop("record_outcome", None)
-    if to == "diagnose":  # the deployment is in doubt: withdraw its nim-benchmark handoff
-        folder = run_dir(state["run_id"])
-        (folder / PENDING_ENDPOINT_FILE).unlink(missing_ok=True)
-        (folder / ENDPOINT_FILE).unlink(missing_ok=True)
+    if to == "diagnose":
+        withdraw_handoff(state["run_id"])
+    if to == "wait_ready":
+        reset_readiness(state)
     state["attempts"][to] = visits + 1
     state.setdefault("history", []).append({"from": current, "to": to, "at": utc_now().isoformat()})
     state["state"] = to

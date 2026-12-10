@@ -561,3 +561,128 @@ def test_a_new_ready_check_clears_an_earlier_smoke_result(
     with endpoint(routes) as url:
         run(capsys, "ready", "--url", url, "--run", "run1")
     assert "smoke" not in nd.load_state("run1")["verify"]
+
+
+def test_ready_recheck_blocks_publication_using_prior_readiness(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    url = "http://nim.example.test"
+    rechecking = False
+
+    def get_json(path: str, *_args: Any) -> tuple[int, dict[str, Any], str]:
+        if path.endswith("/v1/models"):
+            return 200, MODELS, ""
+        if path.endswith("/v1/chat/completions"):
+            return 200, CHAT, ""
+        if path.endswith("/v1/health/ready"):
+            if rechecking:
+                code, _ = run(capsys, "smoke", "--url", url, "--run", "run1")
+                assert code == 0
+                assert record_ok(capsys)["endpoint_file"] is None
+                return 503, {}, ""
+            return 200, {}, ""
+        return 404, {}, ""
+
+    monkeypatch.setattr(verify, "get_json", get_json)
+    args = ("ready", "--url", url, "--run", "run1", "--timeout", "0")
+    code, _ = run(capsys, *args)
+    assert code == 0
+    rechecking = True
+    code, _ = run(capsys, *args)
+    assert code != 0
+    assert not (nd.run_dir("run1") / nd.ENDPOINT_FILE).exists()
+
+
+def test_ready_recheck_withdraws_and_republishes_handoff(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    original_get_json = verify.get_json
+    with endpoint(routes) as url:
+        ready = ("ready", "--url", url, "--run", "run1")
+        smoke = ("smoke", "--url", url, "--run", "run1")
+        run(capsys, *ready)
+        run(capsys, *smoke)
+        path = Path(record_ok(capsys)["endpoint_file"])
+        assert path.is_file()
+
+        def get_json(*args: Any, **kwargs: Any) -> Any:
+            assert not path.exists()
+            return original_get_json(*args, **kwargs)
+
+        monkeypatch.setattr(verify, "get_json", get_json)
+        code, payload = run(capsys, *ready)
+        assert code == 0 and payload["state"] == "verify"
+        run(capsys, *smoke)
+        assert Path(record_ok(capsys)["endpoint_file"]) == path
+        assert path.is_file()
+
+
+def test_failed_recheck_withdraws_handoff_at_diagnosis_limit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state = make_run(K8S_VALUES, state="apply")
+    state["attempts"]["diagnose"] = nd.MAX_VISITS
+    nd.save_state(state)
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT), (503, {})],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        smoke = ("smoke", "--url", url, "--run", "run1")
+        run(capsys, *smoke)
+        path = Path(record_ok(capsys)["endpoint_file"])
+        assert path.is_file()
+        code, payload = run(capsys, *smoke)
+    assert code == nd.EXIT_EXTERNAL and payload["errors"][0]["code"] == "smoke_failed"
+    assert nd.load_state("run1")["attempts"]["diagnose"] == nd.MAX_VISITS
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("redeployed", [False, True])
+def test_triage_uses_latest_state_after_recording(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, redeployed: bool,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    def collect_logs(_args: Any) -> str:
+        if redeployed:
+            latest = nd.load_state("run1")
+            for step in ("diagnose", "render", "validate", "approve", "apply"):
+                nd.transition(latest, step)
+            run(capsys, "ready", "--url", url, "--run", "run1")
+            run(capsys, "smoke", "--url", url, "--run", "run1")
+        path = Path(record_ok(capsys)["endpoint_file"])
+        assert path.is_file()
+        return SAMPLES["cuda-oom"]
+
+    monkeypatch.setattr(verify, "collect_logs", collect_logs)
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+        code, payload = run(capsys, "triage", "--log", "fake.log", "--run", "run1")
+    latest = nd.load_state("run1")
+    assert latest["record_outcome"]["result"] == "ok"
+    path = nd.run_dir("run1") / nd.ENDPOINT_FILE
+    if redeployed:
+        assert code == nd.EXIT_PRECONDITION
+        assert payload["errors"][0]["code"] == "verification_superseded"
+        assert "matches" not in payload["facts"]
+        assert payload["state"] == latest["state"] == "done"
+        assert "triage" not in latest["verify"] and path.is_file()
+    else:
+        assert code == 0 and payload["state"] == latest["state"] == "diagnose"
+        assert latest["history"][-1]["from"] == "done"
+        assert not path.exists()

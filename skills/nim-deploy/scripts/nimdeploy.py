@@ -20,6 +20,7 @@ import os
 import re
 import shlex
 import sys
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -563,8 +564,16 @@ def append_record(entry: dict[str, Any], retry: bool) -> None:
 
 
 def cmd_record(args: argparse.Namespace) -> None:
-    load_or_fail(args.run)
-    with nd.handoff_lock(args.run):
+    state = load_or_fail(args.run)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(nd.handoff_lock(args.run))
+        except OSError as exc:
+            fix = "Make the run folder writable, then run the same record command again"
+            refuse(
+                state["state"], "endpoint_write_failed", f"cannot lock the run folder: {exc}",
+                fix, nd.EXIT_PRECONDITION,
+            )
         record_locked(args, load_or_fail(args.run))
 
 
@@ -582,22 +591,25 @@ def record_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
     if not retry:
         data, why = endpoint_handoff(state) if args.result == "ok" else (None, "")
         has_endpoint = data is not None
-        path.unlink(missing_ok=True)  # withdraw files left by older versions before retrying
-        # Stage while the run can still be retried. Publish after saving both state and log.
-        if data is not None:
-            try:
-                nd.write_atomic(pending, json.dumps(data, indent=2, sort_keys=True) + "\n")
-            except OSError as exc:
-                fix = "Make the run folder writable, then run the same record command again"
-                refuse(current, "endpoint_write_failed", f"cannot stage endpoint.json: {exc}", fix,
-                       nd.EXIT_PRECONDITION)
-        else:
-            pending.unlink(missing_ok=True)
         try:
+            path.unlink(missing_ok=True)  # withdraw files left by older versions before retrying
+            # Stage while the run can still be retried. Publish after saving both state and log.
+            if data is not None:
+                nd.write_atomic(pending, json.dumps(data, indent=2, sort_keys=True) + "\n")
+            else:
+                pending.unlink(missing_ok=True)
             outcome = finish_record(state, args.result, args.reason, has_endpoint)
-        except BaseException:
-            pending.unlink(missing_ok=True)
-            raise
+        except BaseException as exc:
+            with suppress(OSError):
+                pending.unlink(missing_ok=True)
+            if not isinstance(exc, OSError):
+                raise
+            saved = load_or_fail(args.run)
+            fix = "Make the run folder writable, then run the same record command again"
+            refuse(
+                saved["state"], "endpoint_write_failed", f"cannot save the run record: {exc}",
+                fix, nd.EXIT_PRECONDITION,
+            )
     try:
         append_record(outcome, retry)
         if has_endpoint:

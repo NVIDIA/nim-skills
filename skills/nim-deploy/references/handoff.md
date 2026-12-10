@@ -140,7 +140,10 @@ a live NIM, so any key such as `activeProfile`, `selected_profile`, `profile_id`
 as `facts.endpoint_file`. It is written only when `verify.py ready` and `verify.py smoke` both
 passed in this run and the run is recorded straight from verify; otherwise
 `facts.endpoint_file_skipped` says why. Moving the run to diagnose (for example to stop or roll it
-back) deletes the file. It holds what the checks proved and where it came from, and no key:
+back) deletes the file. Starting a new readiness check also withdraws any existing handoff.
+After readiness and smoke pass again, run `record` to publish a fresh handoff.
+
+The file holds what the checks proved and where it came from, and no key:
 
 | field | value |
 |---|---|

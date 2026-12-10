@@ -39,17 +39,21 @@ TRIAGE_RULES = Path(__file__).resolve().parent / "log-triage.json"
 NIM_HEALTH, FALLBACK_HEALTH = "/v1/health/ready", "/health"
 
 
+def verification_superseded(state: dict[str, Any]) -> NoReturn:
+    nd.emit(
+        False, state["state"], "status",
+        errors=[nd.error(
+            "verification_superseded", "The run changed while verification was in progress",
+            "Check nimdeploy.py status before retrying verification",
+        )], code=nd.EXIT_PRECONDITION,
+    )
+
+
 def remember(
     state: dict[str, Any] | None, key: str, facts: dict[str, Any] | None, to: str | None = None
 ) -> None:
     if state is not None and not nd.update_verification(state, key, facts, to):
-        nd.emit(
-            False, state["state"], "status",
-            errors=[nd.error(
-                "verification_superseded", "The run changed while verification was in progress",
-                "Check nimdeploy.py status before retrying verification",
-            )], code=nd.EXIT_PRECONDITION,
-        )
+        verification_superseded(state)
 
 
 def finish(
@@ -252,7 +256,7 @@ def port_problem(state: dict[str, Any] | None) -> dict[str, str] | None:
 
 def cmd_ready(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
-    remember(state, "smoke", None, "wait_ready")
+    remember(state, "ready", None, "wait_ready")
     mismatch = port_problem(state)
     if mismatch:
         remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]}, "diagnose")
@@ -468,7 +472,9 @@ def cmd_triage(args: argparse.Namespace) -> None:
     if not matches:
         facts["tail"] = [line[:300] for line in lines[-20:]]
     if state is not None:
-        state = nd.record_triage(state["run_id"], {"matches": [match["id"] for match in matches]})
+        state, recorded = nd.record_triage(state, {"matches": [match["id"] for match in matches]})
+        if not recorded:
+            verification_superseded(state)
     finish(state, True, "ask_user", facts)
 
 

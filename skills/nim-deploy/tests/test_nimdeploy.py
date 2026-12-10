@@ -482,6 +482,32 @@ def test_a_failed_endpoint_write_leaves_the_run_to_record_again(
     assert code == 0 and Path(payload["facts"]["endpoint_file"]).exists()
 
 
+def test_record_can_retry_after_the_handoff_lock_cannot_be_opened(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    folder = nd.run_dir("run1")
+    before = nd.load_state("run1")
+    original_open = Path.open
+
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == folder / ".endpoint.lock":
+            raise PermissionError("Cannot open handoff lock")
+        return original_open(path, *args, **kwargs)
+
+    args = ("record", "run1", "--result", "ok")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_file)
+        code, payload = call(capsys, *args)
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "endpoint_write_failed")
+    assert nd.load_state("run1") == before
+    assert not (folder / nd.PENDING_ENDPOINT_FILE).exists()
+    assert not (folder / nd.ENDPOINT_FILE).exists()
+    code, payload = call(capsys, *args)
+    assert code == 0 and Path(payload["facts"]["endpoint_file"]).is_file()
+
+
 def test_a_failed_done_transition_does_not_publish_the_endpoint(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -498,13 +524,31 @@ def test_a_failed_done_transition_does_not_publish_the_endpoint(
 
     with monkeypatch.context() as patch:
         patch.setattr(nd.nd_state, "save_state", fail_done)
-        with pytest.raises(OSError, match="Cannot save completed run"):
-            call(capsys, "record", "run1", "--result", "ok")
+        code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert (code, payload["state"], payload["errors"][0]["code"]) == (
+        nd.EXIT_PRECONDITION, "record", "endpoint_write_failed",
+    )
     assert not path.exists()
     assert not path.with_name(nd.PENDING_ENDPOINT_FILE).exists()
     assert nd.load_state("run1")["state"] == "record"
     code, _ = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and path.exists()
+
+
+def test_advancing_to_recheck_invalidates_the_published_handoff(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    path = Path(payload["facts"]["endpoint_file"])
+    assert code == 0 and path.is_file()
+    code, _ = call(capsys, "advance", "run1", "--to", "wait_ready")
+    assert code == 0 and not path.exists()
+    code, _ = call(capsys, "advance", "run1", "--to", "verify")
+    assert code == 0
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and payload["facts"]["endpoint_file"] is None
 
 
 def test_advancing_to_apply_clears_verification_from_an_earlier_deployment(
