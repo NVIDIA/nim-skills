@@ -73,6 +73,11 @@ def remember(
             state["state"], "too_many_attempts", str(exc),
             "Stop retrying and ask the user how to proceed", nd.EXIT_PRECONDITION,
         )
+    except nd.RecheckUnavailableError as exc:
+        nimdeploy.refuse(
+            state["state"], "recheck_unavailable", str(exc),
+            "Start a new deployment before rechecking", nd.EXIT_PRECONDITION,
+        )
     if not saved:
         verification_superseded(state)
 

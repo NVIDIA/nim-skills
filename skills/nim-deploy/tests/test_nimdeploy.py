@@ -719,3 +719,65 @@ def test_advance_to_record_cannot_restore_checks_cleared_by_a_recheck(
     assert code == 0 and nd.load_state("run1")["verify"] == {}
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and payload["facts"]["endpoint_file"] is None
+
+
+@pytest.mark.parametrize(
+    ("transition_error", "error_code", "exit_code"),
+    [
+        (PermissionError("run is read-only"), "run_update_failed", nd.EXIT_PRECONDITION),
+        (nd.VisitLimitError("visit limit reached"), "too_many_attempts", nd.EXIT_PRECONDITION),
+        (ValueError("illegal transition diagnose -> verify"), "illegal_transition", nd.EXIT_INPUT),
+    ],
+)
+def test_advance_reports_transition_errors(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    transition_error: Exception,
+    error_code: str,
+    exit_code: int,
+) -> None:
+    state = make_run(K8S_VALUES, state="wait_ready")
+
+    def fail_transition(*_args: Any) -> None:
+        raise transition_error
+
+    monkeypatch.setattr(nd, "transition", fail_transition)
+    code, payload = call(capsys, "advance", "run1", "--to", "verify")
+    assert (code, payload["errors"][0]["code"]) == (exit_code, error_code)
+    assert nd.load_state("run1") == state
+
+
+def test_interrupt_after_done_commit_keeps_pending_publication(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    save_state = nd.nd_state.save_state
+
+    def interrupt_after_save(state: dict[str, Any]) -> None:
+        save_state(state)
+        if state["state"] == "done":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(nd.nd_state, "save_state", interrupt_after_save)
+        with pytest.raises(KeyboardInterrupt):
+            call(capsys, "record", "run1", "--result", "ok")
+    code, status = call(capsys, "status", "run1")
+    assert code == 0 and status["next"] == "record"
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and Path(payload["facts"]["endpoint_file"]).is_file()
+
+
+def test_record_skips_an_endpoint_base_that_benchmark_would_reinterpret(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    state = nd.load_state("run1")
+    for check in ("ready", "smoke"):
+        state["verify"][check]["url"] = "http://localhost:8000/service/v1"
+    nd.save_state(state)
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert code == 0 and payload["facts"]["endpoint_file"] is None
+    assert "/v1" in payload["facts"]["endpoint_file_skipped"]

@@ -767,3 +767,39 @@ def test_ambiguous_smoke_recheck_withdraws_earlier_handoff(
     latest = nd.load_state("run1")
     assert latest["state"] == "verify" and "smoke" not in latest["verify"]
     assert record_ok(capsys)["endpoint_file"] is None
+
+
+@pytest.mark.parametrize("legacy_record", [False, True])
+def test_a_rolled_back_run_cannot_publish_through_a_smoke_recheck(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, legacy_record: bool,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+        state = nd.load_state("run1")
+        nd.transition(state, "diagnose")
+        nd.transition(state, "rollback")
+        with pytest.raises(SystemExit):
+            verify.nimdeploy.main(["record", "run1", "--result", "fail"])
+        capsys.readouterr()
+        state = nd.load_state("run1")
+        if legacy_record:
+            state.pop("record_outcome", None)
+            nd.save_state(state)
+
+        def never_probe(*_args: Any) -> Any:
+            pytest.fail("A rolled-back run must not start verification")
+
+        monkeypatch.setattr(verify, "get_json", never_probe)
+        for command in ("ready", "smoke"):
+            code, payload = run(capsys, command, "--url", url, "--run", "run1")
+            assert (code, payload["errors"][0]["code"]) == (
+                nd.EXIT_PRECONDITION, "recheck_unavailable",
+            )
+        assert nd.load_state("run1") == state

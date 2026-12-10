@@ -1013,6 +1013,7 @@ def test_handoff_mismatch_does_not_print_the_explicit_endpoint_query(
         ({"endpoint": "nim.example.test:8000"}, 2, "bad_handoff"),
         ({"endpoint": "http://["}, 2, "bad_handoff"),
         ({"endpoint": "http://"}, 2, "bad_handoff"),
+        ({"endpoint": "http://nim.example.test/service/v1/"}, 2, "bad_handoff"),
         ({"endpoint": "http://nim.example.test\x00:8000"}, 2, "bad_handoff"),
         ({"model": ""}, 2, "bad_handoff"),
         ({"result": "fail"}, 3, "handoff_not_verified"),
@@ -1122,7 +1123,9 @@ def test_each_section_keeps_the_deployment_it_measured(
         del manifest["perf"]["model"]
         manifest_path.write_text(json.dumps(manifest))
     (tmp_path / "b").mkdir()
-    second = deploy_file(tmp_path / "b", run_id="run-b", endpoint=BASE, model="another-model")
+    second = deploy_file(
+        tmp_path / "b", run_id="run-b", endpoint=BASE.removesuffix("/v1"), model="another-model",
+    )
     install_gym(monkeypatch, 0, 0)
     acc = ["accuracy", "--from", str(second), "--gym-image", IMAGE, "--sets", "gsm8k", *out]
     _c, plan = run([*acc, "--dry-run"], capsys)

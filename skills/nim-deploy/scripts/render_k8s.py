@@ -401,9 +401,10 @@ def main(argv: list[str] | None = None) -> None:
             "command": command.strip(),
         }
         nd.close_run(state, [values_path, command_path], facts, args.preview)
-    path = folder / "nimservice.yaml"
-    nd.write_atomic(path, text)
-    nd.close_run(state, [path], {"path": str(path), "sha256": nd.sha256_file(path)}, args.preview)
+    else:
+        path = folder / "nimservice.yaml"
+        nd.write_atomic(path, text)
+        nd.close_run(state, [path], {"path": str(path), "sha256": nd.sha256_file(path)}, args.preview)
 
 
 if __name__ == "__main__":

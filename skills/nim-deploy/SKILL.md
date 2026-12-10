@@ -10,7 +10,8 @@ description: >-
   and registry metadata. verify.py probes readiness and smoke, and reads logs for triage.
   The run records a verified endpoint for nim-benchmark. The optional guard.py hook uses
   shellparse.py to check commands and approvals.py to enforce recorded approvals. Offline
-  tests cover renderers, guard rules, state and verification with fake tools and local endpoints.
+  tests cover renderers, guards, state and verification with fake tools and local endpoints.
+  test_docs_sources.py checks docs links and parity with nim-deploy-cli when present.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

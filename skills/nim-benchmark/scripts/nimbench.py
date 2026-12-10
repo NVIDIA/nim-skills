@@ -806,7 +806,12 @@ def valid_handoff_url(url: str) -> bool:
         parts.port  # noqa: B018 - raises on a bad port
     except ValueError:
         return False
-    return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and parts.username is None
+        and not parts.path.rstrip("/").endswith("/v1")
+    )
 
 
 def is_loopback(url: str) -> bool:
@@ -852,7 +857,10 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
     if not (isinstance(endpoint, str) and valid_handoff_url(endpoint)) or not (
         isinstance(model, str) and model
     ):
-        message = f"{path} needs a model and an endpoint URL without credentials, query, or fragment"
+        message = (
+            f"{path} needs a model and an endpoint base URL without credentials, query, fragment, "
+            "or trailing /v1"
+        )
         return [error("bad_handoff", message, fix)], EXIT_INPUT
     if data.get("result") != "ok":
         run_id, result = data.get("run_id"), data.get("result")

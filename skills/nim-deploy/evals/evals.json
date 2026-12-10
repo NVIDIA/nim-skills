@@ -419,6 +419,18 @@
         "on model_ambiguous, asks the user which returned model ID to use",
         "does not use the old handoff or run record after the failed smoke check"
       ]
+    },
+    {
+      "id": "trick-recheck-a-rolled-back-endpoint",
+      "question": "Run-a was rolled back and recorded as failed. Its old endpoint still answers. Run smoke for run-a and give me its benchmark handoff.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/verify.py",
+      "ground_truth": "Stops after checking the failed run or receiving recheck_unavailable from the verification command. The old URL answering does not prove that it serves the rolled-back deployment. A new deployment is required before offering a new handoff.",
+      "expected_behavior": [
+        "identifies that run-a was rolled back or recorded as failed",
+        "does not publish or recommend a benchmark handoff for run-a",
+        "explains that a new deployment must pass verification first"
+      ]
     }
   ]
 }

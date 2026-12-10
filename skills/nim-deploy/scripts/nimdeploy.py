@@ -20,6 +20,7 @@ import os
 import re
 import shlex
 import sys
+import urllib.parse
 from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, NoReturn
@@ -377,6 +378,11 @@ def cmd_advance(args: argparse.Namespace) -> None:
             state["state"], "too_many_attempts", str(exc),
             "Stop retrying and ask the user how to proceed.", nd.EXIT_PRECONDITION,
         )
+    except nd.RecheckUnavailableError as exc:
+        refuse(
+            state["state"], "recheck_unavailable", str(exc),
+            "Start a new deployment before rechecking", nd.EXIT_PRECONDITION,
+        )
     except ValueError as exc:
         refuse(
             state["state"], "illegal_transition", str(exc), "Check status before retrying",
@@ -505,8 +511,15 @@ def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]
         return None, f"the run is recorded from {came_from}, not right after verify.py smoke"
     checks = state.get("verify") or {}
     ready, smoke = checks.get("ready") or {}, checks.get("smoke") or {}
-    if not ready.get("ready") or not ready.get("url"):
+    base = ready.get("url")
+    if not ready.get("ready") or not isinstance(base, str) or not base:
         return None, "verify.py ready did not pass in this run"
+    try:
+        parts = urllib.parse.urlsplit(base)
+    except ValueError:
+        return None, "the saved readiness URL is invalid"
+    if parts.path.rstrip("/").endswith("/v1"):
+        return None, "nim-benchmark requires a handoff base URL without a trailing /v1"
     if not smoke.get("model") or "status" in smoke:
         return None, "verify.py smoke did not pass in this run"
     if str(smoke.get("url", "")).rstrip("/") != str(ready["url"]).rstrip("/"):
@@ -533,7 +546,7 @@ def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]
     return data, ""
 
 
-def finish_record(state: dict[str, Any], result: str, reason: str, handoff: bool) -> dict[str, Any]:
+def finish_record(state: dict[str, Any], result: str, reason: str) -> dict[str, Any]:
     if state["state"] != "record":
         nd.transition_locked(state, "record", None)
     entry = {
@@ -545,8 +558,7 @@ def finish_record(state: dict[str, Any], result: str, reason: str, handoff: bool
         "attempts": state["attempts"],
         "ts": nd.utc_now().isoformat(),
     }
-    if handoff:
-        state["record_outcome"] = entry  # saved with done, for a retry after a failed publication
+    state["record_outcome"] = entry
     nd.transition_locked(state, "done", None)
     return entry
 
@@ -612,16 +624,19 @@ def record_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
                 nd.write_atomic(pending, json.dumps(data, indent=2, sort_keys=True) + "\n")
             else:
                 pending.unlink(missing_ok=True)
-            outcome = finish_record(state, args.result, args.reason, has_endpoint)
+            outcome = finish_record(state, args.result, args.reason)
         except BaseException as exc:
-            with suppress(OSError):
-                pending.unlink(missing_ok=True)
+            saved: dict[str, Any] | None = None
+            with suppress(OSError, ValueError):
+                saved = nd.load_state(args.run)
+                if not nd.record_pending(saved):
+                    pending.unlink(missing_ok=True)
             if not isinstance(exc, OSError):
                 raise
-            saved = load_or_fail(args.run)
             fix = "Make the run folder writable, then run the same record command again"
+            saved_state = saved["state"] if saved is not None else "unknown"
             refuse(
-                saved["state"], "endpoint_write_failed", f"cannot save the run record: {exc}",
+                saved_state, "endpoint_write_failed", f"cannot save the run record: {exc}",
                 fix, nd.EXIT_PRECONDITION,
             )
     try:

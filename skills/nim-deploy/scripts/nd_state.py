@@ -536,6 +536,10 @@ class VisitLimitError(ValueError):
     """A required run state has used all allowed visits."""
 
 
+class RecheckUnavailableError(ValueError):
+    """A failed or rolled-back deployment needs a new apply before rechecking."""
+
+
 def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | None) -> None:
     """Apply a transition to current state. The caller holds the lock for handoff changes."""
     current = state["state"]
@@ -544,6 +548,14 @@ def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | Non
     attempts = state.setdefault("attempts", {})
     required = (to,)
     if current == "done" and to in ("wait_ready", "verify"):
+        outcome = state.get("record_outcome") or {}
+        record_from = next(
+            (entry.get("from") for entry in reversed(state.get("history", []))
+             if entry.get("to") == "record"),
+            None,
+        )
+        if outcome.get("result") == "fail" or record_from == "rollback":
+            raise RecheckUnavailableError("The deployment was rolled back or recorded as failed")
         required = ("wait_ready", "verify", "record", "done") if to == "wait_ready" else (
             "verify", "record", "done"
         )
