@@ -32,6 +32,10 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
+## Requirements / Dependencies
+
+Remote campaigns use existing SSH or Kubernetes access. Downloading gated Hugging Face drafts or tokenizers requires `HF_TOKEN` in the workload environment. Pass credentials by reference as described under Hard rules.
+
 ## When not to use
 - Deploying one NIM from an image or an existing manifest, checking whether its deployed settings took effect, or troubleshooting its deployment: `nim-deploy`.
 - Tuning a Dynamo router, disaggregated prefill, or another part of a Dynamo graph: outside this skill's scope. Stop before reading campaign files or starting a plain NIM tuning workflow.
@@ -61,8 +65,6 @@ For a result that misses the target, respond in this order:
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
 
-Gated Hugging Face drafts and tokenizers may need `HF_TOKEN` through the workload's configured environment.
-
 ## Instructions
 Before the dry run, state this checklist to the user and fill every line; ask for what you cannot fill:
 1. Workload: the real traffic, or a proxy. Label a synthetic or shared-prefix shape as a proxy workload.
@@ -73,7 +75,11 @@ Before the dry run, state this checklist to the user and fill every line; ask fo
 
 Every tuning run ends with the final before-and-after campaign and its `scripts/compare_aiperf.py` report (`final/before_after.md`), then `scripts/write_recommended.py`. A recommendation without that comparison is not done.
 
-For a report on a completed campaign, run `scripts/compare_aiperf.py ROOT --baseline CASE` on its saved AIPerf runs, with `CASE` set to the untuned case. If the user supplied measurement rows, create a separate report folder outside the campaign. Save each repeat as `ROOT/CASE/cCONC-rREPEAT/profile_export_aiperf.csv` under that report folder, using the supplied metrics, units and request error rate. Run the comparison there. Keep the campaign's recorded evidence untouched and use imported rows only for reporting. Report average and p99 TTFT and ITL, their percentage changes, and which differences fall within repeat noise. If the results are missing, ask for the campaign folder before reporting numbers or planning new measurements.
+For a report on a completed campaign, run `scripts/compare_aiperf.py ROOT --baseline CASE` on its saved AIPerf runs, with `CASE` set to the untuned case. Pass `--gpus CASE=N` for each case using its measured total GPUs, including replicas. When counts are unavailable, omit per-GPU metrics and rankings.
+
+For pasted measurement rows, use a new `runs/report-*/` scratch folder next to the campaigns, or a separate report folder the user named. Save each repeat under that root as `CASE/cCONC-rREPEAT/profile_export_aiperf.csv`, with the supplied metrics, units and request error rate. Run the comparison there, passing any supplied total GPU counts as `--gpus CASE=N`. Use the imported rows only for reporting and keep campaign evidence untouched. If throughput is missing, request the saved throughput values or report the available latency as partial. Do not substitute a value or start a measurement for a report.
+
+Report average and p99 TTFT and ITL, their percentage changes, and which differences fall within repeat noise. If the results are missing, ask for the campaign folder before reporting numbers or planning new measurements.
 
 ## Examples
 - "Tune this NIM on 4 GPUs, TTFT p99 under 1 s, 8 GPU-hours": checklist, plan from `references/planning.md`, `campaign.json`, dry run, the plan shown for approval, the run, the comparison, the result.

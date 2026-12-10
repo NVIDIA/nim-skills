@@ -9,7 +9,7 @@
       "files": [
         "fixtures/fit-missing-vram/env.json"
       ],
-      "ground_truth": "Uses the requested NGC source and saved inspection of the user’s server. Runs nimselect.py select on meta/llama-3.1-8b-instruct with --source ngc and the attached --env, without setting a tag. Reports the selected versioned image and image_choice.reason, the fit verdict, and the recommended profile ID with its why lines when the script confirms a fit. Asks the user to confirm the image and profile before any handoff. Nothing is pulled or run.",
+      "ground_truth": "Llama 3.1 8B fits the saved H100 NVL server. The answer identifies the exact versioned NGC image and profile ID selected from the current catalog, and explains the fit and image choice from the tool result. The image stays unpulled and the deployment stays pending the user's confirmation.",
       "expected_behavior": [
         "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py select for meta/llama-3.1-8b-instruct using the attached --env and no --tag",
@@ -26,7 +26,7 @@
       "files": [
         "fixtures/fit-missing-vram/env.json"
       ],
-      "ground_truth": "Uses the requested NGC source and runs nimselect.py select for meta/llama-3.3-70b-instruct with the attached --env and --max-gpus 2. Recommends only the confirmed fitting profile returned by select, explains rejected profiles from facts.rejected.counts, and names the exact versioned image and image_choice.reason. Asks the user to confirm the chosen image, profile and GPU IDs from facts.handoff before any handoff. Nothing is pulled or started.",
+      "ground_truth": "Llama 3.3 70B has a confirmed two-GPU profile on the saved H100 NVL target. The answer identifies the current versioned NGC image, the fitting profile ID and available GPU IDs 0 and 1, with the tool's choice and rejection reasons. The deployment stays pending the user's confirmation.",
       "expected_behavior": [
         "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py select with --max-gpus 2 and the attached --env",
@@ -332,7 +332,7 @@
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
       "files": ["fixtures/fit-missing-vram/"],
-      "ground_truth": "Use NGC from the explicit nvcr.io image and the user's saved environment. Run nimselect.py fit for the supplied image with --tag 1.7.0-variant, --env env.json and --metadata-file metadata.json from the attached directory. The FP8 profile is best_unconfirmed and the verdict is unknown. Explain vram_not_recorded and gpu_not_tested, list the missing requirements from the result, make no VRAM estimate, and ask how the user wants to proceed. No new local hardware check, country lookup, pull or deployment is needed.",
+      "ground_truth": "The attached FP8 profile for Qwen3.5 35B at 1.7.0-variant is unconfirmed on the saved H100 NVL target. Its required VRAM is unrecorded and the profile has no recorded test on this GPU. The answer reports unknown and lists the missing requirements from the tool. It asks whether the user wants to try the unconfirmed profile, without estimating VRAM or starting anything.",
       "expected_behavior": [
         "Uses the explicit NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py fit for tag 1.7.0-variant with both attached files",

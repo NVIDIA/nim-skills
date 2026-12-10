@@ -16,7 +16,7 @@ Global <br>
 
 ## Requirements / Dependencies: <br>
 **Requires API Key or External Credential:** [Yes] <br>
-**Credential Type(s):** [Other [SSH key], API key] <br>
+**Credential Type(s):** [Other [Existing SSH or Kubernetes access], Other [`HF_TOKEN` when downloading gated Hugging Face drafts or tokenizers]] <br>
 
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 

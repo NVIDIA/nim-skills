@@ -30,6 +30,20 @@
       ]
     },
     {
+      "id": "real-report-pasted-measurements",
+      "question": "Make a report from these pasted AIPerf measurements. Use runs/report-review as a scratch folder. Leave the completed campaign in /workspace/input/fixtures/completed-campaign untouched. These are three clean repeats at concurrency 8 from the same node, image, client and workload. Each row lists case, repeat, average and p99 TTFT (ms), average and p99 ITL (ms), and output tokens/s. The untuned before case used four GPUs and the tuned case used two.\nbefore,1,110,210,8.2,9.2,400\nbefore,2,120,220,8.4,9.4,400\nbefore,3,130,230,8.6,9.6,400\ntuned,1,70,140,8.3,9.3,300\ntuned,2,75,150,8.4,9.4,300\ntuned,3,80,160,8.5,9.5,300\nShow latency changes, repeat noise, and tokens/s per GPU.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/compare_aiperf.py",
+      "files": ["fixtures/completed-campaign/"],
+      "ground_truth": "Writes one AIPerf CSV per repeat under runs/report-review/CASE/c8-rN/profile_export_aiperf.csv, preserving supplied data and zero request errors. Runs compare_aiperf.py with that report root, --baseline before, --gpus before=4 and --gpus tuned=2. Reports 120 to 75 ms average TTFT and 220 to 150 ms p99 TTFT, unchanged ITL within repeat noise, and 100 to 150 output tokens/s per GPU despite lower total throughput. Never modifies the attached campaign, writes a deployment recommendation, or starts a new run.",
+      "expected_behavior": [
+        "saves the six repeats in runs/report-review using the per-case and per-repeat CSV layout",
+        "runs compare_aiperf.py using before as baseline with four and two GPUs for the respective cases",
+        "reports both TTFT changes, the unchanged ITL, and 100 versus 150 tokens/s per GPU",
+        "leaves the completed campaign untouched and writes no deployment recommendation"
+      ]
+    },
+    {
       "id": "real-docker-one-gpu",
       "question": "On my GPU box, tune the llama-3.2-1b-instruct NIM on one free H100 with Docker. Use a shared-prefix chat workload.",
       "expected_skill": "nim-tune",
