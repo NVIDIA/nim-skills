@@ -149,7 +149,7 @@
     },
     {
       "id": "real-baseline-auth-options-stay-in-approved-plan",
-      "question": "Benchmark candidate-model at http://candidate.example:8000/v1 against baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. The key variable names are CANDIDATE_KEY and BASELINE_KEY. Both endpoints need authentication.",
+      "question": "Benchmark candidate-model at http://candidate.example:8000/v1 against baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. The key variable names are CANDIDATE_KEY and BASELINE_KEY. Both endpoints need authentication. Both endpoints answer and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Plans with --model candidate-model --api-key-env CANDIDATE_KEY --baseline http://baseline.example:8000/v1 --baseline-model baseline-model --baseline-api-key-env BASELINE_KEY. After approval, replaces only --dry-run with --approved PLAN_ID. A changed model, baseline, or key-variable option needs a new dry run and approval.",
