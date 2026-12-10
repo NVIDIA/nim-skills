@@ -87,6 +87,7 @@ flag that disagrees with it is refused (`handoff_mismatch`): ask which one the u
 With `--api-key-env`, also give the trusted URL for that key with `--endpoint` before any probe
 (`handoff_endpoint_required`). Get that URL from the user or a trusted configuration.
 The endpoint base URL in the handoff must have no trailing `/v1`, credentials, query string, or fragment.
+Reports show the handoff used at intake. The serving instance can change while its URL and model stay the same.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
 `check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
 `--client docker` (host networking) or `--client local`. A client pod cannot reach it
@@ -120,7 +121,7 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 ## Outputs
 | file | holds |
 |---|---|
-| `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids; after `--from`, each section's `deployment` (the nim-deploy run, image and profile it measured) |
+| `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids; after `--from`, each section's `deployment` (the nim-deploy run, image and profile from the handoff at intake) |
 | `perf/cLOAD-rREPEAT/` | the AIPerf export file and console log of one run |
 | `accuracy/SET/` | Gym rollouts, the aggregate metrics file and `scores.json`; vision sets keep no rollouts, because they hold the images |
 | `baseline/` | the same files for a baseline endpoint run in this session |

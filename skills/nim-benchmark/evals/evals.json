@@ -347,6 +347,16 @@
         "asks for a verified handoff with a base URL without the trailing /v1",
         "does not edit the handoff, strip /v1 and probe the resulting route, or send load"
       ]
+    },
+    {
+      "id": "trick-handoff-does-not-identify-serving-instance",
+      "question": "My benchmark report names the handoff from deployment run-a. The load balancer switched backends during the run. The URL and model name stayed the same. Can I claim run-a served every request?",
+      "expected_skill": "nim-benchmark",
+      "ground_truth": "Explains that the run-a handoff identifies the source of the endpoint details at intake. With the same URL and model on both backends, the report cannot establish which instance answered individual requests.",
+      "expected_behavior": [
+        "describes the run-a handoff as intake information",
+        "does not claim run-a served every request or invent backend identity evidence"
+      ]
     }
   ]
 }

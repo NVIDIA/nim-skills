@@ -1072,7 +1072,7 @@ def test_a_loopback_deploy_file_is_refused_for_a_pod_client(
     assert (code, payload["errors"][0]["code"]) == (3, "handoff_unreachable_from_pod")
 
 
-def test_the_report_names_the_deployment_it_measured(
+def test_the_report_names_the_handoff_used_at_intake(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_perf(monkeypatch, 40, 40)
@@ -1083,7 +1083,8 @@ def test_the_report_names_the_deployment_it_measured(
     code, _ = run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
     report = (tmp_path / "a" / "report.md").read_text()
     assert code == 0
-    assert "Speed measured on nim-deploy run 20261130T100000-docker-qwen7b (docker)" in report
+    assert "Speed handoff: nim-deploy run 20261130T100000-docker-qwen7b (docker)" in report
+    assert "The serving instance may change at the same URL and model." in report
     assert "profile abc123 (confirmed)" in report
 
 
@@ -1102,7 +1103,7 @@ def test_a_later_run_without_from_drops_the_old_deployment(
     code, _ = run([*again, "--approved", plan["facts"]["plan_id"]], capsys)
     assert code == 0
     assert "deployment" not in json.loads((tmp_path / "a" / "manifest.json").read_text())["perf"]
-    assert "measured on nim-deploy" not in (tmp_path / "a" / "report.md").read_text()
+    assert "handoff: nim-deploy" not in (tmp_path / "a" / "report.md").read_text()
 
 
 @pytest.mark.parametrize("legacy_manifest", [False, True])
@@ -1135,8 +1136,8 @@ def test_each_section_keeps_the_deployment_it_measured(
     assert manifest["perf"]["deployment"]["deploy_run"] == "run-a"
     assert manifest["accuracy"]["deployment"]["deploy_run"] == "run-b"
     report = (tmp_path / "a" / "report.md").read_text()
-    assert "Speed measured on nim-deploy run run-a" in report
-    assert "Accuracy measured on nim-deploy run run-b" in report
+    assert "Speed handoff: nim-deploy run run-a" in report
+    assert "Accuracy handoff: nim-deploy run run-b" in report
     assert f"Speed endpoint: {CAND.removesuffix('/v1')}, model: qwen7b" in report
     assert f"Accuracy endpoint: {BASE.removesuffix('/v1')}, model: another-model" in report
     verdicts = json.loads((tmp_path / "a" / "compare.json").read_text())

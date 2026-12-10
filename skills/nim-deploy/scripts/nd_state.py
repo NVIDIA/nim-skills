@@ -521,15 +521,16 @@ def reset_readiness(state: dict[str, Any]) -> None:
 
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
     """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
-    if to in ("diagnose", "wait_ready", "verify", "record", "rollback"):
+    recovering = state["state"] == "diagnose" and to == "render"
+    if recovering or to in ("diagnose", "wait_ready", "verify", "record", "rollback"):
         with handoff_lock(state["run_id"]):
             # A record may have finished since the command loaded its state.
             latest = load_state(state["run_id"])
             changed = state != latest
             state.clear()
             state.update(latest)
-            if to == "rollback" and changed:
-                raise ValueError("the run changed before rollback; check status before retrying")
+            if changed and (recovering or to == "rollback"):
+                raise ValueError(f"the run changed before advancing to {to}; check status before retrying")
             transition_locked(state, to, artifacts)
     else:
         transition_locked(state, to, artifacts)
@@ -573,7 +574,7 @@ def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | Non
     if to == "apply":  # checks of an earlier deployment no longer count
         state.pop("verify", None)
         state.pop("record_outcome", None)
-    if to in ("diagnose", "rollback"):
+    if to in ("diagnose", "rollback") or (current == "diagnose" and to == "render"):
         withdraw_handoff(state["run_id"])
     if to == "wait_ready":
         reset_readiness(state)

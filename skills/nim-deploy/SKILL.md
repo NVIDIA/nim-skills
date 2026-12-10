@@ -2,16 +2,16 @@
 name: nim-deploy
 description: >-
   Deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs on GPU hosts or
-  Kubernetes using Docker, Helm or NIM Operator. Use to clean up or free GPUs from a
-  recorded NIM deployment with approval. nimdeploy.py records state and approvals;
-  nd_state.py and nd_render.py handle inputs and checkpoints; nextstep.py prints commands.
-  render_docker.py generates a Docker launch script for approved apply. render_k8s.py
-  renders Helm values or Operator manifests. validate.py, placement.py and imageinfo.py
-  check inputs, labels and image metadata. verify.py checks readiness and smoke and reads
-  logs. The run can hand off a verified endpoint to nim-benchmark. The optional guard.py
-  hook uses shellparse.py and approvals.py to check commands. Offline tests use fake tools
-  and local endpoints; tests/golden/ stores Docker launch script and YAML examples for text
-  comparison. test_docs_sources.py checks docs links and parity with nim-deploy-cli when present.
+  Kubernetes with Docker, Helm or NIM Operator. Clean up or free GPUs from an approved
+  recorded deployment. nimdeploy.py records state and approvals; nd_state.py and nd_render.py
+  handle inputs and checkpoints; nextstep.py prints commands. render_docker.py generates a
+  Docker launch script for approved apply; render_k8s.py writes Helm or Operator files.
+  validate.py, placement.py and imageinfo.py check inputs, GPU labels and image metadata.
+  verify.py checks readiness and smoke, reads logs and supports a verified benchmark handoff.
+  The optional guard.py hook checks commands with shellparse.py and approvals.py. Offline
+  tests/_testkit.py sets a temporary run home and PATH and runs CLI subprocesses with fake
+  tools. tests/golden/ stores Docker script and YAML snapshots for text comparison.
+  test_docs_sources.py checks links and parity with nim-deploy-cli when present.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

@@ -158,7 +158,7 @@ The file holds what the checks proved and where it came from, and no key:
 |---|---|
 | `schema` | `nim-deploy/endpoint-v1` |
 | `endpoint`, `model` | the URL that answered `verify.py ready`, and the served model that answered `verify.py smoke` |
-| `run_id`, `target`, `image`, `model_profile`, `profile_check` | the run, so a benchmark report can say what it measured |
+| `run_id`, `target`, `image`, `model_profile`, `profile_check` | the handoff source shown in the benchmark report |
 | `context`, `namespace`, `port_forward` | Kubernetes only. The file includes the port-forward command when verification used its local URL. Keep it running during a benchmark from this machine. A client pod needs a URL it can reach. |
 
 nim-benchmark takes it with `nimbench.py check|perf|accuracy --from FILE` in place of `--endpoint`

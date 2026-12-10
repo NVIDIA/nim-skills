@@ -226,18 +226,25 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
     else:
         endpoint, model = first_target
         lines = [f"# nim-benchmark report: {model}", "", f"Endpoint: {endpoint}   Plan: {plans}"]
+    has_handoff = False
     for mode, (endpoint, model) in targets.items():
         label = labels[mode]
         if mixed_targets:
             lines.append(f"{label} endpoint: {endpoint}, model: {model}")
         deployment = manifest[mode].get("deployment")
-        if isinstance(deployment, dict):  # given with --from: say what was measured
+        if isinstance(deployment, dict):
+            has_handoff = True
             lines.append(
-                f"{label} measured on nim-deploy run {deployment.get('deploy_run')} "
+                f"{label} handoff: nim-deploy run {deployment.get('deploy_run')} "
                 f"({deployment.get('target')}): image {deployment.get('image')}, "
                 f"profile {deployment.get('model_profile') or 'not pinned'} "
                 f"({deployment.get('profile_check') or 'not checked'})"
             )
+    if has_handoff:
+        lines.extend([
+            "",
+            "Handoff details come from intake. The serving instance may change at the same URL and model.",
+        ])
     summary = current_summary(out, manifest, "perf")
     if summary is not None:
         lines += [

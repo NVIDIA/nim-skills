@@ -788,14 +788,15 @@ def test_record_skips_an_endpoint_base_that_benchmark_would_reinterpret(
     assert "/v1" in payload["facts"]["endpoint_file_skipped"]
 
 
-def test_stale_rollback_cannot_overwrite_a_recovered_run(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("requested_step", ["rollback", "render"])
+def test_stale_diagnosis_cannot_overwrite_a_recovered_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, requested_step: str,
 ) -> None:
     make_run(K8S_VALUES, state="diagnose")
     transition = nd.transition
     endpoint_path = nd.run_dir("run1") / nd.ENDPOINT_FILE
 
-    def rollback_after_recovery(state: dict[str, Any], to: str, artifacts: list[str]) -> None:
+    def advance_after_recovery(state: dict[str, Any], to: str, artifacts: list[str]) -> None:
         latest = nd.load_state("run1")
         for step in ("render", "validate", "approve", "apply", "wait_ready", "verify"):
             transition(latest, step)
@@ -804,9 +805,25 @@ def test_stale_rollback_cannot_overwrite_a_recovered_run(
         assert code == 0 and Path(payload["facts"]["endpoint_file"]) == endpoint_path
         transition(state, to, artifacts)
 
-    monkeypatch.setattr(nd, "transition", rollback_after_recovery)
-    code, payload = call(capsys, "advance", "run1", "--to", "rollback")
+    monkeypatch.setattr(nd, "transition", advance_after_recovery)
+    code, payload = call(capsys, "advance", "run1", "--to", requested_step)
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_INPUT, "illegal_transition")
     latest = nd.load_state("run1")
     assert latest["state"] == "done" and latest["record_outcome"]["result"] == "ok"
     assert endpoint_path.is_file()
+
+
+def test_recovering_from_diagnose_removes_leftover_handoff_files(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(K8S_VALUES, state="diagnose")
+    folder = nd.run_dir("run1")
+    endpoint = folder / nd.ENDPOINT_FILE
+    pending = folder / nd.PENDING_ENDPOINT_FILE
+    for path in (endpoint, pending):
+        path.write_text("{}")  # older run state may have left a handoff behind
+
+    code, payload = call(capsys, "advance", "run1", "--to", "render")
+    assert code == 0 and payload["state"] == "render"
+    assert nd.load_state("run1")["state"] == "render"
+    assert not endpoint.exists() and not pending.exists()
