@@ -10,9 +10,8 @@ import os
 import shutil
 import tempfile
 
-# what a script needs to start (find python3, a temp folder, its locale); read by name, so no
-# credential in the developer's environment reaches a test subprocess
-KEEP = ("PATH", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT")
+# Keep only startup settings and the coverage runner's subprocess configuration.
+KEEP = ("PATH", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT", "COVERAGE_PROCESS_CONFIG")
 
 # a HOME of the tests' own: a subprocess never reads the developer's home folder (Python's
 # user site, ~/.docker, ~/.kube), removed when the test run ends
