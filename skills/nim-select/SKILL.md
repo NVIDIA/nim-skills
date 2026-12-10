@@ -90,14 +90,14 @@ On NGC, select checks, in order and at most `--max-images` (6): the newest versi
 
 | `image_choice.kind` | what to tell the user |
 |---|---|
-| `newest` | the newest version; nothing else to explain. On a CND: the newest CND image with a known NGC build (`facts.notes` says if newer ones had none); `facts.pinned` false: listed only as `latest`, see the report row |
+| `newest` | say `image_choice.kind` (newest) and quote `image_choice.reason` as the script gives it; nothing else to explain. On a CND: the newest CND image with a known NGC build (`facts.notes` says if newer ones had none); `facts.pinned` false: listed only as `latest`, see the report row |
 | `variant` | a hardware build of the same model (another repo or tag), and why the newest image was not taken (`reason`). A tag of the same repo with an older version than the newest image (`1.8.0-RTX` after `2.1.6`): say so and ask whether that older version is acceptable |
 | `older` | an older version: the newer images checked and why each was not taken (`reason`), and the newer tags that were not checked (`facts.notes`); never call it the newest image that fits. Ask whether the older version is acceptable |
 | `requested` | the tag the user named; only that image was checked. A moving alias such as `1.7` is replaced by the build it stands for (`facts.notes` says which): name that build |
 
 | verdict | what to tell the user |
 |---|---|
-| `fits` | the recommended profile, why it was picked, and the shortlist |
+| `fits` | the recommended profile, why it was picked, and the shortlist; when profiles were rejected, how many and why, as numbers per code (`facts.rejected.total` and `.counts`) |
 | `unknown` | say "unknown" as the verdict, never "probably", "likely" or "may well be enough", and do not judge the user's own memory figures: `best_unconfirmed`, which checks could not be made (`reasons`, `not_recorded`; `gpu_not_tested`: the profile was neither built for nor tested on this GPU). The user decides whether to try it; then ask the confirm question and hand off `facts.handoff` (verdict `unknown`), saying the profile is unconfirmed |
 | `does_not_fit` | no checked image fits: the rejection reasons and counts, and what would change it: more GPUs, another GPU type, another tag |
 | `ngc_build_unknown` (exit 3, a CND image) | no label, TGC catalog entry or version the user gave names an NGC build that NGC has (`facts.mappings_tried` says why), so no profile can be checked before the pull. Never use the NGC image with the same name. Offer what the `fix` offers: the profile can only be confirmed after the pull, by the image's own `list-model-profiles`, which `nim-deploy` runs; and, when the fix offers it, the user gives the image's NGC version and you select again on `facts.image` with `--nim-version V` (`facts.image` with no tag: ask for its own version tag too). The fix says `--nim-version` cannot map the image (its path names no NGC repository NGC has, or the user's version already failed): say why, offer only the after-pull check, and never ask for the version |
@@ -172,7 +172,7 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 | Offering another profile as the faster choice on your own, or handing off the alternative from the first select's `facts.handoff` | Only `facts.alternative` is offered. Taken, it is handed off from a second select, the command its note gives (`select MODEL --tag TAG --profile=ID`) |
 | Asking "host or Kubernetes?" before checking anything | This machine has GPUs: inspect and select on it first; ask about the target at the confirmation |
 | Stopping after resolve asks a question | Run inspect too, then ask once, with the GPUs it found |
-| The user names other GPUs than inspect finds | Fit the GPUs that are there, say so with their name and PCI id, then ask in one message whether this is the right host and the confirm question for those GPUs |
+| The user names other GPUs than inspect finds | Fit the GPUs that are there, say so with their name and PCI id, then ask in one message whether this is the right host and the confirm question for those GPUs: the pinned image tag, the profile and the hand-off (`nim-tune` or `nim-deploy`), not only an offer to inspect the other machine |
 | Passing resolve's `facts.tag` (CND: `facts.image`) to select when the user named no version or said `latest`, or `facts.tag` on a CND at all | select RESOURCE_ID (CND: `facts.cnd_repository`) without `--tag`; a tag limits select to that one image (kind `requested`). On a CND `facts.tag` is the NGC build's: the user's version is `--tag` `facts.cnd_tag` |
 | `:latest` or a moving alias (`:1.7`) in the answer or the hand-off | `facts.image`, which carries the build's version tag, except a CND image with `facts.pinned` false: show `facts.cnd_repository` and ask for its tag. Say that `latest` or the alias was replaced |
 | `--metadata-file` without `--tag` | Pass both; the file does not record its tag |
