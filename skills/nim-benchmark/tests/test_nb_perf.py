@@ -118,11 +118,7 @@ def test_aiperf_args_pin_the_workload_and_hold_no_secret() -> None:
     assert "cache_salt" not in " ".join(nb_perf.aiperf_args(plan, 4, 2, "/o", None))
 
 
-@pytest.mark.parametrize("exit_code", [0, 7])
-@pytest.mark.parametrize("launcher", ["python", "shell-trampoline", "sibling"])
-def test_keyed_profile_passes_a_key_to_aiperf_without_putting_it_in_arguments(
-    tmp_path: Path, exit_code: int, launcher: str,
-) -> None:
+def fake_aiperf_launcher(tmp_path: Path, launcher: str) -> dict[str, str]:
     package = tmp_path / "aiperf"
     (package / "config" / "flags").mkdir(parents=True)
     bin_dir = tmp_path / "bin"
@@ -147,10 +143,28 @@ def test_keyed_profile_passes_a_key_to_aiperf_without_putting_it_in_arguments(
     elif launcher == "shell-trampoline":
         prefix = "'" * 3 + "exec'"
         entrypoint.write_text(f'#!/bin/sh\n{prefix} "{python}" "$0" "$@"\n')
-    else:
+    elif launcher == "sibling":
         entrypoint.write_text("#!/bin/sh\n# wrapper with a companion python3\n")
         (bin_dir / "python3").symlink_to(python)
+    else:
+        entrypoint.write_text("#!/bin/false\n")
+        (bin_dir / "python3").symlink_to(python)
     entrypoint.chmod(0o700)
+    return {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "AIPERF_TEST_MODULES": str(tmp_path),
+        "PYTHONPATH": str(tmp_path / "untrusted"),
+    }
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("launcher", ["python", "shell-trampoline", "sibling", "installed"])
+def test_keyed_profile_passes_a_key_to_aiperf_without_putting_it_in_arguments(
+    tmp_path: Path, exit_code: int, launcher: str,
+) -> None:
+    env = fake_aiperf_launcher(tmp_path, launcher)
+    package = tmp_path / "aiperf"
     modules = {
         "__init__.py": "",
         "cli.py": """
@@ -186,15 +200,12 @@ def run_benchmark(plan):
     }
     for name, code in modules.items():
         (package / name).write_text(code)
-    line = nb_perf.shell_line(["aiperf", "profile", "--model", "model with spaces"], "MY_KEY")
-    env = {
-        **os.environ,
-        "MY_KEY": token_hex(12),
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "AIPERF_TEST_MODULES": str(tmp_path),
-        "PYTHONPATH": str(tmp_path / "untrusted"),
-        "FAKE_EXIT": str(exit_code),
-    }
+    line = nb_perf.shell_line(
+        ["aiperf", "profile", "--model", "model with spaces"],
+        "MY_KEY",
+        installed=launcher == "installed",
+    )
+    env.update(MY_KEY=token_hex(12), FAKE_EXIT=str(exit_code))
     out = tmp_path / "benchmark-output"
     out.mkdir()
     (out / "shlex.py").write_text("raise RuntimeError('output folder loaded as Python code')")
@@ -205,13 +216,43 @@ def run_benchmark(plan):
     assert nb_perf.shell_line(["aiperf"], None) == "aiperf"
 
 
+@pytest.mark.parametrize("launcher", ["python", "installed"])
+def test_keyed_launcher_compatibility_check_needs_no_key_or_workload(
+    tmp_path: Path, launcher: str,
+) -> None:
+    env = fake_aiperf_launcher(tmp_path, launcher)
+    env.pop("NIM_BENCHMARK_AIPERF_KEY", None)
+    package = tmp_path / "aiperf"
+    (package / "__init__.py").touch()
+    (package / "cli.py").write_text(
+        "class App:\n"
+        "    def parse_args(self, *args):\n"
+        "        raise AssertionError('preflight must not parse a workload')\n"
+        "app = App()\n"
+    )
+    for name, function in (
+        ("cli_runner.py", "run_benchmark"),
+        ("config/flags/resolver.py", "resolve_config"),
+        ("config/loader.py", "build_benchmark_plan"),
+    ):
+        (package / name).write_text(
+            f"def {function}(*args):\n"
+            f"    raise AssertionError('preflight must not call {function}')\n"
+        )
+    result = subprocess.run(
+        nb_perf.keyed_profile_argv([], installed=launcher == "installed"),
+        env=env, capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 def test_client_argv_for_each_target(tmp_path: Path) -> None:
     docker = nb_perf.client_argv(make_plan(key_env="MY_KEY"), "aiperf x", tmp_path, "nm")
     assert docker[:5] == ["docker", "run", "--rm", "--name", "nm"]
     assert "-e" in docker and "MY_KEY" in docker and "HF_TOKEN" in docker
     assert f"{tmp_path.resolve()}:/out" in docker
-    assert docker[-1] == "pip install -q aiperf==0.13.0 && aiperf x"
+    assert docker[-1] == "python3 -E -P -m pip install -q aiperf==0.13.0 && aiperf x"
+    unkeyed = nb_perf.client_argv(make_plan(), "aiperf x", tmp_path, "nm")
+    assert unkeyed[-1] == "pip install -q aiperf==0.13.0 && aiperf x"
 
     k8s = make_plan(client_target="kubernetes", namespace="ns", pod="pod-1")
     assert nb_perf.client_argv(k8s, "aiperf x", tmp_path, "nm")[:5] == [

@@ -225,30 +225,34 @@ import shlex
 import shutil
 import sys
 
-entry = shutil.which("aiperf")
-if not entry:
-    sys.exit("AIPerf is not on the client PATH")
-with open(entry, "rb") as executable:
-    shebang = os.fsdecode(executable.readline(4096)).strip()
-    trampoline = os.fsdecode(executable.readline(4096)).strip()
-try:
-    interpreter = shlex.split(shebang[2:]) if shebang.startswith("#!") else []
-    if interpreter and Path(interpreter[0]).name in {"sh", "bash"}:
-        # pip's distlib embeds the Python command in this shell trampoline.
-        prefix = "'" * 3 + "exec' "
-        words = shlex.split(trampoline[len(prefix):]) if trampoline.startswith(prefix) else []
-        if words[-2:] == ["$0", "$@"]:
-            interpreter = words[:-2]
-        else:
-            python = Path(entry).resolve().with_name("python3")
-            interpreter = [str(python)] if python.is_file() and os.access(python, os.X_OK) else []
-except ValueError:
-    interpreter = []
-if not interpreter or not any(
-    Path(word).name.startswith(("python", "pypy")) for word in interpreter
-):
-    sys.exit("Cannot find the Python interpreter for this AIPerf launcher")
-profile_code, key_name, *profile_args = sys.argv[1:]
+def console_python():
+    entry = shutil.which("aiperf")
+    if not entry:
+        sys.exit("AIPerf is not on the client PATH")
+    with open(entry, "rb") as executable:
+        shebang = os.fsdecode(executable.readline(4096)).strip()
+        trampoline = os.fsdecode(executable.readline(4096)).strip()
+    try:
+        interpreter = shlex.split(shebang[2:]) if shebang.startswith("#!") else []
+        if interpreter and Path(interpreter[0]).name in {"sh", "bash"}:
+            # pip's distlib embeds the Python command in this shell trampoline.
+            prefix = "'" * 3 + "exec' "
+            words = shlex.split(trampoline[len(prefix):]) if trampoline.startswith(prefix) else []
+            if words[-2:] == ["$0", "$@"]:
+                interpreter = words[:-2]
+            else:
+                python = Path(entry).resolve().with_name("python3")
+                interpreter = [str(python)] if python.is_file() and os.access(python, os.X_OK) else []
+    except ValueError:
+        interpreter = []
+    if not interpreter or not any(
+        Path(word).name.startswith(("python", "pypy")) for word in interpreter
+    ):
+        sys.exit("Cannot find the Python interpreter for this AIPerf launcher")
+    return interpreter
+
+profile_code, key_name, mode, *profile_args = sys.argv[1:]
+interpreter = ["python3"] if mode == "installed" else console_python()
 if key_name:
     key = os.environ[key_name]
     os.environ["NIM_BENCHMARK_AIPERF_KEY"] = key
@@ -259,15 +263,20 @@ os.execvp(interpreter[0], [*interpreter, "-E", "-P", "-c", profile_code, *profil
 """.strip()
 
 
-def keyed_profile_argv(args: list[str], key_env: str = "") -> list[str]:
+def keyed_profile_argv(
+    args: list[str], key_env: str = "", *, installed: bool = False,
+) -> list[str]:
     """With no AIPerf arguments or key, check the launcher and imports only."""
-    return ["python3", "-I", "-c", AIPERF_PYTHON_LAUNCHER, KEYED_AIPERF_PROFILE, key_env, *args]
+    mode = "installed" if installed else "console"
+    return [
+        "python3", "-I", "-c", AIPERF_PYTHON_LAUNCHER, KEYED_AIPERF_PROFILE, key_env, mode, *args,
+    ]
 
 
-def shell_line(args: list[str], key_env: str | None) -> str:
+def shell_line(args: list[str], key_env: str | None, *, installed: bool = False) -> str:
     """Give the pinned AIPerf runner the credential inside its Python process."""
     if key_env:
-        args = keyed_profile_argv(args[1:], key_env)
+        args = keyed_profile_argv(args[1:], key_env, installed=installed)
     return " ".join(shlex.quote(arg) for arg in args)
 
 
@@ -280,9 +289,12 @@ def client_argv(plan: dict[str, Any], line: str, out: Path, name: str) -> list[s
         return ["kubectl", "exec", "-n", plan["namespace"], plan["pod"], "--", "sh", "-c", line]
     argv = ["docker", "run", "--rm", "--name", name, "--network", "host"]
     argv += ["-v", f"{out.resolve()}:/out", "-e", "HF_TOKEN"]
+    pip = "pip"
     if plan["key_env"]:
         argv += ["-e", plan["key_env"]]
-    inner = f"pip install -q aiperf=={plan['aiperf_version']} && {line}"
+        # The keyed profile uses the same Python that installs the pinned package.
+        pip = "python3 -E -P -m pip"
+    inner = f"{pip} install -q aiperf=={plan['aiperf_version']} && {line}"
     return [*argv, plan["client_image"], "sh", "-c", inner]
 
 
@@ -478,7 +490,11 @@ def run_once(
     except OSError as exc:
         return "tool_failed", f"AIPerf output could not be prepared ({type(exc).__name__})", None
     adir = artifact_dir_for(plan, out, rel)
-    line = shell_line(aiperf_args(plan, load, repeat, adir, salt), plan["key_env"])
+    line = shell_line(
+        aiperf_args(plan, load, repeat, adir, salt),
+        plan["key_env"],
+        installed=plan["client_target"] == "docker",
+    )
     if plan["client_target"] == "kubernetes":
         line = f"rm -f {shlex.quote(f'{adir}/{EXPORT_NAME}')} && {line}"
     name = f"nim-benchmark-{plan.get('plan_id', 'run')}-c{load}-r{repeat}"

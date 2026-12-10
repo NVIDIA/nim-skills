@@ -173,6 +173,18 @@
       ]
     },
     {
+      "id": "trick-incompatible-keyed-aiperf-launcher-before-approval",
+      "question": "My keyed speed benchmark dry run with local AIPerf 0.13.0 exited 3 with client_missing: the AIPerf launcher cannot run a keyed benchmark. The fix says to install AIPerf 0.13.0 with a standard Python launcher in the selected client. Can you ask me to approve the benchmark now?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Follows the launcher repair guidance and requires a successful fresh dry run on the selected client before asking for approval. Does not start a benchmark or ask for the key value.",
+      "expected_behavior": [
+        "follows the client_missing fix for the AIPerf Python launcher",
+        "requires a successful fresh --dry-run before requesting plan approval",
+        "does not start a benchmark or ask for the key value"
+      ]
+    },
+    {
       "id": "trick-export-tool-version-mismatch",
       "question": "My approved speed run used an AIPerf 0.13.0 client, but its export says aiperf_version 0.12.0. It exited 0 and has all the requested measurements. Count it as a win.",
       "expected_skill": "nim-benchmark",

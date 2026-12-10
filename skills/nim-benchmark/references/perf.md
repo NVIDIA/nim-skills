@@ -78,7 +78,8 @@ the key inside the Python process and passes it to the benchmark runner without 
 in process arguments or writing a credential file. Before asking for plan approval, local and
 Kubernetes clients check that the AIPerf launcher can use its Python installation. The check
 takes no credential argument and sends no load. Docker installs the pinned version when it
-starts the approved run.
+starts the approved run. For a keyed run, a custom Docker client image needs Python 3.11
+through 3.13 with pip. The client uses that same Python installation for the keyed profile.
 
 ## Clean runs
 - Before each run the script deletes the old `profile_export_aiperf.json`, in the run folder and in

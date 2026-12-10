@@ -98,17 +98,13 @@ def run_cli(
     script: str, *args: str, env: dict[str, str] | None = None, stdin: str | None = None
 ) -> tuple[int, dict[str, Any]]:
     """Run a script as a subprocess; return (exit code, the one JSON object on stdout)."""
-    # Test-only runners such as _fake_runner live here, so the script must be able to import them.
-    child_env = dict(os.environ if env is None else env)
-    paths = [str(TESTS), child_env.get("PYTHONPATH", "")]
-    child_env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / script), *args],
         capture_output=True,
         text=True,
         input=stdin,
         stdin=None if stdin is not None else subprocess.DEVNULL,
-        env=child_env,
+        env=env,
         timeout=60,
         check=False,
     )
