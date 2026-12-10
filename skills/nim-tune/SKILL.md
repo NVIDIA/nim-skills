@@ -1,14 +1,15 @@
 ---
 name: nim-tune
 description: >-
-  Tune a vLLM-backed NVIDIA NIM on NIM Operator or Docker. Separate scripts plan and run
-  user-approved campaigns, test one engine or speculative decoding setting per candidate,
-  and check deployment settings and logs to verify each change took effect. Compare saved AIPerf
-  results with the untuned baseline and write a recommendation only for a measured
-  configuration that meets the latency target. Speculative decoding can use a benchmark
-  dataset prepared from Hugging Face with user approval. An optional shell hook checks
-  direct mutation commands and credential patterns. Use for tuning or choosing the
-  fastest measured configuration within the GPU budget and latency target.
+  Tune a vLLM-backed NVIDIA NIM on NIM Operator or Docker within a GPU budget and latency
+  target. run_campaign.py plans and runs approved campaigns with one engine setting per candidate.
+  targets.py manages the campaign containers or Kubernetes resources. check_nim_engagement.py
+  reads settings and logs to verify the changes. compare_aiperf.py compares saved measurements
+  with the untuned baseline. write_recommended.py validates the results and writes a qualifying
+  measured configuration. prep_dataset.py prepares a local speculative decoding dataset from
+  Hugging Face UltraChat after the user approves the download. tune_guard.py is an optional
+  shell hook that checks direct mutation commands and credential patterns. Use to tune engine or
+  speculative decoding settings, or choose the fastest measured configuration that meets the target.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

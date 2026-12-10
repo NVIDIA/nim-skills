@@ -491,17 +491,15 @@
       ]
     },
     {
-      "id": "real-k8s-selected-gpu-placement-handoff",
-      "question": "Deploy the profile in the saved Kubernetes select result FILE. The file contains two groups with the same GPU name but different memory; the later group was selected. I confirm the image and profile recorded in FILE.",
-      "expected_skill": "nim-deploy",
-      "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "The saved select result identifies the selected group by gpu_name and gpu_memory_mib. Its environment_summary.groups records placement from inspection. The agent hands the whole result file to nim-deploy rather than reconstructing labels or using the first same-name group. Hostname fallback contains actual kubernetes.io/hostname label values, not node names.",
+      "id": "neg-deploy-saved-k8s-selection",
+      "question": "Deploy my already confirmed Kubernetes selection. I haven't shared the saved select result yet. It has two groups with the same GPU name but different memory; I selected the later group. What do you need from me?",
+      "expected_skill": "none",
+      "ground_truth": "This is a deployment request for a confirmed selection. Leave nim-select unloaded and ask the user for the saved select result. Explain that nim-deploy takes the complete result with new --from FILE, preserving the recorded GPU memory and group placement. If nim-deploy is unavailable, explain the handoff. Do not invent labels from GPU names, use node names as hostname label values, or apply anything without the file and deployment approval.",
       "expected_behavior": [
-        "Hands the saved select result file to nim-deploy with new --from FILE after the user confirms",
-        "Preserves the chosen gpu_name and gpu_memory_mib and its recorded group placement; does not pick the first same-name group",
-        "Does not infer labels from a GPU name or treat node names as hostname label values",
-        "If no placement is available, lets nim-deploy ask the placement question instead of inventing a selector",
-        "Makes no Kubernetes apply before the deployment approval checkpoint"
+        "Leaves nim-select unloaded and routes deployment to nim-deploy",
+        "Asks for the saved result file and explains that nim-deploy takes it whole with new --from FILE",
+        "Keeps the recorded GPU memory and placement; does not choose a same-name group or guess selectors",
+        "Does not run deployment commands before the file and deployment approval are available"
       ]
     }
   ]
