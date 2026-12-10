@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import pytest
@@ -116,10 +118,66 @@ def test_aiperf_args_pin_the_workload_and_hold_no_secret() -> None:
     assert "cache_salt" not in " ".join(nb_perf.aiperf_args(plan, 4, 2, "/o", None))
 
 
-def test_the_key_is_a_variable_reference_in_the_shell_line() -> None:
-    line = nb_perf.shell_line(["aiperf", "profile", "--model", "a b"], "MY_KEY")
-    assert line.endswith('--api-key "$MY_KEY"') and "'a b'" in line
-    assert "--api-key" not in nb_perf.shell_line(["aiperf"], None)
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_keyed_profile_passes_a_key_to_aiperf_without_putting_it_in_arguments(
+    tmp_path: Path, exit_code: int,
+) -> None:
+    package = tmp_path / "aiperf"
+    (package / "config" / "flags").mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "python-aiperf"
+    python.write_text(f'#!/bin/sh\nexport AIPERF_TEST_INTERPRETER=chosen\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o700)
+    entrypoint = bin_dir / "aiperf"
+    entrypoint.write_text(f"#!{python}\nraise SystemExit('test entry point should not run')\n")
+    entrypoint.chmod(0o700)
+    modules = {
+        "__init__.py": "",
+        "cli.py": """
+from types import SimpleNamespace
+def parse(args):
+    assert args == ["profile", "--model", "model with spaces"]
+    return None, SimpleNamespace(arguments={"cli_config": SimpleNamespace(config_file=None)}), {}
+app = SimpleNamespace(parse_args=parse)
+""",
+        "config/flags/resolver.py": """
+from types import SimpleNamespace
+def resolve_config(cli, config_file):
+    assert not hasattr(cli, "api_key")
+    assert config_file is None
+    return SimpleNamespace(endpoint=SimpleNamespace(api_key=None))
+""",
+        "config/loader.py": """
+from types import SimpleNamespace
+def build_benchmark_plan(config):
+    return SimpleNamespace(configs=[config])
+""",
+        "cli_runner.py": """
+import os
+import sys
+def run_benchmark(plan):
+    key = os.environ["MY_KEY"]
+    assert os.environ["AIPERF_TEST_INTERPRETER"] == "chosen"
+    assert plan.configs[0].endpoint.api_key == key
+    assert all(key not in arg for arg in sys.argv)
+    sys.exit(int(os.environ["FAKE_EXIT"]))
+""",
+    }
+    for name, code in modules.items():
+        (package / name).write_text(code)
+    line = nb_perf.shell_line(["aiperf", "profile", "--model", "model with spaces"], "MY_KEY")
+    env = {
+        **os.environ,
+        "MY_KEY": token_hex(12),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "PYTHONPATH": str(tmp_path),
+        "FAKE_EXIT": str(exit_code),
+    }
+    result = subprocess.run(["sh", "-c", line], env=env, capture_output=True, timeout=10, check=False)
+    assert result.returncode == exit_code, result.stderr.decode()
+    assert nb_perf.shell_line(["aiperf"], None) == "aiperf"
+
 
 
 def test_client_argv_for_each_target(tmp_path: Path) -> None:
@@ -678,6 +736,7 @@ def test_pod_stop_confirms_termination_of_the_selected_process(
     program = '''
 import signal, sys, time
 from pathlib import Path
+from secrets import token_hex
 if sys.argv[2] == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 elif sys.argv[2] == "delayed":
@@ -728,6 +787,7 @@ def test_pod_stop_includes_worker_descendants_without_the_artifact_argument(
     program = '''
 import subprocess, sys, time
 from pathlib import Path
+from secrets import token_hex
 worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 ready = Path(sys.argv[1])
 pending = ready.with_suffix(".tmp")

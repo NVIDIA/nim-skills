@@ -275,6 +275,10 @@ def status_facts(state: dict[str, Any]) -> dict[str, Any]:
     forward = port_forward(state)
     if forward and state["state"] in ("wait_ready", "verify"):
         facts["port_forward"] = forward
+    if state["state"] == "done" and (state.get("record_outcome") or {}).get("result") == "ok":
+        endpoint_file = nd.run_dir(state["run_id"]) / nd.ENDPOINT_FILE
+        if endpoint_file.is_file():
+            facts["endpoint_file"] = str(endpoint_file)
     return facts
 
 

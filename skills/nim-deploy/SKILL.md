@@ -1,9 +1,10 @@
 ---
 name: nim-deploy
 description: >-
-  Deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs on GPU hosts or
-  Kubernetes with Docker, Helm or NIM Operator. Clean up or free GPUs from an approved
-  recorded deployment. nimdeploy.py records state and approvals; nd_state.py and nd_render.py
+  Modular tools to deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs
+  on GPU hosts or Kubernetes with Docker, Helm or NIM Operator. Clean up an approved
+  recorded deployment to free GPUs. nimdeploy.py handles state and approvals. Separate
+  programs render, validate and verify deployments. nd_state.py and nd_render.py
   handle inputs and checkpoints; nextstep.py prints commands. render_docker.py generates a
   Docker launch script for approved apply; render_k8s.py writes Helm or Operator files.
   validate.py, placement.py and imageinfo.py check inputs, GPU labels and image metadata.

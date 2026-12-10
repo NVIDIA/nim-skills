@@ -137,7 +137,9 @@ a live NIM, so any key such as `activeProfile`, `selected_profile`, `profile_id`
 ## To nim-benchmark
 
 `nimdeploy.py record RUN --result ok` writes `endpoint.json` in the run folder and prints its path
-as `facts.endpoint_file`. It is written only when `verify.py ready` and `verify.py smoke` both
+as `facts.endpoint_file`. If publication finished before the caller got the response,
+`nimdeploy.py status RUN` returns the same field for a completed run with a published file.
+The file is written only when `verify.py ready` and `verify.py smoke` both
 passed in this run and the run is recorded straight from verify; otherwise
 `facts.endpoint_file_skipped` says why. Moving the run to diagnose (for example to stop or roll it
 back) deletes the file. Starting a new readiness or smoke check also withdraws any existing
@@ -147,7 +149,7 @@ completed run requires a saved successful deployment result. Failed, rolled-back
 without a saved result return `recheck_unavailable` (exit 3). Start a new deployment before
 rechecking.
 
-If verification reports `run_update_failed` (exit 3), restore access to the run folder and
+If rendering or verification reports `run_update_failed` (exit 3), restore access to the run folder and
 check `status RUN` before restarting the check.
 
 Verification accepts an endpoint base URL without credentials, a query string, or a fragment.

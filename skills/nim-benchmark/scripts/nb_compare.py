@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""nb_compare: compare a run folder with a baseline run folder, and write the report.
+"""Helpers imported by nimbench.py to compare saved runs and format reports.
 
 A baseline is used only when its manifest matches: tool versions and image digests, mode,
 lengths, loads, repeats, seeds, test sets, items hash, temperature and token limit. A mismatch
@@ -10,7 +10,8 @@ is refused with the names of the fields that differ. Speed is compared per load 
 nim-tune rules (three repeats, under 2% is noise, overlapping repeat ranges are noise).
 Accuracy uses the paired difference on the same items and the three-way verdict
 pass, fail or inconclusive. The report holds numbers only: no prompts, no answers.
-Run it to print the key metrics: python3 scripts/nb_compare.py --metrics.
+The CLI prints key metric names: python3 scripts/nb_compare.py --metrics.
+Use nimbench.py compare to compare folders or write a report.
 Exit codes: 0 ok, 2 bad input. Never prompts. Stdlib only.
 """
 

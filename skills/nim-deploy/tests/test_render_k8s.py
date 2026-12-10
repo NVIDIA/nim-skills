@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import nd_common as nd
@@ -279,3 +282,31 @@ def test_cli_kind_must_match_the_run_target_and_bad_input_exits_2() -> None:
     make_run({**{k: v for k, v in BASE.items() if k != "run_id"}, "gpus": "all"}, target="helm")
     code, payload = run_cli("render_k8s.py", "--run", "run1", env=env)
     assert (code, payload["errors"][0]["code"]) == (2, "k8s_input")
+
+
+def test_delayed_renderer_cannot_overwrite_a_published_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inputs = {key: value for key, value in BASE.items() if key != "run_id"}
+    make_run(inputs, target="helm", state="render")
+    folder = nd.run_dir("run1")
+    endpoint = folder / nd.ENDPOINT_FILE
+    acquire = nd.nd_state.handoff_lock
+
+    @contextmanager
+    def lock_after_publication(run_id: str) -> Iterator[None]:
+        with acquire(run_id):
+            latest = nd.load_state(run_id)
+            latest["state"] = "done"
+            latest["record_outcome"] = {"result": "ok"}
+            nd.save_state(latest)
+            endpoint.write_text('{"result":"ok"}')
+            yield
+
+    monkeypatch.setattr(nd.nd_state, "handoff_lock", lock_after_publication)
+    with pytest.raises(SystemExit) as exc:
+        render_k8s.main(["--run", "run1", "--kind", "helm"])
+    payload = json.loads(capsys.readouterr().out)
+    assert (exc.value.code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "wrong_state")
+    assert nd.load_state("run1")["state"] == "done"
+    assert endpoint.is_file() and not (folder / "values.yaml").exists()

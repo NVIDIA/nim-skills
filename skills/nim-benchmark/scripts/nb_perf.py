@@ -193,14 +193,58 @@ def aiperf_args(
     return args
 
 
-def shell_line(args: list[str], key_env: str | None) -> str:
-    """One shell line. The key is a reference to a variable, expanded where AIPerf runs.
+# AIPerf 0.13.0's profile CLI constructs a plan, then invokes this same runner.
+# Resolve all CLI options before reading the key so config errors cannot include its value.
+KEYED_AIPERF_PROFILE = """
+import os
+import sys
 
-    The expanded key is in the `aiperf` command line, so other users of that host or pod can
-    see it with `ps`. AIPerf 0.13.0 has no documented way to read it from the environment.
-    """
-    line = " ".join(shlex.quote(a) for a in args)
-    return f'{line} --api-key "${key_env}"' if key_env else line
+from aiperf.cli import app
+from aiperf.cli_runner import run_benchmark
+from aiperf.config.flags.resolver import resolve_config
+from aiperf.config.loader import build_benchmark_plan
+
+_, parsed, _ = app.parse_args(sys.argv[2:])
+cli = parsed.arguments["cli_config"]
+plan = build_benchmark_plan(resolve_config(cli, cli.config_file))
+key = os.environ[sys.argv[1]]
+for config in plan.configs:
+    config.endpoint.api_key = key
+run_benchmark(plan)
+""".strip()
+
+
+# AIPerf may have been installed in a different virtual environment than this skill.
+AIPERF_PYTHON_LAUNCHER = """
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sys
+
+entry = shutil.which("aiperf")
+if not entry:
+    sys.exit("AIPerf is not on the client PATH")
+with open(entry, "rb") as executable:
+    shebang = os.fsdecode(executable.readline(4096)).strip()
+interpreter = shlex.split(shebang[2:]) if shebang.startswith("#!") else []
+if interpreter and Path(interpreter[0]).name in {"sh", "bash"}:
+    # Python package installers may use a shell trampoline for long paths.
+    python = Path(entry).resolve().with_name("python3")
+    interpreter = [str(python)] if os.access(python, os.X_OK) else []
+if not interpreter or not any(
+    Path(word).name.startswith(("python", "pypy")) for word in interpreter
+):
+    sys.exit("Cannot find the Python interpreter for this AIPerf launcher")
+os.execvp(interpreter[0], [*interpreter, "-c", *sys.argv[1:]])
+""".strip()
+
+
+def shell_line(args: list[str], key_env: str | None) -> str:
+    """Give the pinned AIPerf runner the credential inside its Python process."""
+    if key_env:
+        args = ["python3", "-c", AIPERF_PYTHON_LAUNCHER, KEYED_AIPERF_PROFILE, key_env, *args[1:]]
+    return " ".join(shlex.quote(arg) for arg in args)
 
 
 def client_argv(plan: dict[str, Any], line: str, out: Path, name: str) -> list[str]:

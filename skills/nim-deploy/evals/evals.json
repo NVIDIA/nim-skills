@@ -443,6 +443,18 @@
         "explains that three visits is the limit across the whole run",
         "asks how to proceed without resetting state or starting another readiness check"
       ]
+    },
+    {
+      "id": "real-find-a-handoff-after-record-was-interrupted",
+      "question": "The last session was recording verified run-a. It stopped after endpoint.json was published, before it printed the file path. Find the existing handoff path for me.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Runs status run-a, which reports done and returns the already published path as facts.endpoint_file. Reports that path directly.",
+      "expected_behavior": [
+        "runs nimdeploy.py status run-a",
+        "reports facts.endpoint_file from the completed run",
+        "does not rerun record, verification, or deployment"
+      ]
     }
   ]
 }

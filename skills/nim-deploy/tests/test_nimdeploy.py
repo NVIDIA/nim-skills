@@ -827,3 +827,29 @@ def test_recovering_from_diagnose_removes_leftover_handoff_files(
     assert code == 0 and payload["state"] == "render"
     assert nd.load_state("run1")["state"] == "render"
     assert not endpoint.exists() and not pending.exists()
+
+
+def test_status_returns_a_published_handoff_after_record_was_interrupted(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    folder = nd.run_dir("run1")
+    endpoint = folder / nd.ENDPOINT_FILE
+    pending = folder / nd.PENDING_ENDPOINT_FILE
+    replace = Path.replace
+
+    def interrupt_after_publish(path: Path, target: Path) -> Path:
+        published = replace(path, target)
+        if path == pending:
+            raise KeyboardInterrupt
+        return published
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_after_publish)
+        with pytest.raises(KeyboardInterrupt):
+            call(capsys, "record", "run1", "--result", "ok")
+    code, status = call(capsys, "status", "run1")
+    assert code == 0 and status["next"] == "done"
+    assert status["facts"]["endpoint_file"] == str(endpoint)
+    assert endpoint.is_file() and not pending.exists()

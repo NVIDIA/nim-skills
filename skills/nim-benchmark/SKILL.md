@@ -7,8 +7,8 @@ description: >-
   checks approval IDs, runs measurements and saves reports. nb_perf.py runs AIPerf locally,
   in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym.
   nb_common.py probes model APIs and client tools, hashes plans and masks credentials.
-  nb_stats.py computes ranges and verdicts; nb_compare.py compares saved runs and writes
-  reports. The optional bench_guard.py hook checks shell commands for direct benchmark
+  nb_stats.py computes ranges and verdicts. nimbench.py imports nb_compare.py to compare
+  saved runs and format reports. The nb_compare.py CLI prints metric names with --metrics. The optional bench_guard.py hook checks shell commands for direct benchmark
   tool use and credential values. Offline tests exercise each helper with mocks, fake
   subprocesses, local endpoint fixtures and saved JSON.
 license: CC-BY-4.0 AND Apache-2.0

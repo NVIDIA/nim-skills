@@ -73,9 +73,9 @@ For an endpoint that needs a key, `--api-key-env NAME` passes the name. The key 
 runs: from this host's environment for `docker` and `local`, from the pod's environment for
 `kubernetes`. The value of `NAME` is masked in every file and log the skill writes.
 
-Warning: the shell expands the key into AIPerf's command line (`--api-key "$NAME"`). Anyone who can
-list processes where AIPerf runs (this host, or the pod) can read it with `ps` while the run lasts.
-Use a short-lived key, or run AIPerf where no one else can list processes.
+For keyed runs, the client validates the workload using AIPerf's normal flag parser. It then reads
+the key inside the Python process and passes it to the benchmark runner without putting the value
+in process arguments or writing a credential file.
 
 ## Clean runs
 - Before each run the script deletes the old `profile_export_aiperf.json`, in the run folder and in
