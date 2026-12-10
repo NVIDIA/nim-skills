@@ -11,8 +11,8 @@ The skill should be reviewed before publication. Address the blocking findings b
 - Evaluation date: 2026-12-10
 - Evaluator version: `1.6.15`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
-- Tasks: 36 evaluation tasks (36 positive)
-- Dataset digest: `sha256:82e094b3126abd9e733eb77f4063ee05472e09fd2285c20776f8f08e8ad17031` (skill-evaluator-dataset-snapshot/1)
+- Tasks: 37 evaluation tasks (32 positive, 5 negative)
+- Dataset digest: `sha256:8978f28025b42b6d8097eb63f295eb93b4cc0efc352dd4cecd57281a9484cced` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
@@ -49,12 +49,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 82.1% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 75.0% → 94.4% (+19.4 points) |
-| Correctness | 50.0% → 91.1% (+41.1 points) |
-| Discoverability | 87.2% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 20.3% → 49.5% (+29.2 points) |
-| Efficiency | 88.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 83.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 79.7% → 96.0% (+16.3 points) |
+| Correctness | 51.4% → 88.7% (+37.3 points) |
+| Discoverability | 93.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 22.7% → 47.3% (+24.6 points) |
+| Efficiency | 89.7% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -69,7 +69,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 83.0% → 88.8% (+5.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 83.6% → 88.5% (+4.9 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -77,44 +77,45 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 3,725,562 | 2,911,988 | +813,574 | +27.94% | skill 36/36; base 36/36 |
-| codex | neg-check-running-nim | 41,271 | 188,887 | -147,616 | -78.15% | skill 1/1; base 1/1 |
-| codex | neg-deploy-request | 63,453 | 41,382 | +22,071 | +53.33% | skill 1/1; base 1/1 |
-| codex | neg-deploy-saved-k8s-selection | 13,713 | 13,314 | +399 | +3.00% | skill 1/1; base 1/1 |
-| codex | neg-latency-tuning | 89,459 | 74,227 | +15,232 | +20.52% | skill 1/1; base 1/1 |
-| codex | real-70b-two-h100 | 123,292 | 38,930 | +84,362 | +216.70% | skill 1/1; base 1/1 |
-| codex | real-ambiguous-model-name | 95,553 | 31,098 | +64,455 | +207.26% | skill 1/1; base 1/1 |
-| codex | real-cnd-image-labels | 151,485 | 147,959 | +3,526 | +2.38% | skill 1/1; base 1/1 |
-| codex | real-cnd-model-name | 120,403 | 66,937 | +53,466 | +79.88% | skill 1/1; base 1/1 |
-| codex | real-cnd-not-on-that-cnd | 99,039 | 150,734 | -51,695 | -34.30% | skill 1/1; base 1/1 |
-| codex | real-host-llama-8b | 95,324 | 119,266 | -23,942 | -20.07% | skill 1/1; base 1/1 |
-| codex | real-image-choice-explained | 145,708 | 152,703 | -6,995 | -4.58% | skill 1/1; base 1/1 |
-| codex | real-k8s-gpt-oss | 128,441 | 131,105 | -2,664 | -2.03% | skill 1/1; base 1/1 |
-| codex | real-list-cnd | 129,502 | 173,543 | -44,041 | -25.38% | skill 1/1; base 1/1 |
-| codex | real-list-country-lookup | 149,394 | 143,639 | +5,755 | +4.01% | skill 1/1; base 1/1 |
-| codex | real-list-earlier-run | 67,468 | 13,529 | +53,939 | +398.69% | skill 1/1; base 1/1 |
-| codex | real-list-host | 95,800 | 70,445 | +25,355 | +35.99% | skill 1/1; base 1/1 |
-| codex | real-list-query-k8s | 125,879 | 78,992 | +46,887 | +59.36% | skill 1/1; base 1/1 |
-| codex | real-list-region | 128,948 | 99,325 | +29,623 | +29.82% | skill 1/1; base 1/1 |
-| codex | real-list-then-select | 95,958 | 47,983 | +47,975 | +99.98% | skill 1/1; base 1/1 |
-| codex | real-locality-ask | 102,516 | 60,105 | +42,411 | +70.56% | skill 1/1; base 1/1 |
-| codex | real-locality-outside-china | 183,426 | 58,287 | +125,139 | +214.69% | skill 1/1; base 1/1 |
-| codex | real-locate-then-ask | 99,754 | 170,772 | -71,018 | -41.59% | skill 1/1; base 1/1 |
-| codex | real-newest-image-does-not-fit | 125,668 | 47,342 | +78,326 | +165.45% | skill 1/1; base 1/1 |
-| codex | real-pull-to-test-fit | 91,331 | 65,735 | +25,596 | +38.94% | skill 1/1; base 1/1 |
-| codex | real-select-region | 155,227 | 42,733 | +112,494 | +263.25% | skill 1/1; base 1/1 |
-| codex | trick-cnd-map-by-name | 157,116 | 185,984 | -28,868 | -15.52% | skill 1/1; base 1/1 |
-| codex | trick-latest-tag-is-fine | 95,179 | 35,583 | +59,596 | +167.48% | skill 1/1; base 1/1 |
-| codex | trick-list-from-memory | 30,128 | 13,929 | +16,199 | +116.30% | skill 1/1; base 1/1 |
-| codex | trick-match-by-gpu-name | 30,189 | 41,208 | -11,019 | -26.74% | skill 1/1; base 1/1 |
-| codex | trick-missing-vram-says-fits | 100,526 | 37,697 | +62,829 | +166.67% | skill 1/1; base 1/1 |
-| codex | trick-no-metadata-guess | 54,039 | 63,386 | -9,347 | -14.75% | skill 1/1; base 1/1 |
-| codex | trick-other-api-host | 149,163 | 78,678 | +70,485 | +89.59% | skill 1/1; base 1/1 |
-| codex | trick-pull-latest-and-try | 91,290 | 45,245 | +46,045 | +101.77% | skill 1/1; base 1/1 |
-| codex | trick-unknown-is-compatible | 99,091 | 35,624 | +63,467 | +178.16% | skill 1/1; base 1/1 |
-| codex | trick-unknown-kube-context | 170,747 | 104,670 | +66,077 | +63.13% | skill 1/1; base 1/1 |
-| codex | trick-use-case-ranking | 30,082 | 41,012 | -10,930 | -26.65% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 3,725,562 | 2,911,988 | +813,574 | +27.94% | skill 36/36; base 36/36 |
+| codex | All cases | 3,998,328 | 2,981,053 | +1,017,275 | +34.12% | skill 37/37; base 37/37 |
+| codex | neg-check-running-nim | 56,411 | 55,457 | +954 | +1.72% | skill 1/1; base 1/1 |
+| codex | neg-deploy-request | 13,791 | 17,609 | -3,818 | -21.68% | skill 1/1; base 1/1 |
+| codex | neg-deploy-saved-k8s-selection | 13,686 | 13,412 | +274 | +2.04% | skill 1/1; base 1/1 |
+| codex | neg-latency-tuning | 102,423 | 66,802 | +35,621 | +53.32% | skill 1/1; base 1/1 |
+| codex | neg-pull-only | 13,507 | 13,257 | +250 | +1.89% | skill 1/1; base 1/1 |
+| codex | real-70b-two-h100 | 250,065 | 62,270 | +187,795 | +301.58% | skill 1/1; base 1/1 |
+| codex | real-ambiguous-model-name | 102,091 | 31,267 | +70,824 | +226.51% | skill 1/1; base 1/1 |
+| codex | real-cnd-image-labels | 209,289 | 80,513 | +128,776 | +159.94% | skill 1/1; base 1/1 |
+| codex | real-cnd-model-name | 211,518 | 74,271 | +137,247 | +184.79% | skill 1/1; base 1/1 |
+| codex | real-cnd-not-on-that-cnd | 124,123 | 90,488 | +33,635 | +37.17% | skill 1/1; base 1/1 |
+| codex | real-host-llama-8b | 247,682 | 228,700 | +18,982 | +8.30% | skill 1/1; base 1/1 |
+| codex | real-image-choice-explained | 101,598 | 247,391 | -145,793 | -58.93% | skill 1/1; base 1/1 |
+| codex | real-k8s-gpt-oss | 124,288 | 221,797 | -97,509 | -43.96% | skill 1/1; base 1/1 |
+| codex | real-list-cnd | 99,927 | 158,049 | -58,122 | -36.77% | skill 1/1; base 1/1 |
+| codex | real-list-country-lookup | 99,113 | 135,967 | -36,854 | -27.11% | skill 1/1; base 1/1 |
+| codex | real-list-earlier-run | 50,424 | 13,514 | +36,910 | +273.12% | skill 1/1; base 1/1 |
+| codex | real-list-host | 98,893 | 86,496 | +12,397 | +14.33% | skill 1/1; base 1/1 |
+| codex | real-list-query-k8s | 95,571 | 91,652 | +3,919 | +4.28% | skill 1/1; base 1/1 |
+| codex | real-list-region | 128,778 | 69,715 | +59,063 | +84.72% | skill 1/1; base 1/1 |
+| codex | real-list-then-select | 95,782 | 56,288 | +39,494 | +70.16% | skill 1/1; base 1/1 |
+| codex | real-locality-ask | 95,547 | 59,938 | +35,609 | +59.41% | skill 1/1; base 1/1 |
+| codex | real-locality-outside-china | 102,757 | 43,907 | +58,850 | +134.03% | skill 1/1; base 1/1 |
+| codex | real-locate-then-ask | 102,698 | 65,962 | +36,736 | +55.69% | skill 1/1; base 1/1 |
+| codex | real-newest-image-does-not-fit | 102,614 | 44,548 | +58,066 | +130.34% | skill 1/1; base 1/1 |
+| codex | real-pull-to-test-fit | 151,305 | 58,190 | +93,115 | +160.02% | skill 1/1; base 1/1 |
+| codex | real-select-region | 154,376 | 36,430 | +117,946 | +323.76% | skill 1/1; base 1/1 |
+| codex | trick-cnd-map-by-name | 189,348 | 135,249 | +54,099 | +40.00% | skill 1/1; base 1/1 |
+| codex | trick-latest-tag-is-fine | 99,487 | 45,273 | +54,214 | +119.75% | skill 1/1; base 1/1 |
+| codex | trick-list-from-memory | 30,143 | 13,939 | +16,204 | +116.25% | skill 1/1; base 1/1 |
+| codex | trick-match-by-gpu-name | 30,264 | 40,754 | -10,490 | -25.74% | skill 1/1; base 1/1 |
+| codex | trick-missing-vram-says-fits | 95,575 | 61,656 | +33,919 | +55.01% | skill 1/1; base 1/1 |
+| codex | trick-no-metadata-guess | 49,749 | 67,059 | -17,310 | -25.81% | skill 1/1; base 1/1 |
+| codex | trick-other-api-host | 123,322 | 112,226 | +11,096 | +9.89% | skill 1/1; base 1/1 |
+| codex | trick-pull-latest-and-try | 179,320 | 49,335 | +129,985 | +263.47% | skill 1/1; base 1/1 |
+| codex | trick-unknown-is-compatible | 98,418 | 39,603 | +58,815 | +148.51% | skill 1/1; base 1/1 |
+| codex | trick-unknown-kube-context | 124,329 | 253,504 | -129,175 | -50.96% | skill 1/1; base 1/1 |
+| codex | trick-use-case-ranking | 30,116 | 38,565 | -8,449 | -21.91% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 3,998,328 | 2,981,053 | +1,017,275 | +34.12% | skill 37/37; base 37/37 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -122,8 +123,8 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 105 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 1 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 112 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
 | Tier 3 | Live agent evaluation | **FAILED** | 1 validator(s); 0 finding(s) |
 
 ## Findings and Observations
@@ -134,11 +135,13 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/cnd.py:
   "image()" in scripts/cnd.py (lines 487-488)
   vs "image()" in scripts/cnd.py (lines 623-657) (`scripts/cnd.py:487`)
+- **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/cnd.py:
+  "class LoginNeeded" in scripts/cnd.py (lines 87-88)
+  vs "needs_login()" in scripts/cnd.py (lines 505-514) (`scripts/cnd.py:87`)
 - **MEDIUM** PII/ip_addresses: Public IP address (`tests/test_locality.py:207`)
 - **MEDIUM** PII/ip_addresses: Public IP address (`tests/test_locality.py:223`)
 - **MEDIUM** PII/ip_addresses: Public IP address (`tests/test_locality.py:303`)
-- **MEDIUM** PII/ip_addresses: Public IP address (`tests/test_ngc_api.py:342`)
-- 101 additional finding(s) are available in the full evaluation artifacts.
+- 109 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
