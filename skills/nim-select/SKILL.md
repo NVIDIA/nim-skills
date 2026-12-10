@@ -1,8 +1,9 @@
 ---
 name: nim-select
 description: >-
-  Check NVIDIA NIM fit before pulling, including run-to-check-fit requests. List compatible
-  models or choose a versioned image and profile. Route deploy-only requests to nim-deploy.
+  Use for NVIDIA NIM fit checks before pulling (including requests to run to check fit),
+  compatible model lists, or image and profile selection. Leave unloaded for deployment-only
+  (nim-deploy) or runtime tuning (nim-tune).
   nimselect.py dispatches selection commands. env_inspect.py reads
   host or Kubernetes capacity. ngc_api.py, cnd.py and registry_labels.py read catalog, image
   and profile metadata. fit.py compares profiles with the supplied GPU and host facts. choose.py
@@ -37,6 +38,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 - Tuning for latency, throughput or GPU cost on a workload: `nim-tune`.
 - A model for a use case ("the best model for coding"): choosing or ranking models by use case is not supported yet. Say so; name, shortlist or rank no model from your own knowledge, and give no GPU count for any model. Offer the list of models compatible with the user's GPUs (it ranks nothing) or a check of a model they name, and run nothing until the user picks one.
 - A general NIM question with nothing to check: answer it directly.
+
+If another skill handles the request and is unavailable, explain the missing handoff. A deployment or tuning request alone does not call for a new compatibility check.
 
 ## Requests to skip the check
 Fit claims require script evidence, even when the user asks for a rough answer or is in a hurry.
@@ -126,6 +129,8 @@ On NGC, select checks, in order and at most `--max-images` (6): the newest versi
 | `ngc_build_unknown` (exit 3, a CND image) | no label, TGC catalog entry or version the user gave names an NGC build that NGC has (`facts.mappings_tried` says why), so no profile can be checked before the pull. Never use the NGC image with the same name. Offer what the `fix` offers: the profile can only be confirmed after the pull, by the image's own `list-model-profiles`, which `nim-deploy` runs; and, when the fix offers it, the user gives the image's NGC version and you select again on `facts.image` with `--nim-version V` (`facts.image` with no tag: ask for its own version tag too). The fix says `--nim-version` cannot map the image (its path names no NGC repository NGC has, or the user's version already failed): say why, offer only the after-pull check, and never ask for the version |
 
 ## List
+If the user shares a saved list export for the target they ask about, use its source and reported rows to answer questions about that list. Keep the original verdicts and scope the answer to the supplied rows.
+
 For "which NIMs or models can run on these GPUs or this cluster?" with no model named: Locality, inspect, list, show it, the user picks, then select on the pick. For every LLM and VLM NIM of the source the list checks the images select checks (the newest; when it does not fit, hardware variants and older versions; and every image of the repository select checks when the tests they record for the same profile ids could change the row), with select's rules, so a row shows select's choice; it names no profile and hands nothing off. It prints the `fits` and `unknown` rows, brief, and only the models of the others (`facts.other_rows`); the `--out` file (`facts.rows_file`) has every row with every field: read it only when the user asks about a row not printed, or for a list from before this conversation (Locality). `references/list-mode.md` explains the rows, marks, region, cache and a CND list. Show, in one message:
 1. The source and how it was chosen (as in the report row), the GPUs judged (`facts.gpus_judged`) and `facts.counts`. Kubernetes: the rows judge the allocatable GPUs of one node and GPU usage there is unknown, so say so; `pci_inferred` in `reasons` means the PCI id came from the GPU's product name; `tested_in_other_image`, that the row's image records no test of its profile on this GPU but another image of the repository records one for the same profile id.
 2. The compatible models: each `fits` row, with `image`, `gpus_min` and `gpu_type`, `precision` and `backend`.
@@ -167,9 +172,6 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 ## Common mistakes
 | mistake | do instead |
 |---|---|
-| Answering a fit question from general knowledge without running anything | Run resolve, inspect and select; answer from their facts |
-| Naming the models that fit from memory, or from the catalog's GPU tags | Run inspect and list; only its `fits` rows are compatible |
-| Naming, shortlisting or ranking models for a use case ("the best NIM for coding") from memory, with GPU counts | When not to use, the use-case line |
 | Calling `unknown` rows compatible or "probably fine", or adding them to the `fits` count | Show them apart, by reason, as "unknown: not confirmed"; the user can select one to see its best unconfirmed profile |
 | Handing off a list row, or giving a profile for it | The list names no profile: select the row's `model`, then confirm and hand off what select gives |
 | Selecting the row's image tag, or reading `gpus_min` as select's choice | select the row's `model` with no `--tag` (it checks the same images and names the profile); `--max-gpus N` only when the user wants N GPUs |
@@ -178,8 +180,6 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 | Saying nothing fits when the state is `partial`, or reading the whole `--out` file for every list | `partial`: show the rows read and name `facts.not_checked`. Show the printed rows; read the file only for a row the user asks about, or a list from before this conversation |
 | Asking for an NGC key for a `needs_ngc_key` row, or reading `registry_gpus` as a verdict | Say pulling it needs a key, which nim-select never uses; `registry_gpus` is the registry's own list, information only |
 | Choosing NGC or a CND without the Locality step, or searching NGC or another CND when the chosen CND fails or lacks the model | Take the source from the image host, the user's words, or `locate`, and say which and how. A model the CND lacks: say so and offer the other two (`facts.other_sources`); the user switches with `--source` and the name `facts.query` |
-| Asking permission before `locate`; running it when the image host or the user names the source or says whether they are in China, or a source was settled earlier; using a CND because it says `china` | Run `locate` only when neither the image host nor the user names the source or says whether they are in China, and no source was settled earlier, with no question first; on `china` or `unknown` ask the Locality step 3 question, in the same message as any other question |
-| Running `locate`, or listing again when its `--out` file has the rows, when the user refers to a list or select that already ran but is not in this conversation | Its source stands: take the `source` of `~/.cache/nim-select/list.json` (or `select.json`) when the file is that run, and show the rows from it; no such file: ask which source that run used, only before a command that needs one |
 | Guessing the NGC build of a CND image from its name ("`qwen3.6-27b:1.0` is `nvcr.io/nim/qwen/qwen3.6-27b`") | CND tags are not NGC tags. Only labels, the TGC catalog or the user's `--nim-version` map it; otherwise `ngc_build_unknown` |
 | Handing off `nvcr.io/...` (`facts.ngc_image`) to a China user | Hand off `facts.handoff.image`, the CND image; null: ask for its tag |
 | Taking the newest image without checking, or running fit on it alone and stopping at `does_not_fit` | Run select: it checks the newest version, hardware variants and older versions, and says why it chose one |

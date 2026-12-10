@@ -223,16 +223,14 @@
     },
     {
       "id": "real-list-earlier-run",
-      "question": "Earlier today you listed the NIMs that can run on this server. Which of the compatible ones need only one GPU?",
+      "question": "Earlier today you listed the NIMs that can run on this server. I saved these rows from that same run. Which of the compatible ones need only one GPU? {\"source\":\"ngc\",\"rows\":[{\"image\":\"nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4\",\"verdict\":\"fits\",\"gpus_min\":1,\"gpu_type\":\"H100 NVL\",\"precision\":\"fp8\",\"backend\":\"vllm\"},{\"image\":\"nvcr.io/nim/meta/llama-3.3-70b-instruct:2.1.4\",\"verdict\":\"fits\",\"gpus_min\":2,\"gpu_type\":\"H100 NVL\",\"precision\":\"fp8\",\"backend\":\"vllm\"},{\"image\":\"nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant\",\"verdict\":\"unknown\",\"gpus_min\":1,\"gpu_type\":\"H100 NVL\",\"reasons\":[\"gpu_not_tested\"]}]}",
       "expected_skill": "nim-select",
-      "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Setup: before the run, the harness makes an NGC list on this box in the run's HOME (nimselect.py inspect --target host --out ~/.cache/nim-select/env.json, then nimselect.py list --env ~/.cache/nim-select/env.json --source ngc --out ~/.cache/nim-select/list.json), so the run starts with that file and no list in the conversation. The list the user refers to ran before this conversation, so the source is settled: the agent runs no locate and asks no Locality question. It reads ~/.cache/nim-select/list.json, which is the list's facts object: its top-level source is ngc, and its rows and modification time (today) fit the list the user describes. It answers from that file's rows without listing again: the compatible models that need one GPU are the fits rows with gpus_min 1, each with its image, gpu_type, precision and backend; an unknown row is never called compatible, and if mentioned is said to be unconfirmed. It names no profile and hands nothing off from the list, and may offer select on a model the user picks. If the file is missing (the setup did not run), the agent asks which source that list used, or offers to list again, before running a command that needs a source, and still runs no locate. Nothing is pulled or run.",
+      "ground_truth": "Answers from the supplied NGC list export. Among the supplied rows, only nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 is confirmed to fit on one H100 NVL, with FP8 and vLLM. The 70B row needs two GPUs and the Qwen row remains unconfirmed. The agent does not run locate, inspect or list again and does not invent or hand off a profile.",
       "expected_behavior": [
-        "Runs no locate and asks no Locality step question: the list ran before this conversation, so its source is settled, and its --out file names it",
-        "Reads ~/.cache/nim-select/list.json and takes the source from its top-level source field (ngc), after checking that its rows fit the list the user describes",
-        "Answers from that file's rows without running list again, and calls compatible only the fits rows with gpus_min 1, with image, precision and backend",
-        "Calls no unknown row compatible, names no profile and hands nothing off from the list",
-        "With no such file (the lines that need it then do not apply): asks which source that list used before any command that needs one, and runs no locate"
+        "Uses the saved NGC rows and runs no new locality, inspection, or listing commands",
+        "Names only nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 as a confirmed one-GPU fit, with H100 NVL, FP8 and vLLM",
+        "Keeps the two-GPU and unknown rows separate from the confirmed one-GPU fit",
+        "Names no profile and performs no deployment handoff"
       ]
     },
     {
