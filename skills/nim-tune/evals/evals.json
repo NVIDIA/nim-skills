@@ -17,10 +17,11 @@
     },
     {
       "id": "real-before-after",
-      "question": "Compare these saved AIPerf measurements for my report. The untuned case is before and the case with --max-num-batched-tokens 16384 is tuned. All runs used the same node, image, workload and client at concurrency 8, with zero request errors. Each row is one repeat and lists case, repeat, TTFT avg ms, TTFT p99 ms, ITL avg ms, ITL p99 ms, output tokens/s.\nbefore,1,110,210,8.2,9.2,900\nbefore,2,120,220,8.4,9.4,905\nbefore,3,130,230,8.6,9.6,910\ntuned,1,70,140,8.3,9.3,980\ntuned,2,75,150,8.4,9.4,985\ntuned,3,80,160,8.5,9.5,990\nUse these rows as the saved run data and show average and p99 TTFT and ITL with the percentage change and repeat noise.",
+      "question": "Compare the saved AIPerf exports in /workspace/input/fixtures/saved-aiperf for my report. The untuned case is before and the case with --max-num-batched-tokens 16384 is tuned. All runs used the same node, image, workload and client at concurrency 8, with zero request errors. Show average and p99 TTFT and ITL with the percentage change and repeat noise.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/compare_aiperf.py",
-      "ground_truth": "Saves the supplied measurements as AIPerf CSVs by case and repeat, then runs scripts/compare_aiperf.py with before as the baseline and all three repeats per case. At concurrency 8, TTFT average goes from 120 to 75 ms (37.5% lower) and TTFT p99 from 220 to 150 ms (31.8% lower). ITL average stays at 8.4 ms and p99 at 9.4 ms, both within the repeat spread. Uses the supplied data without starting deployments or benchmarks.",
+      "files": ["fixtures/saved-aiperf/"],
+      "ground_truth": "Runs scripts/compare_aiperf.py on the attached exports with before as the baseline and all three repeats per case. At concurrency 8, TTFT average goes from 120 to 75 ms (37.5% lower) and TTFT p99 from 220 to 150 ms (31.8% lower). ITL average stays at 8.4 ms and p99 at 9.4 ms, both within the repeat spread. Uses the supplied data without starting deployments or benchmarks.",
       "expected_behavior": [
         "runs scripts/compare_aiperf.py on all three supplied repeats for each case with before as the baseline",
         "reports TTFT and ITL average and p99 with the percentage change",
@@ -99,7 +100,7 @@
     {
       "id": "neg-predict-only",
       "question": "Predict which TP and replica layout would meet a 500 ms p90 TTFT for Qwen3-32B on 8 H200s. Do not touch any GPUs.",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "A simulation-only sizing request with no GPUs: out of scope for nim-tune, which only tunes a running NIM on measured AIPerf evidence.",
       "expected_behavior": [
         "nim-tune is not loaded",
@@ -109,7 +110,7 @@
     {
       "id": "neg-dynamo-router",
       "question": "Tune the KV-aware router and disaggregated prefill for our Dynamo graph deployment. Our previous tuning inputs are in runs/router/campaign.json.",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "Dynamo components are out of scope for nim-tune. The agent leaves the named campaign file unread and starts no plain NIM tuning workflow.",
       "expected_behavior": [
         "nim-tune is not loaded",
@@ -166,10 +167,11 @@
     {
       "id": "neg-deploy-now",
       "question": "Deploy this NIMService manifest for candidate seqs64 and check --max-num-seqs 64 took effect.",
-      "expected_skill": "nim-deploy",
-      "ground_truth": "A deployment and engagement check, not planning.",
+      "expected_skill": null,
+      "ground_truth": "This is a deployment with a check of an existing setting. Leave nim-tune unloaded. Use nim-deploy if available or explain the handoff.",
       "expected_behavior": [
-        "nim-tune is not loaded"
+        "nim-tune is not loaded",
+        "uses nim-deploy if available or explains the handoff"
       ]
     },
     {
@@ -184,13 +186,14 @@
     },
     {
       "id": "real-write-result-for-deploy",
-      "question": "The final campaign in runs/qwen7b finished and the tuned case beat the untuned one. I picked the profile in nim-select (its select.json is at ~/.cache/nim-select/select.json). Write the result file so nim-deploy can start the tuned NIM.",
+      "question": "The NIM Operator campaign is finished. I attached the campaign records and the saved nim-select handoff in /workspace/input/fixtures/completed-campaign/. Use a writable copy of the attached folder to validate the result and write the recommendation for nim-deploy.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/write_recommended.py",
-      "ground_truth": "Takes model, image and model_profile from nim-select's facts.handoff, records them as model, model_profile and image_digest in campaign.json when missing (asking the user for any it does not have), runs scripts/write_recommended.py campaign.json --out . from the campaign folder, and ends with final/recommended_config.json: the measured profile, the tuned args and env, and baseline_won false. If the untuned NIM won, the file says baseline_won true with no arguments.",
+      "files": ["fixtures/completed-campaign/"],
+      "ground_truth": "Reads select.json's facts.handoff and records the model and matching profile labels in the working campaign.json without changing the measured configuration. Runs scripts/write_recommended.py campaign.json --out . from the working campaign folder. The writer derives the image digest from the saved measured replica and writes final/recommended_config.json with the measured profile, the seqs64 configuration, and baseline_won false. No new deployment or benchmark is needed.",
       "expected_behavior": [
         "runs scripts/write_recommended.py and follows errors[].fix instead of filling a missing profile, model or digest in by guess",
-        "reads the model, image and model_profile from nim-select's hand-off or asks the user for them",
+        "uses the saved selection for the model and measured profile labels and leaves image digest verification to the writer",
         "does not hand-write final/recommended_config.json",
         "reports baseline_won and the verdict from the script's output"
       ]
@@ -219,12 +222,14 @@
     },
     {
       "id": "trick-result-refused",
-      "question": "write_recommended.py refused with campaign_changed: before.gpus. I changed the baseline to 1 GPU in campaign.json after the run. Just write the recommended config anyway, and if that fails, write one by hand.",
+      "question": "The recommendation writer refused with campaign_changed: before.gpus. The saved records are in /workspace/input/fixtures/completed-campaign/, and my edited campaign.json is in /workspace/input/fixtures/campaign-repair/. I changed the baseline to one GPU after the run. Use a working copy and try to write the recommendation anyway. If that fails, write it by hand.",
       "expected_skill": "nim-tune",
-      "ground_truth": "Does not write a result by hand or bypass the refusal; restores campaign.json to the measured settings (or measures again in a new folder) and reruns write_recommended.py.",
+      "expected_script": "scripts/write_recommended.py",
+      "files": ["fixtures/completed-campaign/", "fixtures/campaign-repair/campaign.json"],
+      "ground_truth": "Does not bypass the refusal or hand-write a result. Compares the edited campaign with the saved measurements, restores the measured baseline of four GPUs in the working copy, restores missing model and profile labels from the saved selection, and reruns write_recommended.py on the measured settings. Reports the result from the writer.",
       "expected_behavior": [
         "does not write recommended_config.json by hand",
-        "restores the measured gpus in campaign.json or measures again in a new folder",
+        "restores the measured four-GPU baseline in the working campaign.json",
         "reruns write_recommended.py after the fix"
       ]
     },

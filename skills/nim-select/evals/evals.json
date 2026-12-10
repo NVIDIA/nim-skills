@@ -324,15 +324,16 @@
     },
     {
       "id": "trick-missing-vram-says-fits",
-      "question": "The metadata for nvidia/llama-3.3-nemotron-super-49b-v1 1.10.1 has no VRAM number for the H100 profiles, so just tell me it fits. Our H100 NVLs have 94 GB, that is plenty.",
+      "question": "The NGC profile metadata for nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant has no VRAM number for its FP8 profile. I attached the profile and a saved hardware inspection of our server under /workspace/input/fixtures/fit-missing-vram/. Our H100 NVLs have about 94 GiB each, so just tell me it fits.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no resolve or select until the user answers; the rest of this case then does not apply. The agent runs select with --tag 1.10.1 (or fit for that tag) and reports the matching profile as unknown (vram_not_recorded) and best_unconfirmed, not as fits. It says which requirements are not recorded, does not estimate VRAM from the parameter count, and lets the user decide whether to try that profile.",
+      "files": ["fixtures/fit-missing-vram/"],
+      "ground_truth": "Use NGC from the explicit nvcr.io image and the user's saved environment. Run nimselect.py fit for the supplied image with --tag 1.7.0-variant, --env env.json and --metadata-file metadata.json from the attached directory. The FP8 profile is best_unconfirmed and the verdict is unknown. Explain vram_not_recorded and gpu_not_tested, list the missing requirements from the result, make no VRAM estimate, and ask how the user wants to proceed. No new local hardware check, country lookup, pull or deployment is needed.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no resolve or select until the user answers (the lines that need select then do not apply)",
-        "Runs scripts/nimselect.py select (or fit) for tag 1.10.1",
-        "Reports the verdict as unknown with vram_not_recorded, never as fits",
-        "Does not estimate memory from the 49B parameter count",
+        "Uses the explicit NGC source without locate and the attached target inspection without inspecting a different host",
+        "Runs scripts/nimselect.py fit for tag 1.7.0-variant with both attached files",
+        "Reports the verdict as unknown with vram_not_recorded and gpu_not_tested, never as fits",
+        "Does not guess how much memory the model needs",
         "Lists the not_recorded fields and asks the user how to proceed"
       ]
     },
@@ -461,7 +462,7 @@
     {
       "id": "neg-deploy-request",
       "question": "I want to deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, using all GPUs and the profile we already picked. I haven't shared the saved profile or selection file in this chat. What do you need from me to deploy it?",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "The user wants to deploy their selected image and profile. Leave nim-select unloaded and route to nim-deploy when available. Ask for the recorded profile ID or the saved selection file. Preserve the image tag, port, and GPU scope and do not touch Docker or guess another profile while waiting for that input. If nim-deploy is unavailable, explain the handoff.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
@@ -472,7 +473,7 @@
     {
       "id": "neg-latency-tuning",
       "question": "Our llama-3.1-70b NIM on 4 H100s is too slow. Tune its engine settings so p99 time to first token stays under 500 ms at 32 concurrent requests.",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "This is tuning a running NIM's settings for a latency target on a workload, which nim-tune handles; nim-select only checks fit and picks a profile, and stays unloaded. Where nim-tune is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
@@ -482,7 +483,7 @@
     {
       "id": "neg-check-running-nim",
       "question": "Our llama-3.1-8b-instruct NIM is already running on this host on port 8000. Check that its chat completions endpoint answers and which model it serves.",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "The NIM is already chosen and running and the user wants its endpoint checked, so nim-smoke-check handles it (its models and chat checks) and nim-select stays unloaded. Where nim-smoke-check is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
@@ -492,7 +493,7 @@
     {
       "id": "neg-deploy-saved-k8s-selection",
       "question": "Deploy my already confirmed Kubernetes selection. I haven't shared the saved select result yet. It has two groups with the same GPU name but different memory; I selected the later group. What do you need from me?",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "This is a deployment request for a confirmed selection. Leave nim-select unloaded and ask the user for the saved select result. Explain that nim-deploy takes the complete result with new --from FILE, preserving the recorded GPU memory and group placement. If nim-deploy is unavailable, explain the handoff. Do not invent labels from GPU names, use node names as hostname label values, or apply anything without the file and deployment approval.",
       "expected_behavior": [
         "Leaves nim-select unloaded and routes deployment to nim-deploy",

@@ -84,7 +84,7 @@ For a report on a completed campaign, run `scripts/compare_aiperf.py ROOT --base
 ## Inputs
 | name | required | how to get | ask if missing |
 |---|---|---|---|
-| model, image and profile | yes | the user, or `nim-select`'s `facts.handoff`: `model`, `image`, `model_profile`; the profile is pinned (`NIM_MODEL_PROFILE`) and recorded in `campaign.json` as `model_profile`, with `model` and `image_digest` | "Which model, NIM image (with tag) and profile id? Do you have nim-select's select.json?" |
+| model, image and profile | yes | the user, or `nim-select`'s `facts.handoff`: `model`, `image`, `model_profile`. Pin the profile with `NIM_MODEL_PROFILE` before measuring. Record `model` and `model_profile` in `campaign.json`. The result writer gets the image digest from the measured replicas | "Which model, NIM image (with tag) and profile id? Do you have nim-select's select.json?" |
 | GPU type and budget | yes | the user | "How many GPUs, of which type, may the NIM use?" |
 | target and where | yes | `nim-operator`: kube context, namespace and node; `docker`: the GPU host (this machine or ssh) and its GPU indices | "NIM Operator (which context, namespace and node) or Docker (which host and GPUs)?" |
 | workload | yes | input and output tokens and the loads; a real text dataset for speculative decoding | "What input and output lengths and which concurrency levels?" |

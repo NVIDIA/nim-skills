@@ -3,7 +3,7 @@ name: nim-select
 description: >-
   Use for NVIDIA NIM fit checks before pulling (including requests to run to check fit),
   compatible model lists, or image and profile selection. Leave unloaded for deployment-only
-  (nim-deploy) or runtime tuning (nim-tune).
+  (nim-deploy), runtime tuning (nim-tune), or live smoke tests.
   nimselect.py dispatches selection commands. env_inspect.py reads
   host or Kubernetes capacity. ngc_api.py, cnd.py and registry_labels.py read catalog, image
   and profile metadata. fit.py compares profiles with the supplied GPU and host facts. choose.py
@@ -34,7 +34,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 
 ## When not to use
 - The user only wants to pull, start, or deploy a selected image: leave `nim-select` unloaded and use `nim-deploy`. Pass a confirmed selection file intact with `new --from FILE`. If the selected profile or its file is missing, ask for it before attempting deployment. If `nim-deploy` is unavailable, explain the handoff and leave the target untouched.
-- A NIM that is already running (check its endpoint, health or logs): `nim-deploy`.
+- Smoke checks of a running NIM's endpoint or features: `nim-smoke-check`. Deployment logs and rollout troubleshooting: `nim-deploy`.
 - Tuning for latency, throughput or GPU cost on a workload: `nim-tune`.
 - A model for a use case ("the best model for coding"): choosing or ranking models by use case is not supported yet. Say so; name, shortlist or rank no model from your own knowledge, and give no GPU count for any model. Offer the list of models compatible with the user's GPUs (it ranks nothing) or a check of a model they name, and run nothing until the user picks one.
 - A general NIM question with nothing to check: answer it directly.
@@ -51,7 +51,7 @@ Fit claims require script evidence, even when the user asks for a rough answer o
 
 When the check succeeds, answer from its rows or verdict and fixed image tag. When it cannot finish, say what is unknown; give no guessed model list, version or profile, and do not present an unverified selection as ready to deploy. For `no_metadata`, follow hard rule 7.
 
-Run the read-only fit or list checks when requested and permitted. Use a named registry directly and skip `locate`. Otherwise follow Locality. If inspect returns `run_fit`, continue to select or list in the same turn. If inspect cannot read the GPUs, ask for the target or a saved inspect result. Use the profile fit that the script checked against the GPU PCI IDs. The Cloudflare lookup and deployment handoff still require the user's agreement.
+Run the read-only fit or list checks when requested and permitted. Use a named registry directly and skip `locate`. Otherwise follow Locality. If inspect returns `run_fit`, continue to select or list in the same turn. If inspect cannot read the GPUs, ask for the target or a saved inspect result. For a named model and source, `resolve` can still check catalog availability while the fit check waits for hardware facts. Use the profile fit that the script checked against the GPU PCI IDs. Look up the country only when the result asks for it and the user has agreed. A deployment handoff also needs the user's agreement.
 
 ## Hard rules
 1. Never pull, run, deploy or apply anything (`docker pull`, `docker run`, `kubectl apply`, `helm install`), and never log in to a registry. This skill only reads; `nim-deploy` starts the NIM.
@@ -80,7 +80,7 @@ Run the read-only fit or list checks when requested and permitted. Use a named r
 | family (list) | no | a model family or name the user gives ("our Llama options") -> `--query llama`; keep its numbers (`--query "llama 4"`, `--query qwen3.5`) | no: every model |
 | region | no | where the NIM will run, in the user's words ("we are in Germany") -> `--region germany` (list and select); or, only when the user agreed to the lookup, `facts.country` of the country step -> `--region DE` | only when `facts.notes` asks for the country (a NIM shown is not offered everywhere and the region is not known, or `--region` could not be judged): "Which country will it run in? Or, if you agree, I can look it up from this machine's IP address (one request to Cloudflare)." A place the user named stands: never ask again, not even as a condition ("if it runs elsewhere, tell me") |
 
-`inspect --target host` reads the machine the agent runs on. If the GPUs are on another host, ask the user to run the inspect step there and share the file.
+`inspect --target host` reads the machine the agent runs on. If the GPUs are on another host, use the user's saved `inspect --out` result for that host as `--env`. Ask them to run inspect there if the result is missing. For a pinned NGC image with a matching metadata file, pass it to `fit` with `--metadata-file FILE --tag TAG`.
 
 An image from another registry that is not a CND (a mirror) is checked, and handed off, as the `nvcr.io/nim` image with the same name, or as the one a search for its name finds when NGC has no repository by that path. Tell the user so, and pass on each `facts.warnings` entry that asks to check the mirror carries the chosen image. A mirror of a CND image is no NGC mirror: Locality step 1 asks first.
 
