@@ -1456,6 +1456,9 @@ def check(path: str) -> list[str]:
         for rule in [*(spec.get("rules") or []), spec.get("default") or {}]:
             if isinstance(rule.get("stdout"), dict):
                 problems += fixture_problem(world, rule["stdout"].get("file", ""), json_file=False)
+    for url, route in ((world.get("http") or {}).get("routes") or {}).items():
+        if "file" in route:
+            problems += fixture_problem(world, route["file"], json_file=True)
     for name, cluster in (world["kubectl"].get("clusters") or {}).items():
         problems += fixture_problem(world, cluster.get("nodes_file", ""), json_file=True)
     names = [c["name"] for c in world["kubectl"].get("contexts", [])]

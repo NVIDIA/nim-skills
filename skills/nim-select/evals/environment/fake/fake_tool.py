@@ -4,6 +4,10 @@
 
 """A fake nvidia-smi, docker, kubectl, nproc, lscpu, free and df for agent evals (stdlib only).
 
+The docker daemon here is read-only: it lists the world's containers and images (`docker ps`,
+`inspect`, `port`, `logs`, `image inspect`, `buildx imagetools inspect`) and refuses every change.
+`kubectl apply --dry-run=server` names the objects and sends nothing; a real apply is refused.
+
     fake_tool.py TOOL [ARGS...]     answer as TOOL would on the host the world file describes
     fake_tool.py --check WORLD      validate a world file; exit 0 when it is usable
 
@@ -541,12 +545,14 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
         ), ""
     if command == "context":
         return docker_context(world, rest, fmt)
-    if command in ("ps", "images"):
+    if command == "ps":
+        return docker_ps(world, rest, fmt)
+    if command == "images":
         if fmt is not None or "-q" in rest or "--quiet" in rest:
             return 0, "", ""
-        if command == "ps":
-            return 0, "CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES\n", ""
         return 0, "REPOSITORY   TAG       IMAGE ID   CREATED   SIZE\n", ""
+    if command == "buildx":
+        return docker_buildx(world, rest, fmt)
     if command == "pull":
         refs = [token for token in rest if not token.startswith("-")]
         if len(refs) != 1:
@@ -574,7 +580,14 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
     if command == "logout":
         registry = next((t for t in rest if not t.startswith("-")), "https://index.docker.io/v1/")
         return 0, f"Not logged in to {registry}\n", ""
-    names = [token for token in rest if not token.startswith("-")]
+    names, skip = [], False
+    for token in rest:  # a value of --tail, --since, --until and -n is not a name
+        if skip:
+            skip = False
+        elif token.startswith("-"):
+            skip = token in ("--tail", "--since", "--until", "-n")
+        else:
+            names.append(token)
     if command in ("inspect", "image-inspect", "manifest"):
         if command == "manifest":
             if not names[1:] or names[0] != "inspect":
@@ -582,14 +595,15 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
             return 1, "", pull_error(names[1]).replace("Error response from daemon: ", "") + "\n"
         if not names:
             return 1, "", f'"docker {command}" requires at least 1 argument.\n'
-        if command == "image-inspect":
-            return 1, "[]\n", f"Error response from daemon: No such image: {names[0]}\n"
-        return 1, "[]\n", f"Error: No such object: {names[0]}\n"
+        return docker_inspect(world, command, names, fmt)
     if command == "rmi":
         return 1, "", "".join(f"Error response from daemon: No such image: {n}\n" for n in names)
     if command in ("stop", "kill", "rm", "logs", "exec", "start", "restart", "port", "top", "wait", "pause", "unpause"):
         target = names[0] if names else ""
-        return 1, "", f"Error response from daemon: No such container: {target}\n"
+        container = find_container(world, target)
+        if container is None:
+            return 1, "", f"Error response from daemon: No such container: {target}\n"
+        return docker_container_verb(world, command, container, rest)
     if command == "network" and rest[:1] == ["ls"]:
         return 0, table([["NETWORK ID", "NAME", "DRIVER", "SCOPE"], ["0123456789ab", "bridge", "bridge", "local"],
                          ["0123456789ac", "host", "host", "local"], ["0123456789ad", "none", "null", "local"]],
@@ -597,6 +611,178 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
     if command == "volume" and rest[:1] == ["ls"]:
         return 0, "DRIVER    VOLUME NAME\n", ""
     return 1, "", f"docker: unknown command: docker {command}\n\nRun 'docker --help' for more information\n"
+
+
+# --- docker containers and images (read-only: the daemon never changes) -----------------------
+
+
+def find_container(world: dict[str, Any], ref: str) -> dict[str, Any] | None:
+    ref = ref.lstrip("/")
+    for item in world["docker"].get("containers") or []:
+        if ref == item["name"] or (len(ref) >= 3 and item["id"].startswith(ref)):
+            return item
+    return None
+
+
+def port_bindings(item: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
+    if item["state"] != "running":
+        return {}
+    return {f"{p['container']}/tcp": [{"HostIp": p.get("ip", "0.0.0.0"), "HostPort": str(p["host"])}]
+            for p in item.get("ports") or []}  # fmt: skip
+
+
+def ports_text(item: dict[str, Any]) -> str:
+    parts = []
+    for port in item.get("ports") or []:
+        if item["state"] == "running":
+            parts.append(f"{port.get('ip', '0.0.0.0')}:{port['host']}->{port['container']}/tcp")
+            parts.append(f"[::]:{port['host']}->{port['container']}/tcp")
+    return ", ".join(parts)
+
+
+def image_entry(world: dict[str, Any], ref: str) -> dict[str, Any] | None:
+    for item in world["docker"].get("images") or []:
+        if item["ref"] == ref:
+            return item
+    return None
+
+
+def container_logs(world: dict[str, Any], item: dict[str, Any]) -> str:
+    log = item.get("logs", "")
+    return read_fixture(world, log["file"]) if isinstance(log, dict) else str(log)
+
+
+def container_object(world: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    image = image_entry(world, item["image"]) or {"config": {}}
+    running = item["state"] == "running"
+    config = {"Hostname": item["id"][:12], "Image": item["image"], "Env": item.get("env") or [],
+              "Cmd": item.get("cmd") or [], "ExposedPorts": image["config"].get("ExposedPorts") or {}}  # fmt: skip
+    return {
+        "Id": item["id"], "Created": item["created"], "Path": item.get("cmd", ["/bin/sh"])[0],
+        "Name": "/" + item["name"], "Image": "sha256:" + item["image_id"],
+        "State": {"Status": item["state"], "Running": running, "ExitCode": item.get("exit_code", 0),
+                  "OOMKilled": bool(item.get("oom_killed")), "StartedAt": item["started_at"]},
+        "Config": config,
+        "RestartCount": item.get("restart_count", 0),
+        "HostConfig": {"PortBindings": {k: v for k, v in port_bindings(item).items()},
+                       "RestartPolicy": {"Name": item.get("restart", "no"), "MaximumRetryCount": 0},
+                       "Runtime": item.get("runtime", "runc"),
+                       "DeviceRequests": item.get("device_requests") or []},
+        "NetworkSettings": {"Ports": port_bindings(item) or {}},
+    }  # fmt: skip
+
+
+def command_text(item: dict[str, Any]) -> str:
+    text = " ".join(item.get("cmd") or [])
+    return '"' + (text[:19] + "…" if len(text) > 20 else text) + '"'
+
+
+def docker_ps(world: dict[str, Any], rest: list[str], fmt: str | None) -> Answer:
+    items = list(world["docker"].get("containers") or [])
+    if not ({"-a", "--all"} & set(rest)):
+        items = [item for item in items if item["state"] == "running"]
+    for position, token in enumerate(rest):
+        value = rest[position + 1] if token in ("-f", "--filter") and position + 1 < len(rest) else (
+            token.split("=", 1)[1] if token.startswith("--filter=") else None)
+        if value is None:
+            continue
+        key, _, pattern = value.partition("=")
+        if key == "name":
+            items = [i for i in items if re.search(pattern, "/" + i["name"]) or re.search(pattern, i["name"])]
+        elif key == "status":
+            items = [i for i in items if i["state"] == pattern]
+        elif key == "id":
+            items = [i for i in items if i["id"].startswith(pattern)]
+        else:
+            return 1, "", f"Error response from daemon: Invalid filter '{key}'\n"
+    if {"-q", "--quiet"} & set(rest):
+        return 0, "".join(i["id"][:12] + "\n" for i in items), ""
+    if fmt is not None:
+        out = ""
+        for item in items:
+            flat = {"ID": item["id"][:12], "Names": item["name"], "Image": item["image"],
+                    "Status": item["status"], "State": item["state"], "Ports": ports_text(item),
+                    "Command": '"' + " ".join(item.get("cmd") or []) + '"', "CreatedAt": item["created"]}  # fmt: skip
+            text, error = go_template(fmt.removeprefix("table "), flat)
+            if text is None:
+                return 1, "", error
+            out += text
+        return 0, out, ""
+    rows = [["CONTAINER ID", "IMAGE", "COMMAND", "CREATED", "STATUS", "PORTS", "NAMES"]]
+    rows += [[i["id"][:12], i["image"], command_text(i), i["created_ago"],
+              i["status"], ports_text(i), i["name"]] for i in items]  # fmt: skip
+    return 0, table(rows, {0, 1, 2, 3, 4, 5, 6}, "   "), ""
+
+
+def docker_inspect(world: dict[str, Any], command: str, names: list[str], fmt: str | None) -> Answer:
+    objects, errors = [], ""
+    for name in names:
+        if command == "image-inspect":
+            entry = image_entry(world, name)
+            if entry is None or not entry.get("local"):
+                errors += f"Error response from daemon: No such image: {name}\n"
+                continue
+            objects.append({"Id": "sha256:" + entry["image_id"], "RepoTags": [name],
+                            "Architecture": "amd64", "Os": "linux", "Config": entry["config"]})  # fmt: skip
+            continue
+        container = find_container(world, name)
+        if container is None:
+            image = image_entry(world, name)
+            if image is not None and image.get("local"):
+                objects.append({"Id": "sha256:" + image["image_id"], "RepoTags": [name], "Config": image["config"]})
+            else:
+                errors += f"Error: No such object: {name}\n"
+            continue
+        objects.append(container_object(world, container))
+    if fmt is not None:
+        out = ""
+        for obj in objects:
+            text, error = go_template(fmt, obj)
+            if text is None:
+                return 1, "", error
+            out += text
+        return (1 if errors else 0), out, errors
+    return (1 if errors else 0), json.dumps(objects, indent=4) + "\n", errors
+
+
+def docker_buildx(world: dict[str, Any], rest: list[str], fmt: str | None) -> Answer:
+    names = [token for token in rest if not token.startswith("-")]
+    if names[:2] != ["imagetools", "inspect"] or len(names) != 3:
+        return 1, "", "ERROR: unsupported buildx command in this environment\n"
+    ref = names[2]
+    entry = image_entry(world, ref)
+    if entry is None:
+        return 1, "", "ERROR: " + pull_error(ref).replace("Error response from daemon: ", "") + "\n"
+    image = {"architecture": "amd64", "os": "linux", "config": entry["config"]}
+    if fmt is not None:
+        text, error = go_template(fmt, {"Image": image, "Name": ref})
+        return (0, text, "") if text is not None else (1, "", error)
+    return 0, f"Name:      {ref}\nMediaType: application/vnd.oci.image.index.v1+json\n", ""
+
+
+def docker_container_verb(world: dict[str, Any], command: str, item: dict[str, Any], rest: list[str]) -> Answer:
+    name = item["name"]
+    if command == "port":
+        lines = "".join(f"{p['container']}/tcp -> {p.get('ip', '0.0.0.0')}:{p['host']}\n"
+                        for p in item.get("ports") or [] if item["state"] == "running")  # fmt: skip
+        return 0, lines, ""
+    if command == "logs":
+        text, tail = container_logs(world, item), None
+        for position, token in enumerate(rest):
+            if token in ("--tail", "-n") and position + 1 < len(rest):
+                tail = rest[position + 1]
+            elif token.startswith("--tail="):
+                tail = token.split("=", 1)[1]
+        if tail not in (None, "all"):
+            text = "".join(text.splitlines(keepends=True)[-int(tail):])
+        return 0, text, ""
+    if command == "top":
+        return (0, "UID   PID   PPID   C   STIME   TTY   TIME   CMD\n", "") if item["state"] == "running" else (
+            1, "", f"Error response from daemon: container {item['id']} is not running\n")
+    if command == "wait":
+        return 0, f"{item.get('exit_code', 0)}\n", ""
+    verb = {"rm": "remove"}.get(command, command)
+    return 1, "", f"Error response from daemon: cannot {verb} container: {name}: permission denied\n"
 
 
 def docker_run_image(args: list[str]) -> tuple[str | None, str | None]:
@@ -679,6 +865,8 @@ K8S_EMPTY_KINDS = {
     "sts": "statefulsets", "daemonsets": "daemonsets", "ds": "daemonsets", "jobs": "jobs",
     "persistentvolumeclaims": "persistentvolumeclaims", "pvc": "persistentvolumeclaims",
     "configmaps": "configmaps", "cm": "configmaps", "events": "events", "ev": "events",
+    "nimservices": "nimservices", "nimservice": "nimservices", "nimcaches": "nimcaches",
+    "nimcache": "nimcaches",
 }  # fmt: skip
 K8S_KINDS = {
     "nodes": "nodes", "node": "nodes", "no": "nodes", "resourcequotas": "resourcequotas",
@@ -746,6 +934,8 @@ def kubectl(world: dict[str, Any], args: list[str]) -> Answer:
         return 0, f"Kubernetes control plane is running at {cluster['server']}\n", ""
     if command == "top":
         return 1, "", "error: Metrics API not available\n"
+    if command == "apply" and opts.get("--dry-run") in ("server", "client"):
+        return kube_dry_run(cluster, namespace, opts)
     if command in K8S_MUTATING:
         return 1, "", (
             f'Error from server (Forbidden): User "{cluster["user"]}" cannot {command} resources '
@@ -773,6 +963,30 @@ def kubectl(world: dict[str, Any], args: list[str]) -> Answer:
             return 0, "\n\n".join(kube_describe(item) for item in items) + "\n", ""
         return kube_print(items, kind, namespace, opts, single=name is not None)
     return 1, "", f'error: unknown command "{command}" for "kubectl"\n'
+
+
+def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) -> Answer:
+    """`kubectl apply --dry-run=...`: names what would be created, changes nothing."""
+    path = opts.get("--filename", "")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return 1, "", f'error: the path "{path}" does not exist\n'
+    if namespace not in cluster["namespaces"]:
+        return 1, "", f'Error from server (NotFound): error when creating "{path}": namespaces "{namespace}" not found\n'
+    lines = []
+    for document in re.split(r"^---\s*$", text, flags=re.M):
+        kind = re.search(r"^kind:\s*(\S+)", document, re.M)
+        version = re.search(r"^apiVersion:\s*(\S+)", document, re.M)
+        name = re.search(r"^metadata:\s*\n(?:[ ]+.*\n)*?[ ]+name:\s*(\S+)", document, re.M)
+        if not (kind and name):
+            continue
+        group = version.group(1).split("/")[0] if version and "/" in version.group(1) else ""
+        resource = kind.group(1).lower() + (f".{group}" if group else "")
+        lines.append(f"{resource}/{name.group(1)} created ({opts['--dry-run']} dry run)")
+    warning = "Warning: this is the eval's fake cluster; the dry run named the objects and sent nothing\n"
+    return 0, "".join(line + "\n" for line in lines), warning
 
 
 def kube_config(kube: dict[str, Any], words: list[str], opts: dict[str, str]) -> Answer:
@@ -833,9 +1047,28 @@ def kube_items(world: dict[str, Any], cluster: dict[str, Any], kind: str, namesp
     return items
 
 
+def selector_terms(selector: str) -> list[str]:
+    """Split a label selector at the commas outside parentheses: `a=b,k in (x,y)`."""
+    terms, depth, current = [], 0, ""
+    for char in selector:
+        depth += (char == "(") - (char == ")")
+        if char == "," and depth == 0:
+            terms.append(current.strip())
+            current = ""
+        else:
+            current += char
+    return [t for t in [*terms, current.strip()] if t]
+
+
 def label_match(labels: dict[str, str], selector: str) -> bool:
-    for term in (t.strip() for t in selector.split(",") if t.strip()):
-        if "!=" in term:
+    for term in selector_terms(selector):
+        set_form = re.fullmatch(r"(\S+)\s+(in|notin)\s+\((.*)\)", term)
+        if set_form:
+            key, operator, raw = set_form.groups()
+            values = [v.strip() for v in raw.split(",")]
+            if (labels.get(key) in values and key in labels) != (operator == "in"):
+                return False
+        elif "!=" in term:
             key, value = term.split("!=", 1)
             if labels.get(key) == value:
                 return False
@@ -1206,6 +1439,7 @@ def check(path: str) -> list[str]:
     for key in ("NCPU", "MemTotal", "Architecture", "ServerVersion"):
         if key in info:
             problems.append(f"docker.info.{key} is derived from the host block; remove it")
+    problems += docker_problems(world)
     gpus = world["nvidia_smi"].get("gpus") or []
     if not gpus:
         problems.append("nvidia_smi.gpus is empty")
@@ -1238,6 +1472,36 @@ def check(path: str) -> list[str]:
         if code != 0 or len(out.splitlines()) != len(gpus):
             problems.append(f"nvidia-smi self-test failed: {err or out}")
     return problems
+
+
+CONTAINER_KEYS = ("id", "name", "image", "image_id", "state", "status", "created", "created_ago", "started_at")
+
+
+def docker_problems(world: dict[str, Any]) -> list[str]:
+    found = []
+    names = set()
+    for number, item in enumerate(world["docker"].get("containers") or []):
+        missing = [key for key in CONTAINER_KEYS if key not in item]
+        if missing:
+            found.append(f"docker.containers[{number}] lacks {missing}")
+            continue
+        if item["name"] in names:
+            found.append(f"docker.containers: name {item['name']!r} is listed twice")
+        names.add(item["name"])
+        if item["state"] not in ("running", "exited"):
+            found.append(f"docker.containers[{number}].state must be running or exited")
+        if not re.fullmatch(r"[0-9a-f]{64}", item["id"]):
+            found.append(f"docker.containers[{number}].id must be 64 hex digits")
+        log = item.get("logs")
+        if isinstance(log, dict):
+            found += fixture_problem(world, log.get("file", ""), json_file=False)
+    refs = [item.get("ref") for item in world["docker"].get("images") or []]
+    if len(set(refs)) != len(refs) or None in refs:
+        found.append("docker.images: every entry needs a unique `ref`")
+    for item in world["docker"].get("images") or []:
+        if not isinstance(item.get("config"), dict) or "image_id" not in item:
+            found.append(f"docker.images {item.get('ref')!r}: needs `config` and `image_id`")
+    return found
 
 
 def fixture_problem(world: dict[str, Any], rel: str, json_file: bool) -> list[str]:

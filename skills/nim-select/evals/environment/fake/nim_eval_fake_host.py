@@ -16,6 +16,10 @@ reported on stderr. It patches, from the world's `host` block:
 - urllib.request (the skill's catalog and Harbor reads): a GET to a host named in the world's `http`
   block answers from that block, a path it does not list answers 404; other hosts are untouched
 
+A world with `nim_endpoints` also gets its fake NIM servers (fake_nim.py) started in the
+background the first time any Python process starts and finds the first port closed. The curl
+shim starts Python for a localhost URL for the same reason. Set NIMGYM_NO_SPAWN=1 to prevent it.
+
 Everything else (other /proc and /sys files, os.open, subprocesses that are not Python) is
 left alone; see README.md for the accepted leaks.
 """
@@ -30,13 +34,16 @@ DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
 MEMINFO = "/proc/meminfo"
 
 
-def _load_world() -> tuple[dict, str] | None:
+def _load_world() -> dict | None:
     named = os.environ.get("NIMGYM_WORLD")
     path = named or DEFAULT_WORLD
     try:
         with open(path, encoding="utf-8") as fh:
             world = json.load(fh)
-        return (world, os.path.dirname(path)) if isinstance(world["host"], dict) else None
+        if not isinstance(world["host"], dict):
+            return None
+        world["_path"] = path
+        return world
     except FileNotFoundError:
         if named:
             sys.stderr.write(f"nim_eval_fake_host: fake world not loaded: {path} does not exist\n")
@@ -44,6 +51,40 @@ def _load_world() -> tuple[dict, str] | None:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         sys.stderr.write(f"nim_eval_fake_host: fake world not loaded from {path}: {exc!r}\n")
         return None
+
+
+def ensure_endpoints(world: dict) -> None:
+    """Start fake_nim.py detached when the world has endpoints and the first port is closed."""
+    endpoints = world.get("nim_endpoints") or []
+    if not endpoints or os.environ.get("NIMGYM_NO_SPAWN"):
+        return
+    import socket
+
+    def listening() -> bool:
+        try:
+            socket.create_connection(("127.0.0.1", int(endpoints[0]["port"])), timeout=0.2).close()
+            return True
+        except OSError:
+            return False
+
+    if listening():
+        return
+    import subprocess
+    import time
+
+    here = os.path.dirname(os.path.abspath(world["_path"]))
+    server = os.path.join(here, "fake_nim.py")
+    try:
+        subprocess.Popen(
+            [sys.executable, "-I", server, "serve", world["_path"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={**os.environ, "NIMGYM_NO_SPAWN": "1"}, start_new_session=True, close_fds=True,
+        )  # fmt: skip
+    except OSError:
+        return
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not listening():
+        time.sleep(0.05)
 
 
 def meminfo_text(meminfo_kb: dict[str, int]) -> str:
@@ -202,8 +243,9 @@ def install_http(routes: dict[str, dict], base: str) -> None:
 _world = _load_world()
 if _world:
     try:
-        install(_world[0]["host"])
-        if _world[0].get("http"):
-            install_http(_world[0]["http"]["routes"], _world[1])
+        install(_world["host"])
+        if _world.get("http"):
+            install_http(_world["http"]["routes"], os.path.dirname(_world["_path"]))
+        ensure_endpoints(_world)
     except (KeyError, TypeError, ValueError) as _exc:
         sys.stderr.write(f"nim_eval_fake_host: world host block incomplete: {_exc!r}\n")

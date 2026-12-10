@@ -27,9 +27,12 @@ node capacity agree with each other everywhere. UUIDs and serials are synthetic
   during the image build.
 - `world.json`: the host. `fixtures/`: data the world refers to.
 - `../seed/list.json`: a real `list --source ngc` output for this host, installed as
-  `/root/.cache/nim-select/list.json` (the file the "earlier run" case reads). Refresh it by
-  running `inspect` and `list --out` against the fake host and replacing `cache.path` with
-  `/root/.cache/nim-select/ngc-cache.json`.
+  `/root/.cache/nim-select/list.json` (the file the "earlier run" case reads), cut to 32 of its 161
+  rows: every `fits` row (10 of them need one GPU, the case's answer), the two `unknown` rows its
+  note names, four more `unknown` rows that need one GPU (never to be called compatible), four
+  `does_not_fit` and three `no_metadata`; `counts` matches the rows kept. Refresh it by running
+  `inspect` and `list --out` against the fake host, replacing `cache.path` with
+  `/root/.cache/nim-select/ngc-cache.json`, and cutting the rows the same way.
 - `nim_eval_fake_host.py` and `nim_eval_fake_host.pth`: patch Python's view of CPUs, memory
   and disk (see below).
 - `tests/`: `pytest skills/nim-select/evals/environment/fake/tests` from the repository root.
@@ -105,3 +108,12 @@ The fake covers the tools above and Python's own calls. These still show the rea
    `default` rule.
 4. Run `python3 fake_tool.py --check <world>` and the tests, then point `NIMGYM_WORLD` at it
    (in the Dockerfile `ENV`).
+
+## Shared with the other skills
+
+`fake_tool.py`, `nim_eval_fake_host.py`, `nim_eval_fake_host.pth`, `fake_nim.py` (where present)
+and `tests/test_shared_copies.py` are one fake host kept in nim-select, nim-deploy and
+nim-smoke-check: each skill folder must stand alone, and its eval image is built from that folder
+only. Only `world.json`, `fixtures/` and the seeded files differ per skill. Change a shared file in
+one skill, copy it to the others, and run the tests: `test_shared_copies.py` fails while a copy
+differs (it skips when the other skills are not in the checkout).

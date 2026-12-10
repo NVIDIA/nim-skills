@@ -78,3 +78,12 @@ nim-smoke-check environment; see its README.
 - The file `nim-select/select-llama-demo.json`, which the seeded docker run records as its source,
   is not shipped.
 - Python is told 256 CPUs: pass a size to `ProcessPoolExecutor` and `Pool`.
+
+## Shared with the other skills
+
+`fake_tool.py`, `nim_eval_fake_host.py`, `nim_eval_fake_host.pth`, `fake_nim.py` (where present)
+and `tests/test_shared_copies.py` are one fake host kept in nim-select, nim-deploy and
+nim-smoke-check: each skill folder must stand alone, and its eval image is built from that folder
+only. Only `world.json`, `fixtures/` and the seeded files differ per skill. Change a shared file in
+one skill, copy it to the others, and run the tests: `test_shared_copies.py` fails while a copy
+differs (it skips when the other skills are not in the checkout).
