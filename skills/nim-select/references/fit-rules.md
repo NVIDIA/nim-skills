@@ -238,17 +238,7 @@ this image's NGC metadata records no test of it on this GPU. With none, `alterna
 user who takes it gets a select of that profile alone (`--tag` of its image, `--profile`), on the
 GPU type the first select chose, whose hand-off is `fits` for rule 1 and `unknown` for rule 2
 (The alternative profile, below).
-On 2026-11-19, on a DGX Spark (GB10, `2e12:10de`), nemotron-3.5-lightning-30b-a3b:2.1.6 records
-the GB10 as tested only for its bf16 profile `aa2e5b4037ab...`; of its GPU-agnostic 1-GPU nvfp4
-profiles, `920207996e4e...` records no tested GPU and `15766f03e594...` only the B200 (`2901:10de`).
-2.1.5 and 2.1.4 list the GB10 as tested for both ids, so select counts both as `tested` in 2.1.6
-(GPU match), takes 2.1.6, the newest image that fits, and recommends `920207996e4e...` (without
-LoRA it ranks first; `15766f03e594...` supports LoRA), with the why line "Tested on this GPU
-(2e12:10de) in 2.1.5 (same profile id); this image's metadata records no test". The bf16 profile
-stays a fit below them, and nothing is faster than nvfp4: no alternative. `--tag 2.1.6` and `fit`
-read 2.1.5 and 2.1.4 for their records too, and give the same. Only with `--max-images 1` is 2.1.6
-read alone: select then recommends the bf16 profile and names its own `920207996e4e...` as the
-alternative, unconfirmed.
+In the DGX Spark example under [GPU match](#1-gpu-match-tier), allowing the older records makes NVFP4 a confirmed fit, so there is no faster alternative. With `--max-images 1`, select can only confirm the BF16 profile and offers the untested NVFP4 profile as unconfirmed.
 
 ## Environment conditions
 | condition | meaning | what to do |
@@ -297,14 +287,7 @@ check open that the first one's leaves closed (its `reasons` are among the first
 as `pci_inferred` and `tested_in_other_image` aside): it then confirms more, so it is taken. A
 build for this GPU that records no VRAM need does not replace an earlier image that records one.
 Else the first `does_not_fit`.
-An `unknown` ranks above `does_not_fit` whatever the reasons, so an older build whose metadata
-records less (no VRAM need: `vram_not_recorded`; CPU architectures not listed:
-`arch_not_recorded`) is taken over a newer image whose own records rule it out
-(`not_enough_gpus`, `vram_too_small`, `cpu_arch_unsupported`); `images_considered` and the
-reason show both, and the user decides. On 2026-11-11, on one L40S, the L40S profiles of
-qwen3.8-27b:2.1.4-variant need more GPUs, and 2.1.1-variant, whose 1-GPU profile records no
-VRAM, is `unknown`; on GB10 (arm64), llama-3.1-nemotron-nano-vl-8b-v1:1.3.1 is amd64 only, and
-1.3.0, whose CPU architectures NGC does not show, is `unknown`.
+An older `unknown` beats a newer `does_not_fit`. For example, undocumented VRAM leaves the older image unconfirmed while a recorded shortfall rules the newer image out. Report both outcomes so the user can decide.
 `image_choice.reason` says why in one sentence, with the checks each unknown image left open
 (`images_considered[].reasons`). No candidate with published metadata: exit 3 `no_metadata`. Every
 candidate's metadata failed: exit 4 with that error. `ngc_unreachable` stops the command (exit 4)
@@ -346,19 +329,7 @@ test of the same id recorded in another image of the repository (GPU match) chan
 hand-off still names the image select chose, with that id.
 
 ## The alternative profile (`facts.alternative`)
-With a `fits` verdict, select can also name `facts.alternative`: a profile whose precision is
-faster than that of the recommended profile and of the other profiles that fit in the chosen image
-(`throughput`, the default; `accuracy`: more accurate), on the same GPU type, for the user to
-choose (Ranking, The alternative, above). Its `confirmed` says which kind it
-is:
-- `confirmed` true: it fits (built for or tested on this GPU, by that image's own records) in
-  another image select checked: `image`, with its version tag, and `kind` (`older`, `variant`) as
-  `facts.images_considered` names it. Its `offer` says how that image stands to the chosen one:
-  older or newer (by version, in one repository), or a hardware variant. Select still recommends
-  the image it chose (the first that fits, in the order it checks them).
-- `confirmed` false: a profile of the chosen image that passed every check except one: no test of
-  it on this GPU is recorded, in this image's NGC metadata or in another image of its repository
-  that select checks (`gpu_not_tested`). So it is `unknown`, never `fits`.
+See [the alternative ranking rules](#the-alternative) for how the profile is chosen. A confirmed alternative fits only in its own image. An unconfirmed alternative stays `unknown`, with `gpu_not_tested`.
 
 A note in `facts.notes` says how to offer it and the select to run on a yes. `facts.alternative`
 null: offer no other profile this way. With more than one GPU type, no profile of a hardware

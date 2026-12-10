@@ -29,11 +29,7 @@ can be slow or blocked from outside China: a CND that does not answer in time is
 a login, which nim-select never does: `cnd_unreachable` with a fix that starts "Do not retry".
 
 ## Location check: `nimselect.py locate`
-When neither the image host nor the user names the source or says whether they are in China, and no
-source was settled earlier in the conversation, the agent runs it straight away, with no question
-first, then confirms the source with the user (SKILL.md, Locality step 3). It checks the machine the
-agent runs on, which may not be where the GPUs are; when they are elsewhere (Kubernetes or another
-host), the agent says so when it reports the source. It reads:
+Follow the source and messaging rules in SKILL.md's Locality section. The command reads:
 - the timezone: `TZ`, else `/etc/timezone`, else the `/etc/localtime` link. A path (`TZ=:/etc/localtime`)
   is followed to the zone file it links to; `posix/` and `right/` zones are the same zones;
 - the language: `LC_ALL`, else `LANG`;
@@ -47,8 +43,7 @@ host), the agent says so when it reports the source. It reads:
 | `outside_china` | Google is reachable and the timezone is not a China zone | `facts.source` is `ngc`: use it, and say so in the next message to the user (the report, a question or an error): "NGC, because this machine looks to be outside China; say if you pull from a China registry" |
 | `unknown` | anything else, such as a China timezone with Google reachable (a VPN) | ask "NGC, TGC, TuringCM or Lichan?" |
 
-Ask the question in the same message as any other question. Its one request is a plain GET to
-google.com from this machine; it carries no data about the user.
+The single GET to google.com carries no user data. The result describes the machine running the command.
 
 ## The source of a model reference
 - An image reference names its source by its host; `--source` is then not needed. A host that
