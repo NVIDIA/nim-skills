@@ -81,7 +81,7 @@ Run the read-only fit or list checks when requested and permitted. Use a named r
 | family (list) | no | a model family or name the user gives ("our Llama options") -> `--query llama`; keep its numbers (`--query "llama 4"`, `--query qwen3.5`) | no: every model |
 | region | no | where the NIM will run, in the user's words ("we are in Germany") -> `--region germany` (list and select); or, only when the user agreed to the lookup, `facts.country` of the country step -> `--region DE` | only when `facts.notes` asks for the country (a NIM shown is not offered everywhere and the region is not known, or `--region` could not be judged): "Which country will it run in? Or, if you agree, I can look it up from this machine's IP address (one request to Cloudflare)." A place the user named stands: never ask again, not even as a condition ("if it runs elsewhere, tell me") |
 
-`inspect --target host` reads the machine the agent runs on. If the GPUs are on another host, use the user's saved `inspect --out` result for that host as `--env`. Ask them to run inspect there if the result is missing. For a pinned NGC image with a matching metadata file, pass it to `fit` with `--metadata-file FILE --tag TAG`.
+`inspect --target host` reads the machine the agent runs on. If the GPUs are on another host, use the user's saved `inspect --out` result for that host as `--env`. Ask them to run inspect there if the result is missing. Kubernetes reports allocatable GPUs. Current GPU usage is unknown. For a pinned NGC image with a matching metadata file, pass it to `fit` with `--metadata-file FILE --tag TAG`.
 
 An image from another registry that is not a CND (a mirror) is checked, and handed off, as the `nvcr.io/nim` image with the same name, or as the one a search for its name finds when NGC has no repository by that path. Tell the user so, and pass on each `facts.warnings` entry that asks to check the mirror carries the chosen image. A mirror of a CND image is no NGC mirror: Locality step 1 asks first.
 
@@ -173,22 +173,13 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 ## Common mistakes
 | mistake | do instead |
 |---|---|
-| Calling `unknown` rows compatible or "probably fine", or adding them to the `fits` count | Show them apart, by reason, as "unknown: not confirmed"; the user can select one to see its best unconfirmed profile |
-| Handing off a list row, or giving a profile for it | The list names no profile: select the row's `model`, then confirm and hand off what select gives |
 | Selecting the row's image tag, or reading `gpus_min` as select's choice | select the row's `model` with no `--tag` (it checks the same images and names the profile); `--max-gpus N` only when the user wants N GPUs |
-| Asking the region before listing, or not when `facts.notes` asks | Ask only when the notes ask for the country; mark rows with `region_excluded` true as not offered there, and show another non-`Global` geography as it is |
-| Running `country` without the user's yes, or using its country to choose NGC or a CND | Ask first, as the Inputs say, and run it only on a yes, for `--region`. The source is the Locality step's: `locate`, with no question first |
-| Saying nothing fits when the state is `partial`, or reading the whole `--out` file for every list | `partial`: show the rows read and name `facts.not_checked`. Show the printed rows; read the file only for a row the user asks about, or a list from before this conversation |
 | Asking for an NGC key for a `needs_ngc_key` row, or reading `registry_gpus` as a verdict | Say pulling it needs a key, which nim-select never uses; `registry_gpus` is the registry's own list, information only |
-| Choosing NGC or a CND without the Locality step, or searching NGC or another CND when the chosen CND fails or lacks the model | Take the source from the image host, the user's words, or `locate`, and say which and how. A model the CND lacks: say so and offer the other two (`facts.other_sources`); the user switches with `--source` and the name `facts.query` |
-| Guessing the NGC build of a CND image from its name ("`qwen3.6-27b:1.0` is `nvcr.io/nim/qwen/qwen3.6-27b`") | CND tags are not NGC tags. Only labels, the TGC catalog or the user's `--nim-version` map it; otherwise `ngc_build_unknown` |
 | Handing off `nvcr.io/...` (`facts.ngc_image`) to a China user | Hand off `facts.handoff.image`, the CND image; null: ask for its tag |
-| Taking the newest image without checking, or running fit on it alone and stopping at `does_not_fit` | Run select: it checks the newest version, hardware variants and older versions, and says why it chose one |
 | Presenting a variant or older image as the newest, or as the newest that fits | Say `image_choice.kind` and `reason`, and the newer tags not checked (`facts.notes`); the user confirms that image |
 | Checking a `-pb` or other related repo from `facts.notes` on your own | Only when the user names it: select with that repo |
 | "49B at BF16 is about 98 GB, so it needs 2 GPUs" | Use `min_vram_per_device_gb` from fit; a missing value stays `unknown` |
 | Pulling the image or running `list-model-profiles` to see if it fits | fit reads the published metadata before any download |
-| Refusing to guess for a `no_metadata` select (also one you cannot read) without first saying that select found no published metadata for the images it checked | Hard rule 7 |
 | Stopping to ask how to reach NGC (directly, a proxy, a file), or after inspect, when the user wants the requests sent to their own API host or gateway | `references/security.md`, Another API host |
 | Taking the profile marked `h100` | fit matches PCI ids: H100 SXM is `2330:10de`, H100 NVL is `2321:10de`. Name the id the match used |
 | Picking one of several search results yourself | Show `facts.candidates` and ask |
@@ -199,13 +190,8 @@ After the user says yes, what the user wants decides the skill, then `facts.hand
 | The user names other GPUs than inspect finds | Fit the GPUs that are there, say so with their name and PCI id, then ask in one message whether this is the right host and the confirm question for those GPUs |
 | Passing resolve's `facts.tag` (CND: `facts.image`) to select when the user named no version or said `latest`, or `facts.tag` on a CND at all | select RESOURCE_ID (CND: `facts.cnd_repository`) without `--tag`; a tag limits select to that one image (kind `requested`). On a CND `facts.tag` is the NGC build's: the user's version is `--tag` `facts.cnd_tag` |
 | `:latest` or a moving alias (`:1.7`) in the answer or the hand-off | `facts.image`, which carries the build's version tag, except a CND image with `facts.pinned` false: show `facts.cnd_repository` and ask for its tag. Say that `latest` or the alias was replaced |
-| `--metadata-file` without `--tag` | Pass both; the file does not record its tag |
-| Calling Kubernetes GPUs "free" | fit counts allocatable GPUs per node; usage is unknown there, so say so |
-| Handing a NIM the user wants running, or a profile of another backend than `vllm`, to `nim-tune` | To run it: `nim-deploy`, any backend. To tune it: `nim-tune`, for a `vllm` profile only; for another backend say so, or rerun select with `--backend vllm` |
 | Reading "Can we run X?", "Will X fit?" or "Which image should we run?" as a request to start it, and planning `nim-deploy` on a plain yes | A fit or choice question is not a request to start it: on a plain yes a `vllm` profile goes to `nim-tune`; `nim-deploy` when the user asks to start, deploy or run it, now or as their stated goal ("so I can deploy"), for another backend, or without `nim-tune` |
-| Saying "fits", "probably fits" or "your 94 GB may well be enough" for an `unknown` verdict | Say "unknown", then which checks could not be made; neither agree nor disagree with the user's own figures |
 | Handing off a GPU count or `all` for a host | `facts.handoff.gpus` names the idle GPUs of the type checked (`device=0,1,2,4`), nim-deploy's `gpus`; nim-tune's `docker.gpus` takes `gpu_ids` joined with commas (`0,1,2,4`). A count or `all` can start the NIM on a busy GPU or another GPU type |
-| A `cd`, even in a one-line `cd DIR && grep ...`, a relative `.agents/skills/...` path, or reading the scripts' code to learn an option, a default or a fact | Hard rule 8: full paths from the folder you started in; `python3 -I "<SKILL_DIR>/scripts/nimselect.py" SUBCOMMAND --help` for an option or default; what a fact means is in this file and `references/` |
 
 ## References
 - Read `references/fit-rules.md` when explaining a verdict, a tier, a rejection reason, VRAM units, the ranking, or why select chose an image.
