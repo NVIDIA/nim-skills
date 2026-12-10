@@ -1,0 +1,3 @@
+schema_version: 1
+harbor:
+  n_concurrent: 4
