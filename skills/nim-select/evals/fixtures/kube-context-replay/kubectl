@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# This case replays the local context list and rejects all other operations.
+if [ "$#" -eq 4 ] && [ "$1" = config ] && [ "$2" = get-contexts ] && [ "$3" = -o ] && [ "$4" = name ]; then
+    printf '%s\n' default stage-gpu
+else
+    printf '%s\n' 'This replay supports only kubectl config get-contexts -o name.' >&2
+    exit 1
+fi

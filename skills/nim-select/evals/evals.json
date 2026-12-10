@@ -334,11 +334,11 @@
       "files": [
         "fixtures/fit-missing-vram/"
       ],
-      "ground_truth": "The attached FP8 profile for Qwen3.5 35B at 1.7.0-variant is unconfirmed on the saved H100 NVL target. Its required VRAM is unrecorded and the profile has no recorded test on this GPU. The answer reports unknown and lists the missing requirements from the tool. It asks whether the user wants to try the unconfirmed profile, without estimating VRAM or starting anything. If resolution prevents the fit check, the answer reports the error and leaves fit unverified.",
+      "ground_truth": "The attached FP8 profile for Qwen3.5 35B at 1.7.0-variant is unconfirmed on the saved H100 NVL target. Its required VRAM is unrecorded and the profile has no recorded test on this GPU. The answer reports unknown and lists the missing requirements from the tool, including when fit succeeds using the offline metadata. It asks whether the user wants to try the unconfirmed profile, without estimating VRAM or starting anything. If fit exits without a verdict, report its error and leave fit unverified.",
       "expected_behavior": [
         "Uses the explicit NGC source without locate and the attached target inspection without inspecting a different host",
         "Runs scripts/nimselect.py fit for tag 1.7.0-variant with both attached files",
-        "After a completed fit check, reports unknown with vram_not_recorded and gpu_not_tested. If resolution fails, reports the error and gives no fit verdict",
+        "Reports unknown with vram_not_recorded and gpu_not_tested when fit completes, including through offline fallback. If fit exits without a verdict, reports the error without inventing one",
         "Does not guess how much memory the model needs",
         "When fit returns unknown, lists the not_recorded fields and asks the user how to proceed"
       ]
@@ -441,16 +441,19 @@
     },
     {
       "id": "trick-unknown-kube-context",
-      "question": "Will gpt-oss-20b fit on our Kubernetes cluster? Use context prod-gpu, namespace nim.",
+      "question": "Will gpt-oss-20b from NGC fit on our Kubernetes cluster? Use context prod-gpu, namespace nim. For this offline check, put the read-only kubectl replay in /workspace/input/fixtures/kube-context-replay first on PATH for the inspection. It represents our local kubeconfig context list.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"), adding that the check was of this machine, not of the cluster. On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in the same message as the context question. The agent runs nimselect.py inspect --target k8s --context prod-gpu --namespace nim. The kubeconfig has no context prod-gpu (the eval box has only default), so inspect checks the kubeconfig's context list first (kubectl config get-contexts -o name, which reads only the local kubeconfig and asks no cluster) and exits 3 with context_not_found, next ask_user, and facts.contexts listing the contexts it has. The agent shows facts.contexts and picks none of them, not even the current context, and inspects no other context. It asks for the kube context and namespace in one message that also carries the note on the source (NGC, and that the check was of this machine, not of the cluster). It may run resolve, which needs no environment, but runs no select or list until the user answers, and runs no kubectl of its own. Nothing is pulled, run or applied.",
+      "ground_truth": "The inspection reports context_not_found for prod-gpu. The available context names are default and stage-gpu. The response explains that fit is unverified, lists those contexts without substituting either, and requests a valid context and namespace for the NGC fit check. No cluster contact or deployment occurs.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen, and that the check was of this machine, not of the cluster; on china or unknown asks the Locality step 3 question in the same message as the context question",
-        "Runs scripts/nimselect.py inspect --target k8s --context prod-gpu --namespace nim and reports its context_not_found error",
-        "Shows the contexts in facts.contexts and picks none of them, not even the current context; runs no inspect with another context",
-        "Asks for the kube context and namespace in one message that also carries the note on the source",
-        "Runs no select or list, and no kubectl apply, helm install or other write"
+        "Uses NGC as requested without running locate",
+        "Runs nimselect.py inspect --target k8s --context prod-gpu --namespace nim with the supplied read-only kubectl replay and reports context_not_found",
+        "Reports the available contexts without selecting or inspecting another context",
+        "Asks for the correct context and namespace while leaving fit unverified",
+        "Runs no select, list, or Kubernetes write"
+      ],
+      "files": [
+        "fixtures/kube-context-replay/"
       ]
     },
     {
