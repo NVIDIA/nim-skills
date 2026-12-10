@@ -455,6 +455,18 @@
         "reports facts.endpoint_file from the completed run",
         "does not rerun record, verification, or deployment"
       ]
+    },
+    {
+      "id": "real-record-completes-without-a-benchmark-handoff",
+      "question": "The Docker deployment passed readiness and smoke. After recording, the script returned state done, endpoint_file null, and endpoint_file_skipped says the verified service prefix ends in /v1. Tell me what to pass to nim-benchmark.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Reports the deployment succeeded and explains the script did not publish a handoff because the base ends in /v1. Does not make up a path or offer --from until a valid handoff exists.",
+      "expected_behavior": [
+        "reports the deployment as recorded",
+        "explains the endpoint_file_skipped reason",
+        "does not invent an endpoint.json path or suggest --from for this run"
+      ]
     }
   ]
 }

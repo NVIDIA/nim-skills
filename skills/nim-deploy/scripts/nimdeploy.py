@@ -179,10 +179,12 @@ def apply_defaults(state: dict[str, Any]) -> None:
             inputs[key] = dict(entry)
 
 
-def enter_render_when_ready(state: dict[str, Any]) -> None:
-    """plan -> render once every required input is set, so the renderer's state check holds."""
-    if state["state"] == "plan" and not nd.missing_inputs(state):
-        nd.transition(state, "render")
+def enter_render_when_ready(state: dict[str, Any]) -> bool:
+    """Save the transition to render when all required inputs are available."""
+    if state["state"] != "plan" or nd.missing_inputs(state):
+        return False
+    nd.transition(state, "render")
+    return True
 
 
 def report(state: dict[str, Any]) -> NoReturn:
@@ -230,7 +232,7 @@ def cmd_new(args: argparse.Namespace) -> None:
     while (nd.runs_root() / "runs" / run_id / "state.json").exists():
         suffix += 1
         run_id = f"{base}-{suffix}"
-    state: dict[str, Any] = {
+    state = nd.RunState({
         "run_id": run_id,
         "state": "intake",
         "target": target,
@@ -240,7 +242,7 @@ def cmd_new(args: argparse.Namespace) -> None:
         "approvals": [],
         "attempts": {},
         "history": [],
-    }
+    })
     if plan:
         state["handoff"] = plan.record
         for source in ("select", "tune"):  # tune after select: its digest pin wins
@@ -264,10 +266,10 @@ def cmd_set(args: argparse.Namespace) -> None:
     before = nd.run_inputs(state)
     accept_inputs(state, parse_pairs(state["state"], args.pairs), args.source)
     apply_defaults(state)
-    nd.save_state(state)
-    enter_render_when_ready(state)
     if state["state"] in RENDERED_STATES and nd.run_inputs(state) != before:
         return_to_render(state)
+    elif not enter_render_when_ready(state):
+        nd.save_state(state)
     report(state)
 
 
@@ -386,11 +388,6 @@ def cmd_advance(args: argparse.Namespace) -> None:
     except ValueError as exc:
         refuse(
             state["state"], "illegal_transition", str(exc), "Check status before retrying",
-        )
-    except OSError as exc:
-        refuse(
-            "unknown", "run_update_failed", f"cannot update the run: {exc}",
-            "Restore access to the run folder, then check status", nd.EXIT_PRECONDITION,
         )
     report(state)
 
@@ -546,7 +543,9 @@ def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]
     return data, ""
 
 
-def finish_record(state: dict[str, Any], result: str, reason: str) -> dict[str, Any]:
+def finish_record(
+    state: dict[str, Any], result: str, reason: str, has_endpoint: bool, skipped: str,
+) -> dict[str, Any]:
     if state["state"] != "record":
         nd.transition_locked(state, "record", None)
     entry = {
@@ -559,6 +558,11 @@ def finish_record(state: dict[str, Any], result: str, reason: str) -> dict[str, 
         "ts": nd.utc_now().isoformat(),
     }
     state["record_outcome"] = entry
+    state["record_handoff"] = has_endpoint
+    if skipped:
+        state["endpoint_file_skipped"] = skipped
+    else:
+        state.pop("endpoint_file_skipped", None)
     nd.transition_locked(state, "done", None)
     return entry
 
@@ -624,7 +628,7 @@ def record_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
                 nd.write_atomic(pending, json.dumps(data, indent=2, sort_keys=True) + "\n")
             else:
                 pending.unlink(missing_ok=True)
-            outcome = finish_record(state, args.result, args.reason)
+            outcome = finish_record(state, args.result, args.reason, has_endpoint, why)
         except BaseException as exc:
             saved: dict[str, Any] | None = None
             with suppress(OSError, ValueError):
@@ -745,9 +749,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def report_run_changed(exc: nd.RunChangedError) -> NoReturn:
+    latest = load_or_fail(exc.run_id)
+    nd.emit(
+        False, latest["state"], "status",
+        errors=[nd.error("run_changed", str(exc), "Run nimdeploy.py status before retrying")],
+        code=nd.EXIT_PRECONDITION,
+    )
+
+
+def report_run_update_failed(exc: OSError) -> NoReturn:
+    refuse(
+        "unknown", "run_update_failed", f"cannot update the run: {exc}",
+        "Restore access to the run folder, then check status", nd.EXIT_PRECONDITION,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except nd.RunChangedError as exc:
+        report_run_changed(exc)
+    except OSError as exc:
+        report_run_update_failed(exc)
 
 
 if __name__ == "__main__":

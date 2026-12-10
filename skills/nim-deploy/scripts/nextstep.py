@@ -240,6 +240,16 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
     }
     if nd.record_pending(state):
         return table["record"]
+    if current == "done" and state.get("record_handoff"):
+        endpoint_file = nd.run_dir(run) / nd.ENDPOINT_FILE
+        if not endpoint_file.is_file():
+            required = ("wait_ready", "verify", "record", "done")
+            attempts = state.get("attempts", {})
+            if any(attempts.get(step, 0) >= nd.MAX_VISITS for step in required):
+                return "ask_user", ""
+            previously_checked = ((state.get("verify") or {}).get("ready") or {}).get("url")
+            base = shlex.quote(previously_checked or endpoint_url(state))
+            return "wait_ready", script(f"verify.py ready --url {base} --run {run}")
     return table.get(current, ("done", ""))
 
 
@@ -253,11 +263,12 @@ def defaulted(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def status_facts(state: dict[str, Any]) -> dict[str, Any]:
+    next_, next_command = next_step(state)
     facts: dict[str, Any] = {
         "run_id": state["run_id"],
         "state": state["state"],
         "target": state["target"],
-        "next_command": next_step(state)[1],
+        "next_command": next_command,
         "inputs": {key: entry["value"] for key, entry in state.get("inputs", {}).items()},
         "attempts": state.get("attempts", {}),
         "artifacts": state.get("artifacts", {}),
@@ -273,12 +284,14 @@ def status_facts(state: dict[str, Any]) -> dict[str, Any]:
     if then:  # a separate command, never chained with &&
         facts["then_command"] = script(f"nimdeploy.py advance {state['run_id']} --to {then}")
     forward = port_forward(state)
-    if forward and state["state"] in ("wait_ready", "verify"):
+    if forward and (state["state"] in ("wait_ready", "verify") or next_ == "wait_ready"):
         facts["port_forward"] = forward
     if state["state"] == "done" and (state.get("record_outcome") or {}).get("result") == "ok":
         endpoint_file = nd.run_dir(state["run_id"]) / nd.ENDPOINT_FILE
         if endpoint_file.is_file():
             facts["endpoint_file"] = str(endpoint_file)
+        elif state.get("endpoint_file_skipped"):
+            facts["endpoint_file_skipped"] = state["endpoint_file_skipped"]
     return facts
 
 

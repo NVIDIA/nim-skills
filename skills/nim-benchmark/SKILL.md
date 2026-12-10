@@ -4,7 +4,8 @@ description: >-
   Measure a running text or vision-language NIM for speed with AIPerf or accuracy with
   NeMo Gym, with an optional baseline and an approved plan ID. Use when asked to benchmark
   a NIM, measure latency or throughput, or check accuracy. nimbench.py checks endpoints,
-  checks approval IDs, runs measurements and saves reports. nb_perf.py runs AIPerf locally,
+  checks approvals, runs measurements and saves reports. --from checks a verified
+  nim-deploy endpoint.json, its URL and pod reachability. nb_perf.py runs AIPerf locally,
   in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym.
   nb_common.py probes model APIs and client tools, hashes plans and masks credentials.
   nb_stats.py computes ranges and verdicts. nimbench.py imports nb_compare.py to compare

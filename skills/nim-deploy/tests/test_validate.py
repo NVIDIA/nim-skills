@@ -305,3 +305,23 @@ def test_cli_contract(tmp_path: Path) -> None:
     env = {**os.environ, "NIM_DEPLOY_HOME": str(tmp_path / "h")}
     code, payload = run_cli("validate.py", "--run", "missing", env=env)
     assert (code, payload["errors"][0]["code"]) == (2, "run_not_found")
+
+
+def test_validation_rejects_a_superseded_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepare("helm", K8S_VALUES)
+    endpoint = nd.run_dir("run1") / nd.ENDPOINT_FILE
+
+    def finish_other_validation(state: dict[str, Any], _offline: bool) -> tuple:
+        latest = nd.load_state(state["run_id"])
+        latest["state"] = "done"
+        latest["record_outcome"] = {"result": "ok"}
+        nd.save_state(latest)
+        endpoint.write_text('{"result":"ok"}')
+        return [], {}, []
+
+    monkeypatch.setattr(validate, "validate_run", finish_other_validation)
+    code, payload = run_validate(capsys, "--offline")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_changed")
+    assert nd.load_state("run1")["state"] == "done" and endpoint.is_file()

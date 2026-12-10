@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import local
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -263,25 +264,72 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
-def load_state(run_id: str) -> dict[str, Any]:
+class RunState(dict[str, Any]):
+    """Run data plus the stored text it was loaded from. The text stays in memory."""
+
+    saved_text: str | None = None
+
+
+class RunChangedError(RuntimeError):
+    def __init__(self, run_id: str) -> None:
+        super().__init__("the run changed while checks were in progress")
+        self.run_id = run_id
+
+
+def load_state(run_id: str) -> RunState:
     path = run_dir(run_id) / "state.json"
-    if not path.exists():
-        raise FileNotFoundError(f"no run {run_id!r} under {runs_root()}")
-    state: dict[str, Any] = json.loads(path.read_text())
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no run {run_id!r} under {runs_root()}") from None
+    state = RunState(json.loads(text))
+    state.saved_text = text
     return state
 
 
 def save_state(state: dict[str, Any]) -> None:
+    run_id = state["run_id"]
+    path = run_dir(run_id) / "state.json"
     text = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    write_atomic(run_dir(state["run_id"]) / "state.json", text)
+    with handoff_lock(run_id):
+        if isinstance(state, RunState):
+            try:
+                current = path.read_text()
+            except FileNotFoundError:
+                current = None
+            if current != state.saved_text:
+                raise RunChangedError(run_id)
+        write_atomic(path, text)
+        if isinstance(state, RunState):
+            state.saved_text = text
+
+
+_LOCKS = local()
 
 
 @contextmanager
 def handoff_lock(run_id: str) -> Iterator[None]:
-    """Serialize publication and withdrawal for one deployment run."""
-    with (run_dir(run_id) / ".endpoint.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    """Serialize checkpoint writes and handoff changes, including nested calls."""
+    path = (run_dir(run_id) / ".endpoint.lock").resolve()
+    if not hasattr(_LOCKS, "held"):
+        _LOCKS.held = set()
+    if path in _LOCKS.held:
         yield
+        return
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _LOCKS.held.add(path)
+        try:
+            yield
+        finally:
+            _LOCKS.held.remove(path)
+
+
+def refresh_state(state: dict[str, Any], latest: RunState) -> None:
+    state.clear()
+    state.update(latest)
+    if isinstance(state, RunState):
+        state.saved_text = latest.saved_text
 
 
 def record_pending(state: dict[str, Any]) -> bool:
@@ -299,9 +347,10 @@ def update_verification(
     with handoff_lock(state["run_id"]):
         latest = load_state(state["run_id"])
         if latest != state:
-            state.clear()
-            state.update(latest)
+            refresh_state(state, latest)
             return False
+        if isinstance(state, RunState):
+            state.saved_text = latest.saved_text
         if facts is None and state["state"] == "done" and to in ("wait_ready", "verify"):
             transition_locked(state, to, None)
             return True
@@ -527,8 +576,7 @@ def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = Non
             # A record may have finished since the command loaded its state.
             latest = load_state(state["run_id"])
             changed = state != latest
-            state.clear()
-            state.update(latest)
+            refresh_state(state, latest)
             if changed and (recovering or to == "rollback"):
                 raise ValueError(f"the run changed before advancing to {to}; check status before retrying")
             transition_locked(state, to, artifacts)
@@ -574,6 +622,8 @@ def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | Non
     if to == "apply":  # checks of an earlier deployment no longer count
         state.pop("verify", None)
         state.pop("record_outcome", None)
+        state.pop("record_handoff", None)
+        state.pop("endpoint_file_skipped", None)
     if to in ("diagnose", "rollback") or (current == "diagnose" and to == "render"):
         withdraw_handoff(state["run_id"])
     if to == "wait_ready":

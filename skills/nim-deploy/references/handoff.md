@@ -136,9 +136,14 @@ a live NIM, so any key such as `activeProfile`, `selected_profile`, `profile_id`
 
 ## To nim-benchmark
 
-`nimdeploy.py record RUN --result ok` writes `endpoint.json` in the run folder and prints its path
-as `facts.endpoint_file`. If publication finished before the caller got the response,
+When the run meets the handoff checks below, `nimdeploy.py record RUN --result ok` writes
+`endpoint.json` and returns `facts.endpoint_file`. A base ending in `/v1` skips publication
+and returns `facts.endpoint_file_skipped`. If publication finished before the caller got the response,
 `nimdeploy.py status RUN` returns the same field for a completed run with a published file.
+If recording skipped the file, status reports the saved `facts.endpoint_file_skipped` reason.
+If withdrawal was interrupted before the new state was saved, status gives a new readiness check
+while rechecks remain available. For Kubernetes, start `facts.port_forward` first if the
+readiness URL uses it. At the visit limit, ask the user how to proceed.
 The file is written only when `verify.py ready` and `verify.py smoke` both
 passed in this run and the run is recorded straight from verify; otherwise
 `facts.endpoint_file_skipped` says why. Moving the run to diagnose (for example to stop or roll it
@@ -150,7 +155,7 @@ without a saved result return `recheck_unavailable` (exit 3). Start a new deploy
 rechecking.
 
 If rendering or verification reports `run_update_failed` (exit 3), restore access to the run folder and
-check `status RUN` before restarting the check.
+check `status RUN` before restarting the check. If a checkpoint write reports `run_changed` (exit 3), read the new status and continue from the current state.
 
 Verification accepts an endpoint base URL without credentials, a query string, or a fragment.
 A base ending in `/v1` also cannot be handed off because nim-benchmark would use a different route.

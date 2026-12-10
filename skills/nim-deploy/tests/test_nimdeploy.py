@@ -786,6 +786,9 @@ def test_record_skips_an_endpoint_base_that_benchmark_would_reinterpret(
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and payload["facts"]["endpoint_file"] is None
     assert "/v1" in payload["facts"]["endpoint_file_skipped"]
+    code, status = call(capsys, "status", "run1")
+    assert code == 0 and status["next"] == "done"
+    assert status["facts"]["endpoint_file_skipped"] == payload["facts"]["endpoint_file_skipped"]
 
 
 @pytest.mark.parametrize("requested_step", ["rollback", "render"])
@@ -853,3 +856,89 @@ def test_status_returns_a_published_handoff_after_record_was_interrupted(
     assert code == 0 and status["next"] == "done"
     assert status["facts"]["endpoint_file"] == str(endpoint)
     assert endpoint.is_file() and not pending.exists()
+
+
+def test_delayed_docs_check_cannot_overwrite_a_published_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="validate")
+    endpoint = nd.run_dir("run1") / nd.ENDPOINT_FILE
+
+    def publish_during_docs_check(*_args: Any) -> bool:
+        state = nd.load_state("run1")
+        state["state"] = "done"
+        state["record_outcome"] = {"result": "ok"}
+        nd.save_state(state)
+        endpoint.write_text('{"result":"ok"}')
+        return False
+
+    monkeypatch.setattr(nd, "looks_secret", publish_during_docs_check)
+    code, payload = call(capsys, "docs-check", "run1", "--offline", "--reason", "blocked")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_changed")
+    assert nd.load_state("run1")["state"] == "done" and endpoint.is_file()
+
+
+def test_status_offers_a_recheck_after_interrupted_withdrawal(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="verify")
+    passed_checks("run1")
+    code, recorded = call(capsys, "record", "run1", "--result", "ok")
+    path = Path(recorded["facts"]["endpoint_file"])
+    assert code == 0 and path.is_file()
+    save_state = nd.nd_state.save_state
+
+    def interrupt_after_withdrawal(state: dict[str, Any]) -> None:
+        if state["state"] == "wait_ready":
+            assert not path.exists()
+            raise KeyboardInterrupt
+        save_state(state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(nd.nd_state, "save_state", interrupt_after_withdrawal)
+        with pytest.raises(KeyboardInterrupt):
+            call(capsys, "advance", "run1", "--to", "wait_ready")
+    code, status = call(capsys, "status", "run1")
+    assert code == 0 and status["state"] == "done"
+    assert status["next"] == "wait_ready" and "verify.py ready --url" in status["facts"]["next_command"]
+    assert "endpoint_file" not in status["facts"]
+
+
+def test_set_cannot_overwrite_a_newer_docs_check(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="validate")
+    calculate_defaults = nimdeploy.apply_defaults
+
+    def save_newer_docs(state: dict[str, Any]) -> None:
+        latest = nd.load_state(state["run_id"])
+        latest["docs_check"] = {"mode": "offline", "reason": "approved"}
+        nd.save_state(latest)
+        calculate_defaults(state)
+
+    monkeypatch.setattr(nimdeploy, "apply_defaults", save_newer_docs)
+    code, payload = call(capsys, "set", "run1", "gpus=2")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_changed")
+    latest = nd.load_state("run1")
+    assert latest["docs_check"]["reason"] == "approved"
+    assert nd.input_value(latest, "gpus") == K8S_VALUES["gpus"]
+
+
+def test_set_saves_new_inputs_and_invalidates_the_render_together(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = make_run(K8S_VALUES, state="validate")
+    state["artifacts"] = {"values.yaml": "old"}
+    nd.save_state(state)
+    save_state = nd.save_state
+    checkpoints: list[tuple[str, Any, dict[str, Any]]] = []
+
+    def capture(candidate: dict[str, Any]) -> None:
+        save_state(candidate)
+        checkpoints.append((candidate["state"], nd.input_value(candidate, "gpus"), candidate["artifacts"]))
+
+    monkeypatch.setattr(nd, "save_state", capture)
+    monkeypatch.setattr(nd.nd_state, "save_state", capture)
+    code, payload = call(capsys, "set", "run1", "gpus=2")
+    assert code == 0 and payload["state"] == "render"
+    assert checkpoints == [("render", "2", {})]

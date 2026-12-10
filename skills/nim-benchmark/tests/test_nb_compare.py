@@ -136,6 +136,26 @@ def test_perf_does_not_mix_deployment_generations(tmp_path: Path) -> None:
     assert "## Speed" not in nb_compare.report_md(manifest, cand, verdicts)
 
 
+def test_perf_refuses_a_stale_baseline_deployment(tmp_path: Path) -> None:
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(
+        tmp_path / "b", [80, 81, 82], [4, 4, 4], [300, 305, 310],
+        deployment={"sha256": "first"},
+    )
+    summary_path = base / "perf" / "summary.json"
+    summary = nb_common.read_json(summary_path)
+    summary["deployment"] = "first"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert not problems and "perf" in verdicts
+
+    summary["deployment"] = "second"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert "perf" not in verdicts
+    assert [problem["code"] for problem in problems] == ["baseline_mismatch"]
+
+
 def test_lower_is_better_follows_the_metric_name() -> None:
     assert nb_compare.lower_is_better("ttft_p99") and nb_compare.lower_is_better("e2e_avg")
     assert not nb_compare.lower_is_better("otps_avg") and not nb_compare.lower_is_better("rps_avg")
