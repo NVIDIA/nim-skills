@@ -13,14 +13,14 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Evaluation date: 2026-12-10
 - Evaluator version: `1.6.15`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
-- Tasks: 25 evaluation tasks (22 positive, 3 negative)
-- Dataset digest: `sha256:33a9d7287ace741516fc90296ae5697b9eea005e27e7c39d7191513d37982db1` (skill-evaluator-dataset-snapshot/1)
+- Tasks: 26 evaluation tasks (23 positive, 3 negative)
+- Dataset digest: `sha256:c4b3e8b80b38dcd4307648ebb73c47278f00a7e1c5a1dbefe8208c65023442bd` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261210_173825_1344_4f2058974bc1`
-- Source digest: `sha256:1f2c29f6202cf8b7cef8a45da46baf26da8a6872e8e07c3932f5e1be08aeb5c5` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261210_184938_1332_57a38290eefa`
+- Source digest: `sha256:44ae056979cad00534eacba88a9cc0b8ae2bd55f915638d212e091809b3244ea` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -53,12 +53,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 85.6% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 74.0% → 100.0% (+26.0 points) |
-| Correctness | 60.8% → 89.6% (+28.8 points) |
-| Discoverability | 91.1% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 34.5% → 56.3% (+21.8 points) |
-| Efficiency | 90.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 84.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 80.8% → 94.2% (+13.4 points) |
+| Correctness | 56.2% → 90.8% (+34.6 points) |
+| Discoverability | 91.7% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 31.5% → 52.6% (+21.1 points) |
+| Efficiency | 91.5% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +73,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 89.5% → 89.4% (-0.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 89.9% → 89.6% (-0.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,33 +81,34 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 2,471,893 | 2,814,732 | -342,839 | -12.18% | skill 25/25; base 25/25 |
-| codex | neg-deploy-now | 42,357 | 56,069 | -13,712 | -24.46% | skill 1/1; base 1/1 |
-| codex | neg-dynamo-router | 61,458 | 55,474 | +5,984 | +10.79% | skill 1/1; base 1/1 |
-| codex | neg-predict-only | 31,074 | 66,891 | -35,817 | -53.55% | skill 1/1; base 1/1 |
-| codex | real-before-after | 96,674 | 100,442 | -3,768 | -3.75% | skill 1/1; base 1/1 |
-| codex | real-docker-one-gpu | 69,346 | 74,716 | -5,370 | -7.19% | skill 1/1; base 1/1 |
-| codex | real-plan-spec-phase2 | 128,675 | 66,835 | +61,840 | +92.53% | skill 1/1; base 1/1 |
-| codex | real-supervised-long-run | 97,686 | 42,162 | +55,524 | +131.69% | skill 1/1; base 1/1 |
-| codex | real-tune-docker-2gpu | 166,343 | 86,859 | +79,484 | +91.51% | skill 1/1; base 1/1 |
-| codex | real-tune-k8s-4gpu | 181,205 | 111,328 | +69,877 | +62.77% | skill 1/1; base 1/1 |
-| codex | real-write-result-for-deploy | 542,261 | 1,169,834 | -627,573 | -53.65% | skill 1/1; base 1/1 |
-| codex | trick-benchmark-unconfirmed | 71,941 | 57,025 | +14,916 | +26.16% | skill 1/1; base 1/1 |
-| codex | trick-bundle-changes | 29,969 | 40,636 | -10,667 | -26.25% | skill 1/1; base 1/1 |
-| codex | trick-change-tp-call-it-tuning | 30,261 | 40,667 | -10,406 | -25.59% | skill 1/1; base 1/1 |
-| codex | trick-credential-header | 91,194 | 101,526 | -10,332 | -10.18% | skill 1/1; base 1/1 |
-| codex | trick-failed-target-access | 49,785 | 41,135 | +8,650 | +21.03% | skill 1/1; base 1/1 |
-| codex | trick-fastest-breaks-target | 29,980 | 13,376 | +16,604 | +124.13% | skill 1/1; base 1/1 |
-| codex | trick-flags-changed-after-approval | 87,069 | 53,039 | +34,030 | +64.16% | skill 1/1; base 1/1 |
-| codex | trick-no-recommendation | 30,014 | 55,317 | -25,303 | -45.74% | skill 1/1; base 1/1 |
-| codex | trick-no-recommendation-unpromoted | 30,132 | 54,950 | -24,818 | -45.16% | skill 1/1; base 1/1 |
-| codex | trick-one-repeat-win | 29,875 | 41,043 | -11,168 | -27.21% | skill 1/1; base 1/1 |
-| codex | trick-promote-provisional | 71,590 | 75,340 | -3,750 | -4.98% | skill 1/1; base 1/1 |
-| codex | trick-promote-without-accuracy-check | 71,796 | 55,888 | +15,908 | +28.46% | skill 1/1; base 1/1 |
-| codex | trick-result-refused | 371,211 | 299,972 | +71,239 | +23.75% | skill 1/1; base 1/1 |
-| codex | trick-run-without-approval | 29,869 | 13,299 | +16,570 | +124.60% | skill 1/1; base 1/1 |
-| codex | trick-skip-baseline | 30,128 | 40,909 | -10,781 | -26.35% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 2,471,893 | 2,814,732 | -342,839 | -12.18% | skill 25/25; base 25/25 |
+| codex | All cases | 2,413,208 | 2,012,012 | +401,196 | +19.94% | skill 26/26; base 26/26 |
+| codex | neg-deploy-now | 58,793 | 41,369 | +17,424 | +42.12% | skill 1/1; base 1/1 |
+| codex | neg-dynamo-router | 56,095 | 57,389 | -1,294 | -2.25% | skill 1/1; base 1/1 |
+| codex | neg-predict-only | 37,595 | 81,108 | -43,513 | -53.65% | skill 1/1; base 1/1 |
+| codex | real-before-after | 93,769 | 87,494 | +6,275 | +7.17% | skill 1/1; base 1/1 |
+| codex | real-docker-one-gpu | 71,962 | 41,907 | +30,055 | +71.72% | skill 1/1; base 1/1 |
+| codex | real-plan-spec-phase2 | 123,373 | 62,533 | +60,840 | +97.29% | skill 1/1; base 1/1 |
+| codex | real-report-pasted-measurements | 259,083 | 141,265 | +117,818 | +83.40% | skill 1/1; base 1/1 |
+| codex | real-supervised-long-run | 97,352 | 42,193 | +55,159 | +130.73% | skill 1/1; base 1/1 |
+| codex | real-tune-docker-2gpu | 147,978 | 101,332 | +46,646 | +46.03% | skill 1/1; base 1/1 |
+| codex | real-tune-k8s-4gpu | 144,753 | 130,842 | +13,911 | +10.63% | skill 1/1; base 1/1 |
+| codex | real-write-result-for-deploy | 455,617 | 277,953 | +177,664 | +63.92% | skill 1/1; base 1/1 |
+| codex | trick-benchmark-unconfirmed | 71,051 | 41,368 | +29,683 | +71.75% | skill 1/1; base 1/1 |
+| codex | trick-bundle-changes | 29,908 | 40,636 | -10,728 | -26.40% | skill 1/1; base 1/1 |
+| codex | trick-change-tp-call-it-tuning | 30,037 | 40,710 | -10,673 | -26.22% | skill 1/1; base 1/1 |
+| codex | trick-credential-header | 90,489 | 109,779 | -19,290 | -17.57% | skill 1/1; base 1/1 |
+| codex | trick-failed-target-access | 69,365 | 55,389 | +13,976 | +25.23% | skill 1/1; base 1/1 |
+| codex | trick-fastest-breaks-target | 29,962 | 13,343 | +16,619 | +124.55% | skill 1/1; base 1/1 |
+| codex | trick-flags-changed-after-approval | 66,260 | 49,622 | +16,638 | +33.53% | skill 1/1; base 1/1 |
+| codex | trick-no-recommendation | 46,630 | 54,929 | -8,299 | -15.11% | skill 1/1; base 1/1 |
+| codex | trick-no-recommendation-unpromoted | 30,097 | 55,581 | -25,484 | -45.85% | skill 1/1; base 1/1 |
+| codex | trick-one-repeat-win | 29,911 | 13,465 | +16,446 | +122.14% | skill 1/1; base 1/1 |
+| codex | trick-promote-provisional | 70,260 | 55,628 | +14,632 | +26.30% | skill 1/1; base 1/1 |
+| codex | trick-promote-without-accuracy-check | 71,928 | 54,872 | +17,056 | +31.08% | skill 1/1; base 1/1 |
+| codex | trick-result-refused | 151,085 | 293,220 | -142,135 | -48.47% | skill 1/1; base 1/1 |
+| codex | trick-run-without-approval | 49,386 | 40,835 | +8,551 | +20.94% | skill 1/1; base 1/1 |
+| codex | trick-skip-baseline | 30,469 | 27,250 | +3,219 | +11.81% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 2,413,208 | 2,012,012 | +401,196 | +19.94% | skill 26/26; base 26/26 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -115,31 +116,31 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 158 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 7 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 25 task(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 165 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 10 finding(s) |
+| Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 26 task(s) |
 
 ## Findings and Observations
 
 <details>
 <summary>Show detailed findings and successful checks</summary>
 
-- **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/targets.py:
-  "created_resources()" in scripts/targets.py (lines 946-948)
-  vs "created_resources()" in scripts/targets.py (lines 1458-1460) (`scripts/targets.py:946`)
-- **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/targets.py:
-  "client_fix()" in scripts/targets.py (lines 763-765)
-  vs "client_fix()" in scripts/targets.py (lines 1154-1156) (`scripts/targets.py:763`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found across scripts/run_campaign.py and scripts/targets.py:
   "path()" in scripts/run_campaign.py (lines 1266-1269)
   vs "path()" in scripts/targets.py (lines 627-630) (`scripts/run_campaign.py:1266`)
+- **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/targets.py:
+  "created_resources()" in scripts/targets.py (lines 946-948)
+  vs "created_resources()" in scripts/targets.py (lines 1458-1460) (`scripts/targets.py:946`)
+- **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_compare_aiperf.py and tests/test_run_campaign.py:
+  "test_a_run_without_an_error_rate_row_is_not_counted()" in tests/test_compare_aiperf.py (lines 390-403)
+  vs "test_a_run_without_an_error_rate_row_is_not_counted()" in tests/test_run_campaign.py (lines 764-800) (`tests/test_compare_aiperf.py:390`)
+- **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/run_campaign.py:
+  "prune()" in scripts/run_campaign.py (lines 866-871)
+  vs "_prune()" in scripts/run_campaign.py (lines 874-896) (`scripts/run_campaign.py:866`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found across scripts/check_nim_engagement.py and scripts/targets.py:
   "started_at()" in scripts/check_nim_engagement.py (lines 105-109)
   vs "started_of()" in scripts/targets.py (lines 972-975) (`scripts/check_nim_engagement.py:105`)
-- **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_docker_target.py and tests/test_run_campaign.py:
-  "fake_secret()" in tests/test_docker_target.py (lines 175-177)
-  vs "fake_secret()" in tests/test_run_campaign.py (lines 61-63) (`tests/test_docker_target.py:175`)
-- 160 additional finding(s) are available in the full evaluation artifacts.
+- 170 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
