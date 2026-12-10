@@ -1,6 +1,16 @@
 ---
 name: nim-deploy
-description: Deploys and verifies NVIDIA NIM LLMs with Docker, Helm (nim-llm) or the NIM Operator. Use when someone asks to deploy, render, apply, check, troubleshoot, stop or clean up a NIM image on a GPU host or Kubernetes cluster, or asks to free GPUs on such a host by stopping, killing or removing what uses them.
+description: >-
+  Deploy, render, apply, check, troubleshoot, stop or clean up NVIDIA NIM LLMs on a GPU
+  host or Kubernetes using Docker, Helm (nim-llm) or the NIM Operator. Use for these tasks
+  or to free GPUs by stopping NIM workloads created by a recorded run with user approval.
+  nimdeploy.py records local state and approvals, then prints apply and rollback commands.
+  nd_state.py and nd_render.py handle checkpoints and render inputs; nextstep.py selects
+  the next command. validate.py, placement.py and imageinfo.py check inputs, GPU labels
+  and registry metadata. verify.py probes readiness and smoke, and reads logs for triage.
+  The run records a verified endpoint for nim-benchmark. The optional guard.py hook uses
+  shellparse.py to check commands and approvals.py to enforce recorded approvals. Offline
+  tests cover renderers, guard rules, state and verification with fake tools and local endpoints.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

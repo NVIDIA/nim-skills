@@ -1,6 +1,16 @@
 ---
 name: nim-benchmark
-description: Measures a running NIM endpoint, text or vision-language, for speed with AIPerf and for accuracy with NeMo Gym, against an optional baseline, behind an approved plan id. Use when asked to benchmark a NIM, measure its latency or throughput, or check its accuracy.
+description: >-
+  Measure a running text or vision-language NIM for speed with AIPerf or accuracy with
+  NeMo Gym, with an optional baseline and an approved plan ID. Use when asked to benchmark
+  a NIM, measure latency or throughput, or check accuracy. nimbench.py checks endpoints,
+  checks approval IDs, runs measurements and saves reports. nb_perf.py runs AIPerf locally,
+  in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym.
+  nb_common.py probes model APIs and client tools, hashes plans and masks credentials.
+  nb_stats.py computes ranges and verdicts; nb_compare.py compares saved runs and writes
+  reports. The optional bench_guard.py hook checks shell commands for direct benchmark
+  tool use and credential values. Offline tests exercise each helper with mocks, fake
+  subprocesses, local endpoint fixtures and saved JSON.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

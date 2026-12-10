@@ -1,5 +1,6 @@
 ## Description: <br>
 Deploys and verifies NVIDIA NIM LLMs with Docker, Helm (nim-llm) or the NIM Operator. Use when someone asks to deploy, render, apply, check, troubleshoot, stop or clean up a NIM image on a GPU host or Kubernetes cluster, or asks to free GPUs on such a host by stopping, killing or removing what uses them. <br>
+The helper scripts prepare and validate deployment inputs, record approvals, verify the endpoint, and export a handoff for nim-benchmark. An optional shell guard checks commands against the recorded approval. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

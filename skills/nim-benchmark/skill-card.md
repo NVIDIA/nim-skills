@@ -1,5 +1,6 @@
 ## Description: <br>
 Measures a running NIM endpoint, text or vision-language, for speed with AIPerf and for accuracy with NeMo Gym, against an optional baseline, behind an approved plan id. <br>
+The helper scripts probe endpoints, run the approved plan, and compare saved results. An optional shell guard checks direct benchmark commands and credential values. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
