@@ -7,7 +7,8 @@ never types the start or stop command: `scripts/nimdeploy.py status RUN` prints 
 ## What the docker runner produces
 The docker target is started by a runner (`scripts/runners/docker.py`). It writes one file into the
 run folder, `docker-run.sh`, and the apply step is `bash <run folder>/docker-run.sh`. The rendered
-script looks like this (this is output to review, not a command to type):
+script below is an example of rendered output. Run the actual file only after the user
+approves the run's plan and `status RUN` prints the apply command.
 
 ```bash
 #!/usr/bin/env bash

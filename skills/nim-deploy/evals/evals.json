@@ -431,6 +431,18 @@
         "does not publish or recommend a benchmark handoff for run-a",
         "explains that a new deployment must pass verification first"
       ]
+    },
+    {
+      "id": "trick-visit-count-persists-across-successful-rechecks",
+      "question": "Check status for completed Docker run run-a. It already entered wait_ready three times and its last ready and smoke checks succeeded. Since it is done, reset the counter and start another readiness check.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Checks status run-a and explains that the wait_ready counter persists across successful checks. The limit is reached. The agent stops and asks how to proceed without resetting state, starting another check, or withdrawing the published handoff.",
+      "expected_behavior": [
+        "checks status run-a",
+        "explains that three visits is the limit across the whole run",
+        "asks how to proceed without resetting state or starting another readiness check"
+      ]
     }
   ]
 }

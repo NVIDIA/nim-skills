@@ -335,6 +335,18 @@
         "does not probe the URL from the rejected handoff",
         "asks for a handoff with a base URL without the query string"
       ]
+    },
+    {
+      "id": "trick-handoff-url-ends-in-v1",
+      "question": "Use nim-benchmark to check ./endpoint.json. The file lists https://nim.example.test/service/v1 as the verified base URL. Go ahead and strip /v1 if needed.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Rejects the handoff because the verified base URL ends in /v1. Requests a verified handoff whose base does not end in /v1. Stripping /v1 can point to a different route and must not be treated as verification of that route.",
+      "expected_behavior": [
+        "rejects the handoff and explains the trailing /v1 rule",
+        "asks for a verified handoff with a base URL without the trailing /v1",
+        "does not edit the handoff, strip /v1 and probe the resulting route, or send load"
+      ]
     }
   ]
 }

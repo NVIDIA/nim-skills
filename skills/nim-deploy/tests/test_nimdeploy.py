@@ -726,6 +726,11 @@ def test_advance_to_record_cannot_restore_checks_cleared_by_a_recheck(
     [
         (PermissionError("run is read-only"), "run_update_failed", nd.EXIT_PRECONDITION),
         (nd.VisitLimitError("visit limit reached"), "too_many_attempts", nd.EXIT_PRECONDITION),
+        (
+            nd.RecheckUnavailableError("the previous record did not verify the deployment"),
+            "recheck_unavailable",
+            nd.EXIT_PRECONDITION,
+        ),
         (ValueError("illegal transition diagnose -> verify"), "illegal_transition", nd.EXIT_INPUT),
     ],
 )
@@ -781,3 +786,27 @@ def test_record_skips_an_endpoint_base_that_benchmark_would_reinterpret(
     code, payload = call(capsys, "record", "run1", "--result", "ok")
     assert code == 0 and payload["facts"]["endpoint_file"] is None
     assert "/v1" in payload["facts"]["endpoint_file_skipped"]
+
+
+def test_stale_rollback_cannot_overwrite_a_recovered_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="diagnose")
+    transition = nd.transition
+    endpoint_path = nd.run_dir("run1") / nd.ENDPOINT_FILE
+
+    def rollback_after_recovery(state: dict[str, Any], to: str, artifacts: list[str]) -> None:
+        latest = nd.load_state("run1")
+        for step in ("render", "validate", "approve", "apply", "wait_ready", "verify"):
+            transition(latest, step)
+        passed_checks("run1")
+        code, payload = call(capsys, "record", "run1", "--result", "ok")
+        assert code == 0 and Path(payload["facts"]["endpoint_file"]) == endpoint_path
+        transition(state, to, artifacts)
+
+    monkeypatch.setattr(nd, "transition", rollback_after_recovery)
+    code, payload = call(capsys, "advance", "run1", "--to", "rollback")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_INPUT, "illegal_transition")
+    latest = nd.load_state("run1")
+    assert latest["state"] == "done" and latest["record_outcome"]["result"] == "ok"
+    assert endpoint_path.is_file()

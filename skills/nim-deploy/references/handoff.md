@@ -142,8 +142,9 @@ passed in this run and the run is recorded straight from verify; otherwise
 `facts.endpoint_file_skipped` says why. Moving the run to diagnose (for example to stop or roll it
 back) deletes the file. Starting a new readiness or smoke check also withdraws any existing
 handoff. Run `record` after the required checks pass to publish a fresh handoff. If a required
-state has reached its visit limit, the recheck stops before withdrawing the file. A run recorded
-as failed or rolled back returns `recheck_unavailable` (exit 3). Start a new deployment before
+state has reached its visit limit, the recheck stops before withdrawing the file. A recheck of a
+completed run requires a saved successful deployment result. Failed, rolled-back, and older runs
+without a saved result return `recheck_unavailable` (exit 3). Start a new deployment before
 rechecking.
 
 If verification reports `run_update_failed` (exit 3), restore access to the run folder and

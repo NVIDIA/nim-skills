@@ -710,6 +710,7 @@ def test_exhausted_readiness_recheck_preserves_published_handoff(
 ) -> None:
     state = make_run(K8S_VALUES, state="done")
     state["attempts"]["wait_ready"] = nd.MAX_VISITS
+    state["record_outcome"] = {"result": "ok"}
     nd.save_state(state)
     path = nd.run_dir("run1") / nd.ENDPOINT_FILE
     path.write_text("{}")
@@ -769,9 +770,9 @@ def test_ambiguous_smoke_recheck_withdraws_earlier_handoff(
     assert record_ok(capsys)["endpoint_file"] is None
 
 
-@pytest.mark.parametrize("legacy_record", [False, True])
-def test_a_rolled_back_run_cannot_publish_through_a_smoke_recheck(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, legacy_record: bool,
+@pytest.mark.parametrize("record_kind", ["rollback", "legacy_rollback", "legacy_diagnose"])
+def test_failed_runs_cannot_publish_through_a_recheck(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, record_kind: str,
 ) -> None:
     make_run(K8S_VALUES, state="apply")
     routes = {
@@ -784,17 +785,18 @@ def test_a_rolled_back_run_cannot_publish_through_a_smoke_recheck(
         run(capsys, "smoke", "--url", url, "--run", "run1")
         state = nd.load_state("run1")
         nd.transition(state, "diagnose")
-        nd.transition(state, "rollback")
+        if record_kind != "legacy_diagnose":
+            nd.transition(state, "rollback")
         with pytest.raises(SystemExit):
             verify.nimdeploy.main(["record", "run1", "--result", "fail"])
         capsys.readouterr()
         state = nd.load_state("run1")
-        if legacy_record:
+        if record_kind.startswith("legacy_"):
             state.pop("record_outcome", None)
             nd.save_state(state)
 
         def never_probe(*_args: Any) -> Any:
-            pytest.fail("A rolled-back run must not start verification")
+            pytest.fail("A run without a known successful deployment must not start verification")
 
         monkeypatch.setattr(verify, "get_json", never_probe)
         for command in ("ready", "smoke"):

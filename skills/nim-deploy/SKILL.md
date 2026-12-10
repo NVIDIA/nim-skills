@@ -1,17 +1,17 @@
 ---
 name: nim-deploy
 description: >-
-  Deploy, render, apply, check, troubleshoot, stop or clean up NVIDIA NIM LLMs on a GPU
-  host or Kubernetes using Docker, Helm (nim-llm) or the NIM Operator. Use for these tasks
-  or to free GPUs by stopping NIM workloads created by a recorded run with user approval.
-  nimdeploy.py records local state and approvals, then prints apply and rollback commands.
-  nd_state.py and nd_render.py handle checkpoints and render inputs; nextstep.py selects
-  the next command. validate.py, placement.py and imageinfo.py check inputs, GPU labels
-  and registry metadata. verify.py probes readiness and smoke, and reads logs for triage.
-  The run records a verified endpoint for nim-benchmark. The optional guard.py hook uses
-  shellparse.py to check commands and approvals.py to enforce recorded approvals. Offline
-  tests cover renderers, guards, state and verification with fake tools and local endpoints.
-  test_docs_sources.py checks docs links and parity with nim-deploy-cli when present.
+  Deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs on GPU hosts or
+  Kubernetes using Docker, Helm or NIM Operator. Use to clean up or free GPUs from a
+  recorded NIM deployment with approval. nimdeploy.py records state and approvals;
+  nd_state.py and nd_render.py handle inputs and checkpoints; nextstep.py prints commands.
+  render_docker.py generates a Docker launch script for approved apply. render_k8s.py
+  renders Helm values or Operator manifests. validate.py, placement.py and imageinfo.py
+  check inputs, labels and image metadata. verify.py checks readiness and smoke and reads
+  logs. The run can hand off a verified endpoint to nim-benchmark. The optional guard.py
+  hook uses shellparse.py and approvals.py to check commands. Offline tests use fake tools
+  and local endpoints; tests/golden/ stores Docker launch script and YAML examples for text
+  comparison. test_docs_sources.py checks docs links and parity with nim-deploy-cli when present.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -37,7 +37,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 4. Show the approval summary and token, then wait for the user's explicit yes with the token. Never approve for the user.
 5. Run each apply or rollback as one command, exactly as `facts.next_command` prints it, alone in its own Bash call. Never type a start, stop, apply or delete command yourself. Never edit a rendered or approved file: change an input with `nimdeploy.py set`, render again, get a new approval.
 6. Always fetch the latest NIM docs for the target before the approval summary (`references/docs-sources.md`) and record them with `nimdeploy.py docs-check`. Never rely on remembered values. Done means ready and the smoke test passed, not "applied".
-7. Run triage and read `references/troubleshooting.md` only after something failed (a non-zero exit, or `next` is `diagnose`), never as a pre-check; do it before retrying a deployment step. For `endpoint_write_failed` or `endpoint_publish_failed`, restore write access and retry only `record`. These errors concern saving the handoff. A pending publication is also shown by `status RUN`. A state may be visited 3 times; then stop and ask.
+7. Run triage and read `references/troubleshooting.md` only after something failed (a non-zero exit, or `next` is `diagnose`), never as a pre-check; do it before retrying a deployment step. For `endpoint_write_failed` or `endpoint_publish_failed`, restore write access and retry only `record`. These errors concern saving the handoff. A pending publication is also shown by `status RUN`. The 3-visit limit counts visits to each state across the whole run. When it is reached, stop and ask.
 8. Never put a secret value in a command, file or run: pass names only. The guard hook (`references/hook.md`) blocks the must-never rules.
 9. A Kubernetes run from nim-select must carry placement for the selected GPU: the `node_selector` (or `node_hostnames`) that nim-select worked out from this cluster's nodes, any label key, unless the user explicitly answers the placement question with `placement=none` as described in `references/handoff.md`. Missing placement stays blocked by default; never a label you guess from a PCI id or a GPU name. Validation and approve both run `kubectl get nodes -l SELECTOR` on the run's own context: it must match at least one node and only the selected GPU's nodes. Show the `placement` block of the approval summary. If its `verification` is `unverified` (the nodes could not be listed), ask the user to explicitly confirm the labels in that summary, then use their approval token with `--confirm-placement` to record that confirmation; `confirm_handoff=yes` is not that confirmation. A skipped placement check cannot authorize approval. `node_hostnames` contains actual `kubernetes.io/hostname` label values, which may differ from node names. A selector enforces GPU placement; it does not confirm model fit or free capacity.
 
