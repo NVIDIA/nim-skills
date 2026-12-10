@@ -10,7 +10,7 @@ is refused with the names of the fields that differ. Speed is compared per load 
 nim-tune rules (three repeats, under 2% is noise, overlapping repeat ranges are noise).
 Accuracy uses the paired difference on the same items and the three-way verdict
 pass, fail or inconclusive. The report holds numbers only: no prompts, no answers.
-The CLI prints key metric names: python3 scripts/nb_compare.py --metrics.
+The CLI requires --metrics and prints the key metric names as JSON under facts.key_metrics.
 Use nimbench.py compare to compare folders or write a report.
 Exit codes: 0 ok, 2 bad input. Never prompts. Stdlib only.
 """
@@ -307,7 +307,7 @@ def main(argv: list[str] | None = None) -> None:
         epilog="Example: python3 scripts/nb_compare.py --metrics",
     )
     parser.add_argument(
-        "--metrics", action="store_true", help="print the metrics that decide a speed verdict"
+        "--metrics", action="store_true", required=True, help="print the speed verdict metric names as JSON"
     )
     parser.parse_args(argv)
     emit(True, "metrics", "done", {"key_metrics": list(KEY_METRICS)})

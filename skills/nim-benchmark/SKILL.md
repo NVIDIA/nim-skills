@@ -8,8 +8,9 @@ description: >-
   in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym.
   nb_common.py probes model APIs and client tools, hashes plans and masks credentials.
   nb_stats.py computes ranges and verdicts. nimbench.py imports nb_compare.py to compare
-  saved runs and format reports. The nb_compare.py CLI prints metric names with --metrics. The optional bench_guard.py hook checks shell commands for direct benchmark
-  tool use and credential values. Offline tests exercise each helper with mocks, fake
+  saved runs and format reports. When run directly, nb_compare.py requires --metrics and
+  emits the metric names as JSON. The optional bench_guard.py hook checks shell commands
+  for direct benchmark tool use and credential values. Offline tests use mocks, fake
   subprocesses, local endpoint fixtures and saved JSON.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:

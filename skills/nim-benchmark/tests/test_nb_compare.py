@@ -295,6 +295,20 @@ def test_script_prints_the_key_metrics() -> None:
     assert json.loads(proc.stdout)["facts"]["key_metrics"] == ["ttft_p99", "itl_p99", "otps_avg"]
 
 
+def test_metrics_cli_requires_the_metrics_flag() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "nb_compare.py")],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    payload = json.loads(proc.stdout)
+    assert (proc.returncode, payload["errors"][0]["code"]) == (nb_common.EXIT_INPUT, "bad_input")
+    assert "--metrics" in payload["errors"][0]["message"]
+
+
 def test_a_baseline_graded_by_another_judge_is_refused(tmp_path: Path) -> None:
     judge = {"endpoint": "http://judge:8000/v1", "model": "a"}
     cand = make_acc_run(tmp_path / "c", rewards(100), judge=judge)
