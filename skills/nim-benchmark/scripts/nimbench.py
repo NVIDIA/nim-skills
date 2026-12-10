@@ -237,6 +237,22 @@ def precondition_errors(
                     "Install aiperf==" + nb_common.AIPERF_VERSION + " on this host",
                 )
             )
+    baseline_key = spec.get("key_env") if spec and spec["kind"] == "endpoint" else None
+    if not errors and args.command == "perf" and (args.api_key_env or baseline_key):
+        if client in ("local", "kubernetes"):
+            argv = nb_perf.keyed_profile_argv([])
+            if client == "kubernetes":
+                argv = ["kubectl", "exec", "-n", args.namespace, args.pod, "--", *argv]
+            try:
+                ready = nb_common.run_command(argv, timeout=60).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ready = False
+            if not ready:
+                errors.append(error(
+                    "client_missing", "the AIPerf launcher cannot run a keyed benchmark",
+                    f"Install AIPerf {nb_common.AIPERF_VERSION} with a standard Python launcher "
+                    "in the selected client",
+                ))
     return errors
 
 

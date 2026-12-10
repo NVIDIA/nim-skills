@@ -75,7 +75,10 @@ runs: from this host's environment for `docker` and `local`, from the pod's envi
 
 For keyed runs, the client validates the workload using AIPerf's normal flag parser. It then reads
 the key inside the Python process and passes it to the benchmark runner without putting the value
-in process arguments or writing a credential file.
+in process arguments or writing a credential file. Before asking for plan approval, local and
+Kubernetes clients check that the AIPerf launcher can use its Python installation. The check
+takes no credential argument and sends no load. Docker installs the pinned version when it
+starts the approved run.
 
 ## Clean runs
 - Before each run the script deletes the old `profile_export_aiperf.json`, in the run folder and in

@@ -1142,3 +1142,32 @@ def test_each_section_keeps_the_deployment_it_measured(
     assert f"Accuracy endpoint: {BASE.removesuffix('/v1')}, model: another-model" in report
     verdicts = json.loads((tmp_path / "a" / "compare.json").read_text())
     assert verdicts["perf"]["loads"]["8"]["verdict"] == "same"
+
+
+@pytest.mark.parametrize("keyed_target", ["candidate", "baseline"])
+def test_keyed_pod_perf_checks_its_launcher_before_approval(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    keyed_target: str,
+) -> None:
+    monkeypatch.setattr(nimbench, "client_pod_status", lambda _args: (True, []))
+    monkeypatch.setattr(nimbench, "check_endpoint", lambda *_args: (["qwen7b"], []))
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    commands: list[list[str]] = []
+
+    def incompatible(argv: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        assert timeout == 60
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "unsupported launcher")
+
+    monkeypatch.setattr(nb_common, "run_command", incompatible)
+    key_args = ["--api-key-env", "MY_ENDPOINT_KEY"] if keyed_target == "candidate" else [
+        "--baseline", BASE, "--baseline-api-key-env", "MY_ENDPOINT_KEY",
+    ]
+    args = perf_args(tmp_path / "out", "--client", "kubernetes", "--namespace", "tools",
+                     "--pod", "bench-client", "--dry-run", *key_args)
+    code, payload = run(args, capsys)
+    assert code == 3 and payload["next"] == "fix_errors"
+    assert [issue["code"] for issue in payload["errors"]] == ["client_missing"]
+    call, = commands
+    assert call[:6] == ["kubectl", "exec", "-n", "tools", "bench-client", "--"]
+    assert "MY_ENDPOINT_KEY" not in " ".join(call)

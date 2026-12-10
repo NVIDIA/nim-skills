@@ -325,3 +325,18 @@ def test_validation_rejects_a_superseded_run(
     code, payload = run_validate(capsys, "--offline")
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_changed")
     assert nd.load_state("run1")["state"] == "done" and endpoint.is_file()
+
+
+def test_validation_returns_json_when_the_checkpoint_cannot_be_saved(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepare("helm", K8S_VALUES)
+    before = nd.load_state("run1")
+
+    def fail_save(_state: dict[str, Any]) -> None:
+        raise PermissionError("cannot save validation checkpoint")
+
+    monkeypatch.setattr(nd.nd_state, "save_state", fail_save)
+    code, payload = run_validate(capsys, "--offline")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_update_failed")
+    assert nd.load_state("run1") == before

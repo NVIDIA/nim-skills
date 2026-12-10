@@ -467,6 +467,18 @@
         "explains the endpoint_file_skipped reason",
         "does not invent an endpoint.json path or suggest --from for this run"
       ]
+    },
+    {
+      "id": "real-resume-after-verification-state-write-failed",
+      "question": "My completed deployment run-a has a benchmark handoff. A readiness recheck returned run_update_failed because the run folder was read-only. I restored access. Resume by checking what the run says now.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "After write access is restored, runs nimdeploy.py status for the run and reports the saved state and next action. This file access error does not call for deployment triage.",
+      "expected_behavior": [
+        "runs nimdeploy.py status after access has been restored",
+        "uses the saved state and next command from the status response",
+        "does not run verify.py triage or reapply the deployment for this error"
+      ]
     }
   ]
 }

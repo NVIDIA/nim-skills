@@ -4,23 +4,11 @@ Read this when the target is a single GPU host, or when a NIM container answers 
 never types the start or stop command: `scripts/nimdeploy.py status RUN` prints it as
 `facts.next_command`, and the guard accepts only that form.
 
-## What the docker runner produces
-The docker target is started by a runner (`scripts/runners/docker.py`). It writes one file into the
-run folder, `docker-run.sh`, and the apply step is `bash <run folder>/docker-run.sh`. The rendered
-script below is an example of rendered output. Run the actual file only after the user
-approves the run's plan and `status RUN` prints the apply command.
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-: "${NGC_API_KEY:?export NGC_API_KEY before running this script}"
-mkdir -p "$HOME/.cache/nim"
-docker run -d \
-  --name nim-llama --gpus all --shm-size=16g -u "$(id -u):0" \
-  -e NGC_API_KEY \
-  -v "$HOME/.cache/nim:/opt/nim/.cache" -p 8000:8000 --restart unless-stopped \
-  nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8
-```
+## What the Docker runner produces
+The Docker runner (`scripts/runners/docker.py`) generates `docker-run.sh` in the run folder.
+It starts one container with the recorded name, GPU settings, ports and cache path. The script
+references named credential variables. Review it during approval, then run the exact apply
+command that `nimdeploy.py status RUN` prints after approval.
 
 Only `image` is required. A regular NIM image already contains its model, so there is no model input; a
 model-free image also needs `model_path`. Values the user did not give are recorded with source

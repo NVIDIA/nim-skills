@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -51,10 +52,10 @@ CASES = {
 @pytest.mark.parametrize("case", CASES)
 def test_render_matches_golden(case: str) -> None:
     text = docker_runner.render_text({**BASE, **CASES[case]})
-    path = GOLDEN / f"docker-{case}.sh"
+    path = GOLDEN / f"docker-{case}.json"
     if os.environ.get("UPDATE_GOLDEN"):
-        path.write_text(text)
-    assert text == path.read_text()
+        path.write_text(json.dumps(text.splitlines(keepends=True), indent=2) + "\n")
+    assert text == "".join(json.loads(path.read_text()))
 
 
 def test_script_is_valid_bash() -> None:

@@ -307,11 +307,4 @@ rules:
     skill. The tracked skill also ships render_docker.py, render_k8s.py, validate.py, verify.py,
     guard.py, approvals.py and their offline tests. The description names the program responsible
     for each stage and says the guard hook is optional. Other description findings still apply.
-- id: TP4
-  path: SKILL.md
-  message: Hardcoded single-container Docker run rather than generating scripts/YAML
-  reason: >-
-    Reviewed for PR 26: The docker scripts under tests/golden are snapshots of renderer output.
-    test_render_docker.py reads them as text and compares them with generated scripts. The
-    deployment workflow renders its own script and requires user approval before running it.
 fingerprints: []

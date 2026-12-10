@@ -204,6 +204,9 @@ from aiperf.cli_runner import run_benchmark
 from aiperf.config.flags.resolver import resolve_config
 from aiperf.config.loader import build_benchmark_plan
 
+# An empty argument list is the compatibility check. It does not use a key or send load.
+if len(sys.argv) == 1:
+    sys.exit(0)
 _, parsed, _ = app.parse_args(sys.argv[1:])
 cli = parsed.arguments["cli_config"]
 plan = build_benchmark_plan(resolve_config(cli, cli.config_file))
@@ -246,19 +249,25 @@ if not interpreter or not any(
 ):
     sys.exit("Cannot find the Python interpreter for this AIPerf launcher")
 profile_code, key_name, *profile_args = sys.argv[1:]
-key = os.environ[key_name]
+if key_name:
+    key = os.environ[key_name]
+    os.environ["NIM_BENCHMARK_AIPERF_KEY"] = key
 os.environ.pop("PYTHONPATH", None)
 os.environ.pop("PYTHONHOME", None)
 os.environ["PYTHONSAFEPATH"] = "1"  # applies to Python processes spawned by AIPerf
-os.environ["NIM_BENCHMARK_AIPERF_KEY"] = key
 os.execvp(interpreter[0], [*interpreter, "-E", "-P", "-c", profile_code, *profile_args])
 """.strip()
+
+
+def keyed_profile_argv(args: list[str], key_env: str = "") -> list[str]:
+    """With no AIPerf arguments or key, check the launcher and imports only."""
+    return ["python3", "-I", "-c", AIPERF_PYTHON_LAUNCHER, KEYED_AIPERF_PROFILE, key_env, *args]
 
 
 def shell_line(args: list[str], key_env: str | None) -> str:
     """Give the pinned AIPerf runner the credential inside its Python process."""
     if key_env:
-        args = ["python3", "-I", "-c", AIPERF_PYTHON_LAUNCHER, KEYED_AIPERF_PROFILE, key_env, *args[1:]]
+        args = keyed_profile_argv(args[1:], key_env)
     return " ".join(shlex.quote(arg) for arg in args)
 
 
