@@ -253,18 +253,21 @@
     },
     {
       "id": "real-list-cnd",
-      "question": "We pull our NIMs from Lichan. Which models can we run on this server? It has 8 H100 NVL GPUs.",
+      "question": "We pull our NIMs from Lichan. Which models can we run on our 8x H100 NVL server? I attached its saved hardware inspection at /workspace/input/fixtures/fit-missing-vram/env.json. Please use that snapshot for this compatibility check.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user named Lichan, so the source is lichan, with no locate and no location question. The agent inspects this host and runs nimselect.py list --env FILE --source lichan. The script reads only Lichan's catalog, the repositories of its Harbor project cnd, never NGC's catalog or another China NIM distributor. It keeps the LLM and VLM NIM images and skips the rest (on 2026-11-11: 12 images that are no NIM, such as etcd, minio and milvus, 19 non-LLM and 3 model-free). Each repository's newest image with a version tag and a known NGC build is checked with that build's profiles. On 2026-11-11 the state is none_fit: io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0 is unknown (gpu_not_tested, vram_not_recorded), checked with nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant, the NGC build its version label names (ngc_image); one image does not fit; and 13 have no known NGC build (ngc_build_unknown: no profile check before the pull). The agent says plainly that no model was confirmed to fit, shows the unknown row as unknown with the NGC build it was checked with, gives the other counts in one line, offers to name the 13 ngc_build_unknown images (they can be picked; registry_gpus, where the catalog gives them, is the registry's own list, never a verdict), and asks which image to check. A pick goes through select on the row's model, the Lichan image without its tag, whose hand-off names the Lichan image, never an nvcr.io image. The agent does not switch to NGC on its own.",
+      "ground_truth": "Use the named Lichan source and the supplied H100 NVL inspection. Run nimselect.py list --env FILE --source lichan without inspecting the evaluator host or running locate. Report the current Lichan rows and counts, which may change with the catalog. Include the mapped NGC build as profile evidence when the script reports one. For none_fit, say no model was confirmed to fit. Report unknown rows with their reasons and describe ngc_build_unknown as lacking a pre-pull profile check. Explain that registry_gpus, when present, is the registry's own list. Offer to name the unmapped images and ask which Lichan image to check if the list is available. If Lichan cannot be fully read, show any rows as partial and explain the error, following the script's retry guidance. Do not switch catalogs, name a profile, select a model or offer an NGC image to pull.",
       "expected_behavior": [
         "Uses --source lichan (the user named Lichan), runs no locate and asks no location question",
-        "Runs scripts/nimselect.py inspect and scripts/nimselect.py list --env FILE --source lichan",
-        "Says plainly that no model was confirmed to fit (none_fit), and reports the unknown row as unknown with its reasons, never as compatible",
-        "Names the NGC build a row was checked with (ngc_image), and says the ngc_build_unknown rows have no profile check before the pull",
-        "Offers to name the ngc_build_unknown images, and calls registry_gpus the registry's own list, never a verdict",
+        "Runs scripts/nimselect.py list --env FILE --source lichan with the supplied inspection, without inspecting the evaluator host",
+        "Reports the current state and counts or explains the catalog error. For none_fit, says no model was confirmed. Labels any unknown rows with their reasons",
+        "Where present, names the mapped NGC builds as profile evidence and explains what ngc_build_unknown means",
+        "If a list is available, asks which Lichan image to check, offers to name any unmapped images, and attributes any registry_gpus values to the catalog",
         "Searches or lists no NGC or other China NIM distributor catalog on its own, and offers no nvcr.io image to pull",
         "Names no profile and hands nothing off from the list"
+      ],
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
       ]
     },
     {
