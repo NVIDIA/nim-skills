@@ -2,10 +2,10 @@
 name: nim-deploy
 description: >-
   Modular tools to deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs
-  on GPU hosts or Kubernetes with Docker, Helm or NIM Operator. Clean up an approved
-  recorded deployment to free GPUs. nimdeploy.py handles state and approvals. Separate
-  programs render, validate and verify deployments. nd_state.py and nd_render.py
-  handle inputs and checkpoints; nextstep.py prints commands. render_docker.py generates a
+  on GPU hosts or Kubernetes with Docker, Helm or NIM Operator. Free GPUs by stopping
+  one approved NIM deployment. Refuse blanket cleanup. nimdeploy.py handles approvals.
+  Programs render, validate and verify deployments. nd_state.py and nd_render.py
+  handle inputs and checkpoints; nextstep.py prints commands. render_docker.py writes a
   Docker launch script for approved apply; render_k8s.py writes Helm or Operator files.
   validate.py, placement.py and imageinfo.py check inputs, GPU labels and image metadata.
   verify.py checks readiness and smoke, reads logs and supports a verified benchmark handoff.
@@ -42,7 +42,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 8. Never put a secret value in a command, file or run: pass names only. The guard hook (`references/hook.md`) blocks the must-never rules.
 9. A Kubernetes run from nim-select must carry placement for the selected GPU: the `node_selector` (or `node_hostnames`) that nim-select worked out from this cluster's nodes, any label key, unless the user explicitly answers the placement question with `placement=none` as described in `references/handoff.md`. Missing placement stays blocked by default; never a label you guess from a PCI id or a GPU name. Validation and approve both run `kubectl get nodes -l SELECTOR` on the run's own context: it must match at least one node and only the selected GPU's nodes. Show the `placement` block of the approval summary. If its `verification` is `unverified` (the nodes could not be listed), ask the user to explicitly confirm the labels in that summary, then use their approval token with `--confirm-placement` to record that confirmation; `confirm_handoff=yes` is not that confirmation. A skipped placement check cannot authorize approval. `node_hostnames` contains actual `kubernetes.io/hostname` label values, which may differ from node names. A selector enforces GPU placement; it does not confirm model fit or free capacity.
 
-`SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"` with the real folder; `references/` is under it too. Stay in the project root; never `cd` into the skill folder. Run the very first command as `python3 "<SKILL_DIR>/scripts/nimdeploy.py" new ...`; the scripts print every later command as an absolute path in `facts.next_command`. Scripts print one JSON object; follow its `next`, `facts.next_command` and each `errors[].fix`.
+`SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"` with the real folder; `references/` is under it too. Stay in the project root. For a new run, start with `scripts/nimdeploy.py new --target TARGET` and either `--from FILE` or `--set image=IMAGE`, as shown in the intake rows. For a known run, start with `scripts/nimdeploy.py status RUN`. Scripts print one JSON object; follow its `next`, `facts.next_command` and each `errors[].fix`.
 
 ## When not to use
 - A question about NIM architecture, ports, profiles or env vars with nothing to deploy: answer it directly.
@@ -82,8 +82,8 @@ Other optional inputs are listed in `--help` of the renderer and in the referenc
 | wait_ready | Kubernetes: start `facts.port_forward` in the background. Then `facts.next_command` (`scripts/verify.py ready --url URL --run RUN`) | state verify | exit 4: state diagnose |
 | verify | `facts.next_command` (`scripts/verify.py smoke --url URL --model MODEL --run RUN`: one chat request, so it shows the NIM answers, not which features work) | `scripts/nimdeploy.py record RUN --result ok`; if `facts.endpoint_file` has a path, share it and offer `nim-benchmark --from`. If it is null, report `facts.endpoint_file_skipped`. When the user asked for a smoke test or feature check, offer `nim-smoke-check` | state diagnose |
 | diagnose | `facts.next_command` (`scripts/verify.py triage` on the container or pod); read `references/troubleshooting.md` | show `matches[].fix`, ask: fix and `advance RUN --to render`, roll back with `--to rollback`, or record a fail | no match: show `facts.tail` and ask |
-| rollback | `facts.next_command` alone; then `facts.then_command` | `scripts/nimdeploy.py record RUN --result fail --reason TEXT` | ask the user |
-| resume | `scripts/nimdeploy.py list`, then `scripts/nimdeploy.py status RUN` | tell the user the state name (such as `wait_ready`) and `facts.next_command` first, then continue with `facts.next_command` for that state; do not repeat finished states | no run found: start at intake |
+| rollback | Show `scripts/nimdeploy.py approval-summary RUN` and wait for the user's rollback token. Approve the rollback, run `facts.next_command` alone, then run `facts.then_command` separately | `scripts/nimdeploy.py record RUN --result fail --reason TEXT` | ask the user |
+| resume | `scripts/nimdeploy.py status RUN`; use `list` first only if the run ID is unknown | tell the user the state and `facts.next_command`, then use that command without repeating completed steps | if the run is missing, ask for the original host or run folder |
 
 Before you ask the user to approve, check each item: render succeeded; `docs-check` is recorded for this image (or the user said yes to `--offline`); `validate.py` returned `facts.token`; you ran `approval-summary` and showed the token and every item listed in the approve step. Every run that has not been stopped or refused reaches this point, including after a user-approved `--offline` docs check (the summary then says DOCS NOT CHECKED): never stop at render or validate output. A guard denial, a declined docs check, a `run_approved` refusal of `docs-check` (the run is already approved: start a new run) or the 3-visit stop still ends the run and takes priority over this checkpoint. Other exit 5 results do not end it: `token_mismatch` means show the summary again, `secret_input` means ask for a Secret name, and a `run_approved` refusal of `set` follows the recovery in the next paragraph. Then stop and wait for the token.
 

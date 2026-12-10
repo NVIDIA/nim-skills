@@ -58,11 +58,13 @@ Approved forms come from `facts.next_command` and `facts.then_command` of `nimde
 
 ## Retired runner migration
 
-New Docker approvals record the names of the tools they gate. For old approvals without that
-list, the hook installer can set `NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS` to a comma-separated list
-of the old executable names in the hook's environment. The hook denies those programs even
-after the old approval expires. Ask the deployment owner to remove the old deployment through
-their approved teardown process.
+New Docker approvals record the names of the tools they gate. Before switching the hook on a
+host with live custom runs, confirm the deployment owner's approved teardown process. For old
+approvals, set `NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS` to a comma-separated list of the old
+executable names in the new hook's environment. Check each name with `guard.py --check` in that
+environment and confirm the decision is `deny` with rule `retired-runner-program`. For example,
+`guard.py --check 'legacy-cli --version'` checks the command without executing it. The hook
+denies those programs even after the old approval expires.
 
 ## Try it
 `python3 "<SKILL_DIR>/scripts/guard.py" --check 'kubectl delete namespace prod'` prints

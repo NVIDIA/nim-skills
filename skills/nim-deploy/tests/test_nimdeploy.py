@@ -878,18 +878,23 @@ def test_delayed_docs_check_cannot_overwrite_a_published_run(
     assert nd.load_state("run1")["state"] == "done" and endpoint.is_file()
 
 
+@pytest.mark.parametrize("recheck", ["wait_ready", "verify"])
 def test_status_offers_a_recheck_after_interrupted_withdrawal(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, recheck: str,
 ) -> None:
-    make_run(K8S_VALUES, state="verify")
-    passed_checks("run1")
+    state = make_run({**K8S_VALUES, "model": "requested/model"}, state="verify")
+    if recheck == "verify":
+        state["attempts"]["wait_ready"] = nd.MAX_VISITS
+        nd.save_state(state)
+    url = "http://verified.example:8000"
+    passed_checks("run1", url)
     code, recorded = call(capsys, "record", "run1", "--result", "ok")
     path = Path(recorded["facts"]["endpoint_file"])
     assert code == 0 and path.is_file()
     save_state = nd.nd_state.save_state
 
     def interrupt_after_withdrawal(state: dict[str, Any]) -> None:
-        if state["state"] == "wait_ready":
+        if state["state"] == recheck:
             assert not path.exists()
             raise KeyboardInterrupt
         save_state(state)
@@ -897,10 +902,17 @@ def test_status_offers_a_recheck_after_interrupted_withdrawal(
     with monkeypatch.context() as patch:
         patch.setattr(nd.nd_state, "save_state", interrupt_after_withdrawal)
         with pytest.raises(KeyboardInterrupt):
-            call(capsys, "advance", "run1", "--to", "wait_ready")
+            call(capsys, "advance", "run1", "--to", recheck)
     code, status = call(capsys, "status", "run1")
     assert code == 0 and status["state"] == "done"
-    assert status["next"] == "wait_ready" and "verify.py ready --url" in status["facts"]["next_command"]
+    check = "smoke" if recheck == "verify" else "ready"
+    assert status["next"] == recheck
+    assert f"verify.py {check} --url {url}" in status["facts"]["next_command"]
+    if check == "smoke":
+        assert "--model meta/llama-3.1-8b-instruct" in status["facts"]["next_command"]
+        assert status["facts"]["port_forward"] == (
+            "kubectl port-forward svc/llama 8000:8000 --context prod-a -n nim-prod"
+        )
     assert "endpoint_file" not in status["facts"]
 
 

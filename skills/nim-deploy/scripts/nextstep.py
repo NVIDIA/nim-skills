@@ -243,13 +243,20 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
     if current == "done" and state.get("record_handoff"):
         endpoint_file = nd.run_dir(run) / nd.ENDPOINT_FILE
         if not endpoint_file.is_file():
-            required = ("wait_ready", "verify", "record", "done")
             attempts = state.get("attempts", {})
-            if any(attempts.get(step, 0) >= nd.MAX_VISITS for step in required):
+            if any(attempts.get(step, 0) >= nd.MAX_VISITS for step in ("verify", "record", "done")):
                 return "ask_user", ""
-            previously_checked = ((state.get("verify") or {}).get("ready") or {}).get("url")
+            checks = state.get("verify") or {}
+            ready = checks.get("ready") or {}
+            previously_checked = ready.get("url")
             base = shlex.quote(previously_checked or endpoint_url(state))
-            return "wait_ready", script(f"verify.py ready --url {base} --run {run}")
+            if attempts.get("wait_ready", 0) < nd.MAX_VISITS:
+                return "wait_ready", script(f"verify.py ready --url {base} --run {run}")
+            if previously_checked and ready.get("ready") is True:
+                smoke_model = (checks.get("smoke") or {}).get("model") or model
+                smoke_flag = f" --model {shlex.quote(str(smoke_model))}" if smoke_model else ""
+                return "verify", script(f"verify.py smoke --url {base}{smoke_flag} --run {run}")
+            return "ask_user", ""
     return table.get(current, ("done", ""))
 
 
@@ -284,7 +291,7 @@ def status_facts(state: dict[str, Any]) -> dict[str, Any]:
     if then:  # a separate command, never chained with &&
         facts["then_command"] = script(f"nimdeploy.py advance {state['run_id']} --to {then}")
     forward = port_forward(state)
-    if forward and (state["state"] in ("wait_ready", "verify") or next_ == "wait_ready"):
+    if forward and (state["state"] in ("wait_ready", "verify") or next_ in ("wait_ready", "verify")):
         facts["port_forward"] = forward
     if state["state"] == "done" and (state.get("record_outcome") or {}).get("result") == "ok":
         endpoint_file = nd.run_dir(state["run_id"]) / nd.ENDPOINT_FILE
