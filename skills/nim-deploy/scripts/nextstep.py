@@ -266,6 +266,8 @@ def status_facts(state: dict[str, Any]) -> dict[str, Any]:
             k: (state.get("docs_check") or {}).get(k) for k in ("mode", "doc_version", "fetched_at")
         },
     }
+    if deployment_id := state.get("telemetry_deployment_id"):
+        facts["telemetry_deployment_id"] = deployment_id
     then = {"apply": "wait_ready", "rollback": "record"}.get(state["state"])
     if then:  # a separate command, never chained with &&
         facts["then_command"] = script(f"nimdeploy.py advance {state['run_id']} --to {then}")

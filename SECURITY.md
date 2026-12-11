@@ -45,3 +45,12 @@ The environment is still a trusted input:
 - proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) can route or intercept the traffic.
 
 Run these tools only from an environment you trust. `skills/nim-select/references/security.md` has the details.
+
+### Optional deployment and smoke-check reporting
+
+The deployment and smoke-check scripts can POST a fixed set of metadata fields to the exact
+HTTPS collector URL configured in the caller's environment. Both opt-in variables must be
+set. The sender follows no HTTP redirects and sends no credentials. The operational
+endpoint, command arguments, model details, and evidence files are excluded. See
+[Optional usage reporting](README.md#optional-usage-reporting) for the configuration,
+payload, and local identifier.

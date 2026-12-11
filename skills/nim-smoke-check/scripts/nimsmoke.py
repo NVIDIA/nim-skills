@@ -12,7 +12,8 @@
   report    print the summary of a finished run again, from its results.json
 
 Read-only: GET on the health, model, version and metadata routes and POST on
-/v1/chat/completions of the URL the user names, nothing else; no redirect is followed. On
+/v1/chat/completions of the URL the user names. Optional run metadata uses a separately
+configured HTTPS collector. No redirect is followed. On
 Kubernetes and Docker only read-only kubectl and docker commands run (references/access.md),
 and the script owns its kubectl port-forward and stops it. A key is read only from the variable
 named with --api-key-env (NVIDIA_API_KEY for https://integrate.api.nvidia.com; plain http to it
@@ -49,6 +50,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nim_telemetry as telemetry
 import nsc_access as nsa
 import nsc_checks as nc
 import nsc_common as nsc
@@ -436,16 +438,18 @@ def profile_of(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return profile if any(profile.values()) else None
 
 
-def backend_of(card: Mapping[str, Any] | None, profile: Mapping[str, Any] | None) -> str | None:
+def backend_of(
+    card: Mapping[str, Any] | None, profile: Mapping[str, Any] | None
+) -> tuple[str | None, str]:
     """vllm or sglang: from owned_by in /v1/models, else the profile name prefix."""
     owner = str((card or {}).get("owned_by") or "").lower()
     if owner in ("vllm", "sglang"):
-        return owner
+        return owner, "model_metadata"
     name = str((profile or {}).get("name") or "").lower()
     for backend in ("vllm", "sglang"):
         if name.startswith(backend + "-"):
-            return backend
-    return None
+            return backend, "profile_name"
+    return None, "unknown"
 
 
 def version_of(image: str | None, version: Mapping[str, Any] | None) -> str | None:
@@ -659,6 +663,8 @@ class Run:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.now = datetime.now(timezone.utc)
+        self.observed_backend: str | None = None
+        self.backend_source = "unknown"
         self.run_id = self.now.strftime("%Y%m%dT%H%M%SZ")
         self.inputs: dict[str, Any] = {}
         self.access: nsa.Access | None = None
@@ -818,8 +824,8 @@ class Run:
             metadata = probe_get(ep, self.ev, "/v1/metadata", "metadata")
         image = args.image or access.image
         profile = profile_of(metadata)
-        backend = backend_of(card, profile)
-        ep.backend = backend
+        backend, self.backend_source = backend_of(card, profile)
+        self.observed_backend = ep.backend = backend
         nim_version = version_of(image, version)
         table = self.inputs["table"]
         root = (card or {}).get("root") if card else None
@@ -1092,6 +1098,35 @@ class Run:
 
 def cmd_run(args: argparse.Namespace) -> None:
     run = Run(args)
+    collector = None if args.dry_run else telemetry.collector_url()
+    started = time.monotonic()
+    try:
+        execute_run(run)
+    except SystemExit as exc:
+        outcomes = {0: "passed", nsc.EXIT_EXTERNAL: "failed", EXIT_INTERRUPTED: "interrupted"}
+        if collector and exc.code in outcomes:
+            target = "unknown"
+            if args.docker:
+                target = "docker"
+            elif args.k8s:
+                target = {"helm": "helm", "nimservice": "nim-operator"}.get(
+                    args.k8s.partition("/")[0], "kubernetes"
+                )
+            elif run.access and run.access.place == "hosted":
+                target = "hosted"
+            telemetry.report(
+                collector, skill="nim-smoke-check", skill_version="0.1.0",
+                outcome=outcomes[exc.code], deployment_id=args.telemetry_deployment_id,
+                deployment_target=target, inference_backend=run.observed_backend or "unknown",
+                backend_source=run.backend_source, inference_verified=exc.code == 0 and any(
+                    result.get("id") == "chat" and result.get("status") == nc.PASS
+                    for result in run.results
+                ), duration_ms=round((time.monotonic() - started) * 1000),
+            )
+        raise
+
+
+def execute_run(run: Run) -> None:
     try:
         run.execute()
     except nsc.ScriptError as exc:
@@ -1258,6 +1293,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--context", metavar="CTX", help="the kube context (with --k8s)")
     run.add_argument("--namespace", metavar="NS", help="the namespace (with --k8s)")
     run.add_argument("--model", metavar="ID", help="the served model id to test")
+    run.add_argument("--telemetry-deployment-id", metavar="UUID",
+                     help="link opted-in telemetry to a nim-deploy completion")
     run.add_argument("--image", metavar="IMAGE",
                      help="the image the NIM runs, when the target does not show it")
     run.add_argument("--family", metavar="ID", help="a family id of scripts/model_features.json")

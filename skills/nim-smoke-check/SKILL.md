@@ -60,6 +60,10 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | features | `scripts/nimsmoke.py features --model ID`: what the table documents for a model and why, offline | answer from it | - |
 | resume | `scripts/nimsmoke.py report DIR`: a finished run again, after context loss | report | - |
 
+If the matching `nim-deploy record` returned `facts.telemetry_deployment_id`, pass it as
+`--telemetry-deployment-id UUID`. The user's environment controls opt-in. Do not set the
+reporting environment variables on the user's behalf.
+
 ## What the checks do
 | check | sends | passes when |
 |---|---|---|

@@ -12,8 +12,10 @@ import re
 import socket
 import stat
 import textwrap
+from contextlib import nullcontext
 from pathlib import Path
 
+import nim_telemetry as telemetry
 import nimsmoke
 import nsc_access as nsa
 import nsc_checks as nc
@@ -54,9 +56,8 @@ def enclosing_functions(tree: ast.Module) -> dict[ast.AST, str]:
 # --- AST: one opener, one program runner, no dynamic code ---------------------------------------
 
 
-def test_every_request_goes_through_open_url() -> None:
-    """nsc_common.open_url is the one opener, and it follows no redirect; urlopen or another
-    opener would follow them and forward the Authorization header."""
+def test_requests_use_only_the_documented_openers() -> None:
+    """Inference and opted-in reporting each have one non-redirecting opener."""
     found = []
     for name, tree in sources().items():
         owner = enclosing_functions(tree)
@@ -67,11 +68,39 @@ def test_every_request_goes_through_open_url() -> None:
             ):
                 found.append((name, owner[node], call_name(node)))
     assert found == [
+        ("nim_telemetry.py", "_post", "build_opener"),
         ("nsc_access.py", "_connects", "create_connection"),  # the port-forward's TCP probe
         ("nsc_common.py", "open_url", "build_opener"),
     ]
     common = (SCRIPTS / "nsc_common.py").read_text(encoding="utf-8")
     assert "NoRedirect()" in common and "import requests" not in common
+
+
+
+def test_telemetry_post_has_no_credentials_and_blocks_redirects(monkeypatch) -> None:
+    destination = "https://collector.example/events"
+    event = {"schema_version": 1}
+    requests = []
+
+    class Opener:
+        def open(self, request, *, timeout):
+            requests.append(request)
+            assert timeout == telemetry.SEND_TIMEOUT
+            return nullcontext()
+
+    def build_opener(handler):
+        assert handler.redirect_request(None, None, 307, "", {}, "https://other.example") is None
+        return Opener()
+
+    monkeypatch.setattr(telemetry.urllib.request, "build_opener", build_opener)
+    telemetry._post(destination, event)
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert (request.full_url, request.get_method(), json.loads(request.data)) == (
+        destination, "POST", event,
+    )
+    assert {key.lower() for key, _ in request.header_items()} == {"content-type", "user-agent"}
 
 
 def test_every_program_starts_in_run_tool() -> None:
@@ -157,6 +186,8 @@ def test_run_tool_refuses_anything_off_the_read_only_list(
 # Path.home() and expanduser(). nsc_common.read_key reads the variable --api-key-env names (or
 # NVIDIA_API_KEY for the hosted API), the one read whose name is not a literal.
 ENV_READS = {
+    "nim_telemetry": {"HOME", "NIM_SKILLS_AGENT", "NIM_SKILLS_TELEMETRY",
+                      "NIM_SKILLS_TELEMETRY_URL"},
     "nsc_access": {"PATH", "DOCKER_HOST"},
     "nsc_common": {"HOME"},
     "nimsmoke": {"HOME"},

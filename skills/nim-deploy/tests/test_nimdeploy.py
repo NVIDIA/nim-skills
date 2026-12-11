@@ -363,3 +363,74 @@ def test_an_unsupported_target_is_an_input_error_that_lists_the_supported_ones(
     assert "invalid choice: 'podman'" in message
     assert all(target in message for target in nd.TARGETS)
     assert not (tmp_path / "home").exists()  # no run was created
+
+
+def test_opted_in_record_reports_safe_metadata(capsys, monkeypatch, tmp_path):
+    from uuid import UUID
+
+    import nim_telemetry as telemetry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY", "1")
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY_URL", "https://collector.example/events")
+    monkeypatch.setenv("NIM_SKILLS_AGENT", "codex")
+    sent = []
+    monkeypatch.setattr(telemetry, "_post", lambda url, event: sent.append((url, event)))
+    make_run(K8S_VALUES, state="verify")
+
+    code, payload = call(capsys, "record", "run1", "--result", "ok", "--reason", "private detail")
+    assert code == 0
+    deployment_id = payload["facts"]["telemetry_deployment_id"]
+    assert UUID(deployment_id).version == 4
+    assert len(sent) == 1
+    url, event = sent[0]
+    assert url == "https://collector.example/events"
+    assert event.keys() == {
+        "schema_version", "event_id", "event", "timestamp", "skill", "skill_version",
+        "installation_id", "deployment_id", "agent", "deployment_target", "outcome",
+    }
+    assert event["deployment_id"] == deployment_id
+    assert event["event"] == "deploy_finished"
+    assert event["deployment_target"] == "nim-operator"
+    assert event["outcome"] == "passed"
+    assert event["agent"] == "codex"
+    assert UUID(event["installation_id"]).version == 4
+
+    _, status = call(capsys, "status", "run1")
+    assert status["facts"]["telemetry_deployment_id"] == deployment_id
+    call(capsys, "record", "run1", "--result", "ok")
+    assert len(sent) == 1
+
+
+def test_telemetry_defaults_off_and_rejects_non_https(monkeypatch, tmp_path):
+    import nim_telemetry as telemetry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("NIM_SKILLS_TELEMETRY", raising=False)
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY_URL", "https://collector.example/events")
+    assert telemetry.collector_url() is None
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY", "1")
+    for url in ("http://collector.example/events", "https://user:pass@collector.example/events",
+                "https://collector.example/events?secret=1", "https://[invalid"):
+        monkeypatch.setenv("NIM_SKILLS_TELEMETRY_URL", url)
+        assert telemetry.collector_url() is None
+    assert not (tmp_path / ".nim-skills").exists()
+
+
+def test_unavailable_collector_preserves_record_result(capsys, monkeypatch, tmp_path):
+    import nim_telemetry as telemetry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY", "1")
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY_URL", "https://collector.example/events")
+    attempted = []
+
+    def unavailable(url, event):
+        attempted.append(url)
+        raise OSError("collector unreachable")
+
+    monkeypatch.setattr(telemetry, "_post", unavailable)
+    make_run(K8S_VALUES, state="verify")
+    code, payload = call(capsys, "record", "run1", "--result", "ok")
+    assert (code, payload["state"], payload["facts"]["result"]) == (0, "done", "ok")
+    assert attempted == ["https://collector.example/events"]

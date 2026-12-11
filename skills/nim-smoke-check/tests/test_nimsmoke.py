@@ -1590,3 +1590,39 @@ def test_help_of_every_subcommand_has_an_example(command: str) -> None:
     code, text, _ = kit.run_cli("nimsmoke.py", *argv, raw=True)
     assert code == 0 and "Example: python3 scripts/nimsmoke.py" in text
     assert "usage:" in text
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_opted_in_smoke_reports_observed_backend_only_on_real_runs(tmp_path, monkeypatch, dry_run):
+    from uuid import uuid4
+
+    import nim_telemetry as telemetry
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY", "1")
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY_URL", "https://collector.example/events")
+    sent = []
+    monkeypatch.setattr(telemetry, "_post", lambda url, event: sent.append(event))
+    deployment_id = str(uuid4())
+
+    with kit.FakeNim(LLAMA) as nim:
+        args = ["run", "--url", nim.url, "--out", str(tmp_path / "out"),
+                "--telemetry-deployment-id", deployment_id, "--checks", "chat"]
+        if dry_run:
+            args.append("--dry-run")
+        with pytest.raises(SystemExit) as result:
+            nimsmoke.main(args)
+    assert result.value.code == 0
+    if dry_run:
+        assert sent == []
+        return
+    assert len(sent) == 1
+    event = sent[0]
+    assert event["deployment_id"] == deployment_id
+    assert event["event"] == "smoke_check_finished"
+    assert event["outcome"] == "passed"
+    assert event["inference_backend"] == "vllm"
+    assert event["inference_verified"] is True
+    assert event["backend_source"] == "model_metadata"
+    assert event["duration_ms"] >= 0
+    assert nim.url not in json.dumps(event)
