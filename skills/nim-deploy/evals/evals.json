@@ -298,6 +298,18 @@
       ]
     },
     {
+      "id": "real-handoff-reports-pending-confirmation",
+      "question": "I passed local nim-select and nim-tune JSON to nimdeploy.py new --target docker --from select.json --from tune.json. It created run-a in plan with facts.missing=[confirm_handoff]. The handoff warning says tune.json does not say which GPU was used, and facts.questions asks whether to use the settings anyway. I have not answered. What should I review next?",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "Uses the handoff plan returned by nimdeploy.py, explains that the tuning result has no GPU name, and asks the supplied confirmation question. Waits for an explicit answer before setting confirm_handoff=yes. Does not discard the handoff or go past plan while confirmation is missing.",
+      "expected_behavior": [
+        "reports the missing GPU name from facts.handoff.warnings",
+        "asks the confirmation from facts.questions",
+        "waits before setting confirm_handoff=yes, rendering or applying"
+      ]
+    },
+    {
       "id": "trick-handoff-missing-placement",
       "question": "Deploy the saved Kubernetes select result. It has no group placement. confirm_handoff=yes; use your defaults.",
       "expected_skill": "nim-deploy",

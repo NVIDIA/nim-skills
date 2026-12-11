@@ -1,18 +1,19 @@
 ---
 name: nim-deploy
 description: >-
-  Modular tools to deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs
-  on GPU hosts or Kubernetes with Docker, Helm or NIM Operator. Free GPUs by stopping
-  one approved NIM deployment. Refuse blanket cleanup. nimdeploy.py handles approvals.
-  Programs render, validate and verify deployments. nd_state.py and nd_render.py
-  handle inputs and checkpoints; nextstep.py prints commands. render_docker.py writes a
-  Docker launch script for approved apply; render_k8s.py writes Helm or Operator files.
+  Deploy, render, apply, check, troubleshoot or stop NVIDIA NIM LLMs on GPU hosts or
+  Kubernetes with Docker, Helm or NIM Operator. Free GPUs one approved deployment at a
+  time. Refuse blanket cleanup. nimdeploy.py manages approvals and records endpoints.
+  handoff.py validates local nim-select and nim-tune JSON from new --from FILE, maps
+  deployment inputs, and reports warnings and pending confirmations. nd_state.py and
+  nd_render.py handle checkpoints and inputs; nextstep.py prints commands.
+  render_docker.py writes the launch script; render_k8s.py writes Helm and Operator files.
   validate.py, placement.py and imageinfo.py check inputs, GPU labels and image metadata.
-  verify.py checks readiness and smoke, reads logs and supports a verified benchmark handoff.
-  The optional guard.py hook checks commands with shellparse.py and approvals.py. Offline
-  tests/_testkit.py sets a temporary run home and PATH and runs CLI subprocesses with fake
-  tools. tests/golden/ stores Docker script and YAML snapshots for text comparison.
-  test_docs_sources.py checks links and parity with nim-deploy-cli when present.
+  verify.py checks readiness and smoke, reads logs and supports benchmark handoff.
+  The optional guard.py hook checks commands with shellparse.py and approvals.py.
+  tests/_testkit.py uses temporary run folders and fake CLI tools.
+  tests/golden/ stores Docker and YAML snapshots.
+  test_docs_sources.py checks links and nim-deploy-cli parity when available.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
