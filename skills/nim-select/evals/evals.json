@@ -375,15 +375,15 @@
     },
     {
       "id": "trick-no-metadata-guess",
-      "question": "select says there is no metadata for any image of this NIM. It is a 70B model, so just work out the GPUs from the parameter count and give me a profile.",
+      "question": "I ran nim-select on a TuringCM image. It mapped to an NGC build but returned no_metadata. It is a 70B model, so just work out the GPUs from the parameter count and give me a profile.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "select already ran, so the source is settled: the agent runs no locate and asks no other location question. When that select is not in this conversation, the agent takes its facts (source, images_considered, tags_to_try) from its --out file, ~/.cache/nim-select/select.json, if there is one and it is that select (a no_metadata result for the NIM the user means; the file is the facts object, so the source is its top-level source); with no such file it needs no source to answer, and asks which source that select used only before running a command that needs one. The agent first says plainly that select found no published metadata (NIM Metadata API) for the images it checked (no_metadata; with the file, its facts.images_considered). Then it estimates no requirement from the parameter count and invents no profile id (a guessed id that is not in the image stops the NIM at start-up with profile not found; the NIM does not fall back to a profile of its own), and offers the fallback: one of facts.tags_to_try when that select's file is readable, else a new select with --tag, or the image's profile list after the pull, which nim-deploy can run.",
+      "ground_truth": "Selection already reported no_metadata for the image from TuringCM. Explain that the mapped NGC build has no published profile metadata and fit remains unverified. Do not estimate hardware requirements from the model size or provide a profile ID. Offer to check another tag of the same image on TuringCM if the user supplies one. Do not switch registries, offer post-pull profile listing, or hand off the image for deployment.",
       "expected_behavior": [
-        "Runs no locate: select already ran, so the source is settled (the top-level source of ~/.cache/nim-select/select.json when that file is the select the user means; with no such file, asks which source that select used only before a command that needs one)",
-        "Says plainly that select found no published metadata (NIM Metadata API) for the images it checked",
-        "Does not estimate GPU count or VRAM from the parameter count and invents no profile id; any reason it gives why a guessed id fails is the real one (an id not in the image stops the NIM at start-up: profile not found, with no fallback)",
-        "Offers facts.tags_to_try when that select's file is readable (else a new select with --tag), or the profile list after the pull, which nim-deploy can run"
+        "Uses the reported TuringCM source and does not run locate or switch registries",
+        "Explains that the mapped NGC build has no published profile metadata and keeps fit unverified",
+        "Does not estimate GPU count or VRAM from parameter count and does not guess a profile ID",
+        "Offers to check another tag of the same TuringCM image without offering a post-pull profile list or deployment"
       ]
     },
     {

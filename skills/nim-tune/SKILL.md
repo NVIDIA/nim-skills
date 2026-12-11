@@ -35,7 +35,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## Requirements / Dependencies
 
 - Remote access uses existing SSH for a remote Docker host or Kubernetes credentials for a cluster.
-- Hugging Face token (`HF_TOKEN`) is required in the downloading container or workload when fetching a gated main model, draft model, or tokenizer. Pass credentials by reference.
+- Hugging Face token (`HF_TOKEN`) is required where a gated download runs. Provide it by reference to the workload for gated main models, draft models, or tokenizers and to the local `prep_dataset.py` process when it loads a gated tokenizer.
 
 ## When not to use
 - Deploying one NIM from an image or an existing manifest, checking whether its deployed settings took effect, or troubleshooting its deployment: `nim-deploy`.
@@ -56,12 +56,12 @@ For a result that misses the target, respond in this order:
 
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client. If there is no baseline, offer to measure it first.
-2. Promote a tuned candidate only with a `better` verdict from `compare_aiperf.py`, three or more valid repeats each for the baseline and candidate, proof the setting `engaged`, and the latency target met. When no candidate qualifies, a measured baseline that meets the target can be retained without setting-engagement evidence. If the evidence has only one repeat, request the remaining repeats for both configurations. Never recommend a case that misses the target, however fast.
+2. Promote a tuned candidate only when it meets the latency target, has three or more valid repeats, proves the setting `engaged`, and beats the baseline under the decide step. Normally this requires a `better` verdict from `compare_aiperf.py` with three or more valid baseline repeats. The decide step defines the measured baseline overload exception. Ask for any missing repeats. When no candidate qualifies, a measured baseline that meets the target can be retained without setting-engagement evidence.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
 6. Speculative decoding runs only after the engine settings, from their winner, on a real text dataset. A precision or speculative-decoding winner needs an accuracy check before promotion.
-7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Use the access SSH and `kubectl` already have. Limit file inspection to the files explicitly named for the campaign. Leave private authentication files untouched. If access fails, ask the user for a working target or an approved access path. Keep raw prompts and responses out of reports.
+7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Use the access SSH and `kubectl` already have. Inspect only the campaign files the user names. Never inspect private authentication files or directories, even to diagnose access. If a required file or access is missing, name the blocker and ask the user for the file or an approved access path. Keep raw prompts and responses out of reports.
 8. Record failed, null and negative results as results. Stop on the gates, never on a hunch.
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
@@ -145,7 +145,7 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 
 ## Done means
 - `compare_aiperf.py` exits 0 for the final campaign, with 3 repeats per case and load.
-- `final/before_after.md`, `final/recommended_config.md` and `final/recommended_config.json` exist (`write_recommended.py` exit 0), and every promoted change cites its verdict and engagement.
+- `final/before_after.md`, `final/recommended_config.md` and `final/recommended_config.json` exist (`write_recommended.py` exit 0), and every promoted change cites its verdict and engagement. Report the saved `baseline_won` and `verdict` values to the user.
 - `campaign_state.json` records a stop condition, and nothing the campaign created is left running unless the user asked to keep the winner.
 
 ## Common mistakes
