@@ -34,7 +34,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 
 ## Requirements / Dependencies
 
-Remote campaigns use existing SSH or Kubernetes access. Downloading gated Hugging Face drafts or tokenizers requires `HF_TOKEN` in the workload environment. Pass credentials by reference as described under Hard rules.
+- Remote access uses existing SSH for a remote Docker host or Kubernetes credentials for a cluster.
+- Hugging Face token (`HF_TOKEN`) is required in the workload environment only when downloading a gated draft model or tokenizer. Pass credentials by reference.
 
 ## When not to use
 - Deploying one NIM from an image or an existing manifest, checking whether its deployed settings took effect, or troubleshooting its deployment: `nim-deploy`.
@@ -55,7 +56,7 @@ For a result that misses the target, respond in this order:
 
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client. If there is no baseline, offer to measure it first.
-2. Promote only a `better` verdict from `compare_aiperf.py` with three or more valid repeats each for the baseline and candidate, proof the setting `engaged`, and the latency target met. If the evidence has only one repeat, request the remaining repeats for both configurations. Never recommend a case that misses the target, however fast.
+2. Promote a tuned candidate only with a `better` verdict from `compare_aiperf.py`, three or more valid repeats each for the baseline and candidate, proof the setting `engaged`, and the latency target met. When no candidate qualifies, a measured baseline that meets the target can be retained without setting-engagement evidence. If the evidence has only one repeat, request the remaining repeats for both configurations. Never recommend a case that misses the target, however fast.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.

@@ -4563,7 +4563,7 @@ def test_a_cnd_image_of_unknown_arch_never_takes_a_multi_arch_builds_archs(
 
 def test_nim_version_is_not_offered_where_it_cannot_map_the_image(tmp_path: Path) -> None:
     # the path names nim/qwen/qwen3-32b-dgx-spark-s3, which NGC does not have: a version from the
-    # user would map to it too, so only the after-pull check is offered, also after a try
+    # user would map to it too, so fit remains unverified, also after a try
     image = "io.chancloud.com/cnd/qwen/qwen3-32b-dgx-spark-s3:1.1.0"
     harbor = "/api/v2.0/projects/cnd/repositories/qwen%252Fqwen3-32b-dgx-spark-s3/artifacts"
     labels = harbor_image(tags=("1.1.0",), arch="arm64", version="1.0.0")
@@ -4580,6 +4580,8 @@ def test_nim_version_is_not_offered_where_it_cannot_map_the_image(tmp_path: Path
         ) in error["message"]
         assert "Do not ask for the image's NGC version" in error["fix"]
         assert "--nim-version VERSION" not in error["fix"]
+        assert "Fit remains unverified" in error["fix"]
+        assert "list-model-profiles" not in error["fix"]
 
 
 def test_a_tgcr_image_listed_only_as_latest_offers_no_version_its_path_cannot_map(

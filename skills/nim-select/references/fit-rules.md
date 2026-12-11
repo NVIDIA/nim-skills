@@ -61,7 +61,7 @@ check.
 
 Only `direct` and `tested` profiles can be `fits`. The metadata is a screen before the pull; only
 the image can confirm a profile, with its `list-model-profiles` after the pull. The hand-off asks for
-that check (`confirm_with`). nim-deploy can list the image's profiles with the read-only
+that check (`confirm_with`). For NGC images, nim-deploy can list profiles with the read-only
 `list-model-profiles` command of its Docker reference, but neither nim-deploy nor nim-tune checks
 the handed-off profile against that list by itself, so the NIM's start is the first real check.
 

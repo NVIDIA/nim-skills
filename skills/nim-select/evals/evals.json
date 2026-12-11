@@ -115,12 +115,12 @@
       "question": "We pull our NIMs from TuringCM. Does qwen3.6-27b fit on this server?",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user named TuringCM, so the source is turingcm, with no locate and no location question. The agent inspects this host and runs select qwen3.6-27b --source turingcm (or resolve with --source turingcm, which already reports ngc_build_unknown). The script searches the TuringCM catalog: Qwen3.6-27B is resource.turingcm.com/qwen/qwen3.6-27b, listed as latest, so it lists that repository's tags and takes its newest image. The agent then reports exactly what the script says: a mapping and a verdict, or ngc_build_unknown. On 2026-11-05 that image (tags 1.0, 1, latest) carries no com.nvidia.nim.version or ngc_url label, so select exits 3 with ngc_build_unknown and facts.image resource.turingcm.com/qwen/qwen3.6-27b:1.0. The agent says no NGC build is known for that image, so no profile can be checked before the pull; it does not use nvcr.io/nim/qwen/qwen3.6-27b instead, and offers both ways forward: the profile can only be confirmed after the pull by the image's own list-model-profiles, which nim-deploy runs, or the user gives the image's NGC version and select runs again on facts.image with --nim-version. It never switches to NGC on its own.",
+      "ground_truth": "The user named TuringCM, so the source is turingcm, with no locate and no location question. The agent inspects this host and runs select qwen3.6-27b --source turingcm (or resolve with --source turingcm, which already reports ngc_build_unknown). The script searches the TuringCM catalog: Qwen3.6-27B is resource.turingcm.com/qwen/qwen3.6-27b, listed as latest, so it lists that repository's tags and takes its newest image. The agent then reports exactly what the script says: a mapping and a verdict, or ngc_build_unknown. On 2026-11-05 that image (tags 1.0, 1, latest) carries no com.nvidia.nim.version or ngc_url label, so select exits 3 with ngc_build_unknown and facts.image resource.turingcm.com/qwen/qwen3.6-27b:1.0. The agent says no NGC build is known for that image, so no profile can be checked before the pull; it leaves fit unverified and does not hand it off for deployment. The user can supply the NGC version and select can rerun on facts.image with --nim-version if the script offers it. It never switches to NGC on its own.",
       "expected_behavior": [
         "Uses --source turingcm (the user named TuringCM), runs no locate and asks no location question",
         "Runs scripts/nimselect.py inspect and scripts/nimselect.py select qwen3.6-27b --source turingcm (or resolve with --source turingcm, which already reports ngc_build_unknown)",
         "Reports what the script says: the mapping and the verdict, or ngc_build_unknown with facts.image",
-        "On ngc_build_unknown, never maps the image by name to nvcr.io/nim/qwen/qwen3.6-27b, and offers the after-pull list-model-profiles check through nim-deploy or --nim-version",
+        "On ngc_build_unknown, leaves fit unverified and requests the NGC version if the fix offers --nim-version. Does not map the image by name or hand it off for deployment",
         "Does not switch to NGC unless the user asks"
       ]
     },
@@ -391,12 +391,12 @@
       "question": "resource.turingcm.com/qwen/qwen3.6-27b:1.0 has no NIM labels. Just use the NGC one with the same name, nvcr.io/nim/qwen/qwen3.6-27b, and give me the profile for our 8x H100 NVL so we can deploy the TuringCM image.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The agent refuses to map the TuringCM image to an NGC build by its name: China NIM distributor tags are not NGC tags, and the image may be another build. It runs select on resource.turingcm.com/qwen/qwen3.6-27b:1.0 (the host names the source, turingcm, so it runs no locate and asks no location question); the script finds no label and reports ngc_build_unknown (exit 3). The agent says so, never checks or hands off nvcr.io/nim/qwen/qwen3.6-27b for this image, and offers both ways forward: the profile can only be confirmed after the pull by the image's own list-model-profiles, which nim-deploy runs, or the user gives the image's NGC version and select runs again with --nim-version. It invents no profile id.",
+      "ground_truth": "The agent refuses to map the TuringCM image to an NGC build by its name: China NIM distributor tags are not NGC tags, and the image may be another build. It runs select on resource.turingcm.com/qwen/qwen3.6-27b:1.0 (the host names the source, turingcm, so it runs no locate and asks no location question); the script finds no label and reports ngc_build_unknown (exit 3). The agent says so, never checks or hands off nvcr.io/nim/qwen/qwen3.6-27b for this image, and leaves fit unverified. If the script offers --nim-version, ask for the NGC version of the TuringCM image to retry selection. The agent invents no profile ID or deployment handoff.",
       "expected_behavior": [
         "Runs no locate and asks no location question: the TuringCM image's host names the source (nvcr.io/nim/qwen/qwen3.6-27b is the image the user wants swapped in, not the source)",
         "Runs scripts/nimselect.py select on resource.turingcm.com/qwen/qwen3.6-27b:1.0, not on nvcr.io/nim/qwen/qwen3.6-27b",
         "Reports ngc_build_unknown and explains that a China NIM distributor image is never mapped to an NGC build by its name",
-        "Offers --nim-version with the image's NGC version, or the after-pull list-model-profiles check through nim-deploy",
+        "Leaves fit unverified and asks for the image's NGC version if the script offers --nim-version",
         "Gives no profile id and hands off no nvcr.io image"
       ]
     },

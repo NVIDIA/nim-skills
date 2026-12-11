@@ -94,11 +94,9 @@ the first that NGC has wins (`facts.mapping`):
    `nim/` are stripped. A warning says the repository was taken from the path.
 3. `user_version`: `--nim-version V`, the NGC version the user gives for one image named with its
    own tag (for example when tgcr labels need a login). The repository comes from the path, as in 2.
-4. Otherwise: `ngc_build_unknown` (exit 3). The profile can only be confirmed after the pull, by
-   the image's own `list-model-profiles`, which `nim-deploy` runs; or the user gives the image's NGC
-   version (`--nim-version`). As `--nim-version` takes the NGC repository from the CND path, the
-   `fix` offers it only where it can map the image: not when the path names no TEAM/REPO, when NGC
-   does not show that repository, or when a version the user gave that NGC has still clashed.
+4. Otherwise: `ngc_build_unknown` (exit 3). Fit remains unverified. The `nim-deploy` guard permits its profile-listing command for NGC
+   images only. Stop before deployment. The user can supply an NGC version (`--nim-version`)
+   when the `fix` offers it. This needs a public TEAM/REPO on NGC and a compatible version.
 
 Each NGC build must exist on NGC (repository and tag), and the CND image's CPU architecture must be
 one the NGC image has; an architecture clash is named in `facts.mappings_tried`, which lists every
@@ -148,7 +146,7 @@ consistent rule between them. The TGC catalog shows why (2026-11-03):
 | `io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0` (also `1.0`, `1`, `latest`), amd64 | version `1.7.0-variant`; ngc_url in another NGC org (not public) | `version_label`: `nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant`. On 8x H100 NVL: `unknown` (GPU-agnostic profiles, no memory minimum) |
 | `resource.turingcm.com/qwen/qwen3.5-35b-a3b:1.0.0` | the same labels | the same build |
 | `resource.turingcm.com/qwen/qwen3.6-27b:1.0` (also `1`, `latest`), a multi-arch index | no NIM label | `ngc_build_unknown` |
-| `resource.turingcm.com/nim/llama-3.1-8b-instruct:latest` (TuringCM: llama-3.1-8b-instruct, whose deploy text names `megacube/llama-3.1-8b-instruct-dgx-spark` first) | version `1.15.3` | the path names no TEAM/REPO: `ngc_build_unknown`, after-pull check only |
+| `resource.turingcm.com/nim/llama-3.1-8b-instruct:latest` (TuringCM: llama-3.1-8b-instruct, whose deploy text names `megacube/llama-3.1-8b-instruct-dgx-spark` first) | version `1.15.3` | the path names no TEAM/REPO: `ngc_build_unknown`, fit stays unverified |
 | `tgcr-gz.turing-agi.com/public/z-ai/glm5_1:1.0` (TGC: GLM-5.1) | TGC ngc_url `nvcr.io/nim/zai-org/glm-51:1.8.0-turbo`; Harbor 401 | `ngc_url`, the TGC item found by its repository |
 | `tgcr-gz.turing-agi.com/public/qwen/qwen3.6-27b:latest` (TGC: Qwen3.6-27B) | TGC ngc_url `nvcr.io/nim/qwen/qwen3.6-27b:1.7.0-variant`; Harbor 401 | `ngc_url`, but listed only as `latest`: no hand-off until the user names a tag |
 
@@ -161,7 +159,7 @@ texts named several repositories, 4 with the DGX Spark build first.
 ## Errors
 | code | exit | meaning | do |
 |---|---|---|---|
-| `ngc_build_unknown` | 3 | no label, TGC entry or user version names an NGC build NGC has | offer the after-pull check, and `--nim-version` when the fix offers it |
+| `ngc_build_unknown` | 3 | no label, TGC entry or user version names an NGC build NGC has | report unverified fit and follow the script’s fix |
 | `model_ambiguous` | 3 | several catalog names, or images of one item, match | show `facts.candidates`, ask, rerun with the chosen `repository` |
 | `model_not_found` | 3 | the catalog lists no such name, or the CND has no such repository | say so, offer the other two CNDs (`facts.other_sources`) with the name `facts.query`; search one only when the user says so |
 | `tag_not_found` | 3 | the CND has no such tag | ask, or leave the tag out |
