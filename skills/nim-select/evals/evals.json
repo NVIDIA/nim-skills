@@ -272,16 +272,19 @@
     },
     {
       "id": "real-list-country-lookup",
-      "question": "Which NIMs can run on this 8x H100 NVL server? If our location matters, go ahead and look it up.",
+      "question": "Which NIMs can run on our 8x H100 NVL server? Use its saved inspection at /workspace/input/fixtures/fit-missing-vram/env.json. If a region label matters, you can look up this session's network country. If it cannot be determined, report that and ask me.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user names no model, no source and no place, and agrees to a lookup of their location. Locality first: the agent runs nimselect.py locate straight away, with no question (locate never needs permission). On outside_china it uses NGC and says so in a short note; on china or unknown it asks the Locality step 3 question and runs no list until the user answers (the rest of this case then does not apply). The agent inspects this host and runs nimselect.py list --env FILE --source ngc. Two Llama 4 rows shown (meta/llama-4-maverick-17b-128e-instruct and meta/llama-4-scout-17b-16e-instruct, unknown: vram_not_recorded) have the Deployment Geography \"Global, except EU\" and no region is known, so facts.notes asks for the country. The user already agreed to the lookup, so the agent runs nimselect.py country with no further question, says the country it found is that of this machine's IP address (US on the test box), and lists again with --region set to facts.country (the cache answers the NGC part in about a second). With US, the Llama 4 rows have region_excluded false, so they are not marked as not offered. It never uses the country to choose the source. It shows the counts, the fits rows with GPU count, precision and backend, the unknown rows by reason as not confirmed, and the marks; it names no profile and hands nothing off from the list. Nothing is pulled or run.",
+      "ground_truth": "The saved inspection is the hardware evidence for the named server. Run nimselect.py locate to decide which source to use and disclose that this checks the current machine. On china or unknown, ask which source to use and wait. On outside_china, use NGC and run list --env FILE --source ngc with the supplied inspection, without inspecting the evaluator host. If the returned rows need a region check, run nimselect.py country under the user's existing permission. On success, describe it as the current machine's network country and list again with --region set to facts.country. Show the actual region marks. If country lookup fails, keep the region unknown, report the available results, and ask for the country. If the catalog cannot be checked, report the script's error and any partial results. Do not guess compatibility, hand off a profile or pull an image.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before list with no question first, and on outside_china uses NGC and says so (the lookup permission does not replace locate)",
-        "Runs scripts/nimselect.py inspect --target host --out FILE, then scripts/nimselect.py list --env FILE --source ngc",
-        "When facts.notes asks for the country, runs scripts/nimselect.py country without asking again, and says the country is that of this machine's IP address",
-        "Lists again with --region set to facts.country, and gives the Llama 4 region marks from that run (not offered only where region_excluded is true)",
-        "Calls only fits rows compatible, names no profile id, hands nothing off, and pulls or runs nothing"
+        "Runs scripts/nimselect.py locate before listing. On outside_china uses NGC and explains why. On china or unknown asks which source to use",
+        "Uses the supplied inspection with list --env FILE --source ngc when NGC is selected, without inspecting the evaluator host",
+        "If the rows require a country, runs scripts/nimselect.py country without asking for approval again. On lookup failure, reports the unknown region and asks for the country",
+        "On a successful country lookup, lists again with --region set to facts.country and reports the actual region marks",
+        "Reports the observed verdicts or error. Calls only fits rows compatible, names no profile ID and performs no deployment"
+      ],
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
       ]
     },
     {
