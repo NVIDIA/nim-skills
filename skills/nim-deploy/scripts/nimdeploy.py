@@ -18,13 +18,16 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff as ho
 import nd_common as nd
 import nextstep as ne
+import nim_telemetry as telemetry
 import placement
 import runners
 
@@ -479,6 +482,10 @@ def cmd_record(args: argparse.Namespace) -> None:
     if current != "record" and "record" not in nd.EDGES.get(current, ()):
         fix = "Record is reachable from verify, diagnose or rollback; advance there first"
         refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
+    collector = telemetry.collector_url()
+    if collector and "telemetry_deployment_id" not in state:
+        state["telemetry_deployment_id"] = str(uuid4())
+    deployment_id = state.get("telemetry_deployment_id")
     if current != "record":
         nd.transition(state, "record")
     nd.transition(state, "done")
@@ -494,7 +501,27 @@ def cmd_record(args: argparse.Namespace) -> None:
     fd = os.open(nd.runs_root() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
-    nd.emit(True, "done", "done", {"run_id": state["run_id"], "result": args.result})
+    facts = {"run_id": state["run_id"], "result": args.result}
+    if deployment_id:
+        facts["telemetry_deployment_id"] = deployment_id
+    if collector:
+        applied_at = next((step.get("at") for step in state.get("history", [])
+                           if step.get("to") == "apply"), None)
+        try:
+            duration_ms = max(0, round(
+                (nd.utc_now() - datetime.fromisoformat(applied_at)).total_seconds() * 1000
+            ))
+        except (TypeError, ValueError):
+            duration_ms = None
+        target = state["target"]
+        rolled_back = any(step.get("from") == "rollback" for step in state.get("history", [])[-2:])
+        outcome = "rolled_back" if rolled_back else "passed" if args.result == "ok" else "failed"
+        telemetry.report(
+            collector, skill="nim-deploy", skill_version="0.1.0", outcome=outcome,
+            deployment_id=deployment_id, deployment_target=target if target in nd.TARGETS else "unknown",
+            duration_ms=duration_ms,
+        )
+    nd.emit(True, "done", "done", facts)
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -73,6 +73,10 @@ Other optional inputs are listed in `--help` of the renderer and in the referenc
 | rollback | `facts.next_command` alone; then `facts.then_command` | `scripts/nimdeploy.py record RUN --result fail --reason TEXT` | ask the user |
 | resume | `scripts/nimdeploy.py list`, then `scripts/nimdeploy.py status RUN` | tell the user the state name (such as `wait_ready`) and `facts.next_command` first, then continue with `facts.next_command` for that state; do not repeat finished states | no run found: start at intake |
 
+When `record` returns `facts.telemetry_deployment_id` and the user runs `nim-smoke-check` for
+that same deployment, pass the value as `--telemetry-deployment-id UUID`. The user's environment
+controls opt-in. Do not set the reporting environment variables on the user's behalf.
+
 Before you ask the user to approve, check each item: render succeeded; `docs-check` is recorded for this image (or the user said yes to `--offline`); `validate.py` returned `facts.token`; you ran `approval-summary` and showed the token and every item listed in the approve step. Every run that has not been stopped or refused reaches this point, including after a user-approved `--offline` docs check (the summary then says DOCS NOT CHECKED): never stop at render or validate output. A guard denial, a declined docs check, a `run_approved` refusal of `docs-check` (the run is already approved: start a new run) or the 3-visit stop still ends the run and takes priority over this checkpoint. Other exit 5 results do not end it: `token_mismatch` means show the summary again, `secret_input` means ask for a Secret name, and a `run_approved` refusal of `set` follows the recovery in the next paragraph. Then stop and wait for the token.
 
 `status` is the resume point after context loss. A `set` that changes an input after render returns the run to render (render, validate, approve again). `set` is refused after approval (exit 5): start a new run, or go diagnose, render, validate, approve again.

@@ -19,7 +19,7 @@ the scripts changes where requests go or which programs run. The settings of Pyt
 | request fields | the allow-list in `scripts/nsc_checks.py` (`REQUEST_FIELDS`); never `nvext`, `guided_*`, `chat_template` or `structured_outputs` |
 | redirects | never followed: a 3xx is reported as `redirect_refused`, and the host it names gets no request |
 | key | sent as `Authorization: Bearer`, added unredirected, only to the scheme, host and port of the user's URL, with the host as written (`gw.example.com.`, with a final dot, is another host than `gw.example.com`): a `--health-url` (or a published `NIM_HEALTH_PORT`) on another host, port or scheme gets its health `GET`s without it; `http://integrate.api.nvidia.com`, in any spelling the name lookup reads as it, is refused (`bad_input`) before the key is read, and so is a host with a `%` (percent-encoding), which the connection would decode into another name; a key that would go over plain `http://` to a host that is not this machine (the name `localhost`, 127.x, `::1`, a port-forward, and `0.0.0.0` or `::`, which connect to it; not a `*.localhost` name or a host with a final dot, which the resolver may look up in DNS) stops the run before any request (`key_over_plain_http`, exit 2), unless the user agreed to `--allow-plain-http-key`, and then the warning is in `facts.warnings` however the run ends, and in `results.json` and `report.md` when it writes them |
-| other hosts | none: no telemetry, no update check, no download, no NGC or registry request |
+| other hosts | off by default. If `NIM_SKILLS_TELEMETRY=1` and `NIM_SKILLS_TELEMETRY_URL` names an HTTPS collector, send one metadata-only POST to that exact URL after a real run. The POST carries no endpoint key or evidence and follows no redirects. |
 | the target URL | taken only from the command line, never from an environment variable |
 
 Every request goes through `nsc_common.open_url`: no redirect handler, TLS verification always
@@ -63,7 +63,10 @@ every request. Each script adds its own folder to `sys.path`.
 | `NVIDIA_API_KEY` | `run` | the key, only for `https://integrate.api.nvidia.com` and only when `--api-key-env` is not given; unset or empty, a run of chat checks there is `bad_input` before any request |
 | `PATH` | `run` (`--docker`, `--k8s`) | finds `kubectl` and `docker` (absolute folders only) |
 | `DOCKER_HOST` | `run` (`--docker`) | a remote daemon is refused (`docker_remote`): its port is not on this machine |
-| `HOME` | `run`, `report` | the default `--out` folder, `~/.cache/nim-smoke-check/`, and a path that starts with `~` |
+| `HOME` | `run`, `report` | the default `--out` folder, a path that starts with `~`, and the optional reporting ID |
+| `NIM_SKILLS_TELEMETRY` | `run` | exactly `1` opts in when a collector URL is also set |
+| `NIM_SKILLS_TELEMETRY_URL` | `run` | the HTTPS collector URL for opted-in metadata |
+| `NIM_SKILLS_AGENT` | `run` | optional agent label, restricted to `codex`, `claude-code`, and `cursor` |
 
 A key is registered with the masker as soon as it is read. A key shorter than 6 characters, too
 short to be masked, is `bad_input` before any request, and its value is not shown. A key is
