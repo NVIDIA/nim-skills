@@ -73,9 +73,14 @@ For an endpoint that needs a key, `--api-key-env NAME` passes the name. The key 
 runs: from this host's environment for `docker` and `local`, from the pod's environment for
 `kubernetes`. The value of `NAME` is masked in every file and log the skill writes.
 
-Warning: the shell expands the key into AIPerf's command line (`--api-key "$NAME"`). Anyone who can
-list processes where AIPerf runs (this host, or the pod) can read it with `ps` while the run lasts.
-Use a short-lived key, or run AIPerf where no one else can list processes.
+For keyed runs, the client validates the workload using AIPerf's normal flag parser. It then reads
+the key inside the Python process and passes it to the benchmark runner without putting the value
+in process arguments or writing a credential file. Before asking for plan approval, local and
+Kubernetes clients check that the AIPerf launcher can use its Python installation. The check
+takes no credential argument and sends no load. Docker installs the pinned version when it
+starts the approved run. For a keyed run, a custom Docker client image needs `python3` on
+`PATH` pointing to Python 3.11 through 3.13 with pip installed. The client uses that same
+Python installation for the keyed profile.
 
 ## Clean runs
 - Before each run the script deletes the old `profile_export_aiperf.json`, in the run folder and in
@@ -117,6 +122,11 @@ Use a short-lived key, or run AIPerf where no one else can list processes.
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
 | `tool_failed` | 4 | follow `errors[].fix`: stop an unstopped client before rerunning, restore folder or pod access after cleanup failures, or investigate a client timeout; read the saved log when the fix names one |
 | `run_had_request_errors` | 0 | the run is not counted; lower the load or ask the endpoint owner |
+| `bad_handoff` | 2 | `--from` names a file that is not a nim-deploy `endpoint.json`; pass `facts.endpoint_file` from `nimdeploy.py record RUN --result ok` |
+| `handoff_not_verified` | 3 | the deploy run did not pass its checks; finish nim-deploy's verify step first |
+| `handoff_mismatch` | 3 | `--endpoint` or `--model` disagrees with the `--from` file; ask the user which one they mean |
+| `handoff_endpoint_required` | 2 | `--from` with `--api-key-env` requires the trusted URL for that key in `--endpoint` |
+| `handoff_unreachable_from_pod` | 3 | a deployment on this machine (a port-forward, or a local Docker NIM on `localhost`) cannot be reached from a client pod; use `--client docker` or `local`, or drop `--from` and give the in-cluster Service URL |
 | `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable |
 | `not_approved` | 5 | run `--dry-run` again, show the plan, use the plan id the user approves |
 | `baseline_mismatch` | 5 | run the baseline again with this setup, or report without a verdict |

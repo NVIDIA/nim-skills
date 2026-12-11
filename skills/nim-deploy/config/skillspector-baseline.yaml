@@ -299,4 +299,12 @@ rules:
     Reviewed 2026-11-24: The matched text is the fix field of the no-gpu triage entry. It is
     advice shown to the user ("Ask the user to install the NVIDIA Container Toolkit and run: ...")
     and the skill never executes it. The user runs the privileged commands themselves.
+- id: TP4
+  path: SKILL.md
+  message: provided code only handles orchestration/state/approval/recording and does not itself perform
+  reason: >-
+    Reviewed for PR 26: This finding treats the nimdeploy.py orchestration excerpt as the whole
+    skill. The tracked skill also ships render_docker.py, render_k8s.py, validate.py, verify.py,
+    guard.py, approvals.py and their offline tests. The description names the program responsible
+    for each stage and says the guard hook is optional. Other description findings still apply.
 fingerprints: []

@@ -26,21 +26,21 @@ def main(argv: list[str] | None = None) -> None:
         "Render the run's local artifacts and advance the run to validate.", help_text
     )
     args = parser.parse_args(argv)
-    state, inputs = nd.open_run(args.run, ("docker",), args.preview)
-    try:
-        runner = runners.runner_of(state)
-        paths = runner.render(inputs, nd.run_dir(state["run_id"]))
-    except RenderError as exc:
-        nd.reject_input(state, "docker_input", exc)
-    except ValueError as exc:
-        nd.reject_input(state, "bad_runner", exc)
-    facts = {
-        "paths": [str(path) for path in paths],
-        "sha256": {str(path): nd.sha256_file(path) for path in paths},
-        "container": runner.container_name(inputs),
-        "url": runner.ready_url(inputs),
-    }
-    nd.close_run(state, paths, facts, args.preview)
+    with nd.rendering_run(args.run, ("docker",), args.preview) as (state, inputs):
+        try:
+            runner = runners.runner_of(state)
+            paths = runner.render(inputs, nd.run_dir(state["run_id"]))
+        except RenderError as exc:
+            nd.reject_input(state, "docker_input", exc)
+        except ValueError as exc:
+            nd.reject_input(state, "bad_runner", exc)
+        facts = {
+            "paths": [str(path) for path in paths],
+            "sha256": {str(path): nd.sha256_file(path) for path in paths},
+            "container": runner.container_name(inputs),
+            "url": runner.ready_url(inputs),
+        }
+        nd.close_run(state, paths, facts, args.preview)
 
 
 if __name__ == "__main__":

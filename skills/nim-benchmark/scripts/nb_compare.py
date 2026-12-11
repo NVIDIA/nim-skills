@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""nb_compare: compare a run folder with a baseline run folder, and write the report.
+"""Helpers imported by nimbench.py to compare saved runs and format reports.
 
 A baseline is used only when its manifest matches: tool versions and image digests, mode,
 lengths, loads, repeats, seeds, test sets, items hash, temperature and token limit. A mismatch
@@ -10,7 +10,8 @@ is refused with the names of the fields that differ. Speed is compared per load 
 nim-tune rules (three repeats, under 2% is noise, overlapping repeat ranges are noise).
 Accuracy uses the paired difference on the same items and the three-way verdict
 pass, fail or inconclusive. The report holds numbers only: no prompts, no answers.
-Run it to print the key metrics: python3 scripts/nb_compare.py --metrics.
+The CLI requires --metrics and prints the key metric names as JSON under facts.key_metrics.
+Use nimbench.py compare to compare folders or write a report.
 Exit codes: 0 ok, 2 bad input. Never prompts. Stdlib only.
 """
 
@@ -44,6 +45,22 @@ def lower_is_better(metric_key: str) -> bool:
     return LOWER_IS_BETTER[metric_key.split("_")[0]]
 
 
+def measured_deployment(manifest: dict[str, Any], mode: str) -> str | None:
+    deployment = (manifest.get(mode) or {}).get("deployment")
+    return deployment.get("sha256") if isinstance(deployment, dict) else None
+
+
+def current_summary(folder: Path, manifest: dict[str, Any], mode: str) -> dict[str, Any] | None:
+    """A summary can be replaced before its corresponding manifest is saved."""
+    try:
+        summary = nb_common.read_json(folder / mode / "summary.json")
+    except (OSError, ValueError):
+        return None
+    if isinstance(summary, dict) and summary.get("deployment") == measured_deployment(manifest, mode):
+        return summary
+    return None
+
+
 def compare_perf(
     cand_manifest: dict[str, Any], base_manifest: dict[str, Any], cand_dir: Path, base_dir: Path
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
@@ -51,8 +68,11 @@ def compare_perf(
     diff = manifest_diff(cand_manifest["perf"], base_manifest["perf"], nb_perf.MATCH_FIELDS)
     if diff:
         return None, [mismatch("perf", diff)]
-    cand = nb_common.read_json(cand_dir / "perf" / "summary.json")["loads"]
-    base = nb_common.read_json(base_dir / "perf" / "summary.json")["loads"]
+    cand_summary = current_summary(cand_dir, cand_manifest, "perf")
+    base_summary = current_summary(base_dir, base_manifest, "perf")
+    if cand_summary is None or base_summary is None:
+        return None, [mismatch("perf", ["summary deployment"])]
+    cand, base = cand_summary["loads"], base_summary["loads"]
     loads: dict[str, Any] = {}
     for load in sorted(set(cand) & set(base), key=int):
         metrics = {
@@ -82,8 +102,8 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
     left by an earlier plan in the same folder is not this run's score.
     """
     try:
-        summary = nb_common.read_json(folder / "accuracy" / "summary.json")
-        if not isinstance(summary, dict) or not isinstance(summary.get("sets"), dict):
+        summary = current_summary(folder, manifest, "accuracy")
+        if summary is None or not isinstance(summary.get("sets"), dict):
             return None
         entry = summary["sets"].get(name)
         if not isinstance(entry, dict):
@@ -92,6 +112,9 @@ def current_scores(folder: Path, manifest: dict[str, Any], name: str) -> dict[st
     except (OSError, ValueError):
         return None
     if not isinstance(scores, dict):
+        return None
+    deployment = measured_deployment(manifest, "accuracy")
+    if entry.get("deployment") != deployment or scores.get("deployment") != deployment:
         return None
     items_hash = scores.get("items_hash")
     rewards = scores.get("rewards")
@@ -189,12 +212,42 @@ def compare_dirs(
 
 def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> str:
     """The report: numbers only. It names no prompt and no answer."""
-    lines = [f"# nim-benchmark report: {manifest.get('model', '?')}", ""]
-    lines.append(
-        f"Endpoint: {manifest.get('endpoint', '?')}   Plan: {manifest.get('plan_ids', {})}"
-    )
-    if (out / "perf" / "summary.json").exists():
-        summary = nb_common.read_json(out / "perf" / "summary.json")
+    labels = {"perf": "Speed", "accuracy": "Accuracy"}
+    default_target = (manifest.get("endpoint", "?"), manifest.get("model", "?"))
+    targets = {
+        mode: (section.get("endpoint", default_target[0]), section.get("model", default_target[1]))
+        for mode in labels
+        if isinstance(section := manifest.get(mode), dict)
+    }
+    first_target = next(iter(targets.values()), default_target)
+    mixed_targets = any(target != first_target for target in targets.values())
+    plans = manifest.get("plan_ids", {})
+    if mixed_targets:
+        lines = ["# nim-benchmark report", "", f"Plans: {plans}"]
+    else:
+        endpoint, model = first_target
+        lines = [f"# nim-benchmark report: {model}", "", f"Endpoint: {endpoint}   Plan: {plans}"]
+    has_handoff = False
+    for mode, (endpoint, model) in targets.items():
+        label = labels[mode]
+        if mixed_targets:
+            lines.append(f"{label} endpoint: {endpoint}, model: {model}")
+        deployment = manifest[mode].get("deployment")
+        if isinstance(deployment, dict):
+            has_handoff = True
+            lines.append(
+                f"{label} handoff: nim-deploy run {deployment.get('deploy_run')} "
+                f"({deployment.get('target')}): image {deployment.get('image')}, "
+                f"profile {deployment.get('model_profile') or 'not pinned'} "
+                f"({deployment.get('profile_check') or 'not checked'})"
+            )
+    if has_handoff:
+        lines.extend([
+            "",
+            "Handoff details come from intake. The serving instance may change at the same URL and model.",
+        ])
+    summary = current_summary(out, manifest, "perf")
+    if summary is not None:
         lines += [
             "",
             "## Speed",
@@ -221,8 +274,8 @@ def report_md(manifest: dict[str, Any], out: Path, verdicts: dict[str, Any]) -> 
                 f"{item['needed']} repeats counted. It has no verdict."
             )
         lines.append(f"\nTimes are in ms. Cache salt: {summary.get('cache_salt', '?')}.")
-    if (out / "accuracy" / "summary.json").exists():
-        summary = nb_common.read_json(out / "accuracy" / "summary.json")
+    summary = current_summary(out, manifest, "accuracy")
+    if summary is not None:
         lines += [
             "",
             "## Accuracy",
@@ -254,7 +307,7 @@ def main(argv: list[str] | None = None) -> None:
         epilog="Example: python3 scripts/nb_compare.py --metrics",
     )
     parser.add_argument(
-        "--metrics", action="store_true", help="print the metrics that decide a speed verdict"
+        "--metrics", action="store_true", required=True, help="print the speed verdict metric names as JSON"
     )
     parser.parse_args(argv)
     emit(True, "metrics", "done", {"key_metrics": list(KEY_METRICS)})

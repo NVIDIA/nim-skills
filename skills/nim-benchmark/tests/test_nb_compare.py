@@ -90,6 +90,72 @@ def test_manifest_diff_names_only_the_fields_that_differ() -> None:
     assert nb_compare.manifest_diff(a, a, ("x", "y", "z")) == []
 
 
+def test_accuracy_does_not_mix_deployment_generations(tmp_path: Path) -> None:
+    folder = make_acc_run(tmp_path / "run", [1.0])
+    manifest = nb_common.read_json(folder / "manifest.json")
+    manifest["accuracy"]["deployment"] = {"sha256": "first"}
+    manifest["plan_ids"] = {"accuracy": "p"}
+    summary_path = folder / "accuracy" / "summary.json"
+    summary = nb_common.read_json(summary_path)
+    summary["deployment"] = summary["sets"]["gsm8k"]["deployment"] = "first"
+    nb_common.write_json(summary_path, summary)
+    scores_path = folder / "accuracy" / "gsm8k" / "scores.json"
+    scores = nb_common.read_json(scores_path)
+    scores["deployment"] = "first"
+    nb_common.write_json(scores_path, scores)
+    assert nb_compare.current_scores(folder, manifest, "gsm8k") == scores
+    scores["deployment"] = "second"  # same plan ID, new deployment
+    nb_common.write_json(scores_path, scores)
+    assert nb_compare.current_scores(folder, manifest, "gsm8k") is None
+    summary["deployment"] = summary["sets"]["gsm8k"]["deployment"] = "second"
+    nb_common.write_json(summary_path, summary)
+    assert nb_compare.current_summary(folder, manifest, "accuracy") is None
+    assert "## Accuracy" not in nb_compare.report_md(manifest, folder, {})
+
+
+def test_perf_does_not_mix_deployment_generations(tmp_path: Path) -> None:
+    cand = make_perf_run(
+        tmp_path / "c", [40, 41, 42], [2.0, 2.0, 2.1], [600, 610, 620],
+        deployment={"sha256": "first"},
+    )
+    base = make_perf_run(tmp_path / "b", [80, 81, 82], [4.0, 4.1, 4.2], [300, 305, 310])
+    manifest = nb_common.read_json(cand / "manifest.json")
+    summary_path = cand / "perf" / "summary.json"
+    summary = nb_common.read_json(summary_path)
+    summary["deployment"] = "first"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert not problems and verdicts["perf"]["loads"]["8"]["verdict"] == "better"
+    assert "## Speed" in nb_compare.report_md(manifest, cand, verdicts)
+
+    summary["deployment"] = "second"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert "perf" not in verdicts
+    assert [problem["code"] for problem in problems] == ["baseline_mismatch"]
+    assert "## Speed" not in nb_compare.report_md(manifest, cand, verdicts)
+
+
+def test_perf_refuses_a_stale_baseline_deployment(tmp_path: Path) -> None:
+    cand = make_perf_run(tmp_path / "c", [40, 41, 42], [2, 2, 2], [600, 610, 620])
+    base = make_perf_run(
+        tmp_path / "b", [80, 81, 82], [4, 4, 4], [300, 305, 310],
+        deployment={"sha256": "first"},
+    )
+    summary_path = base / "perf" / "summary.json"
+    summary = nb_common.read_json(summary_path)
+    summary["deployment"] = "first"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert not problems and "perf" in verdicts
+
+    summary["deployment"] = "second"
+    nb_common.write_json(summary_path, summary)
+    verdicts, problems = nb_compare.compare_dirs(cand, base, 1.0)
+    assert "perf" not in verdicts
+    assert [problem["code"] for problem in problems] == ["baseline_mismatch"]
+
+
 def test_lower_is_better_follows_the_metric_name() -> None:
     assert nb_compare.lower_is_better("ttft_p99") and nb_compare.lower_is_better("e2e_avg")
     assert not nb_compare.lower_is_better("otps_avg") and not nb_compare.lower_is_better("rps_avg")
@@ -247,6 +313,20 @@ def test_script_prints_the_key_metrics() -> None:
         check=False,
     )
     assert json.loads(proc.stdout)["facts"]["key_metrics"] == ["ttft_p99", "itl_p99", "otps_avg"]
+
+
+def test_metrics_cli_requires_the_metrics_flag() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "nb_compare.py")],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    payload = json.loads(proc.stdout)
+    assert (proc.returncode, payload["errors"][0]["code"]) == (nb_common.EXIT_INPUT, "bad_input")
+    assert "--metrics" in payload["errors"][0]["message"]
 
 
 def test_a_baseline_graded_by_another_judge_is_refused(tmp_path: Path) -> None:

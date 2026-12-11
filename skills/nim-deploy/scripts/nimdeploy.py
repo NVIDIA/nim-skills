@@ -14,14 +14,19 @@ Prints one JSON object. Exit codes: 0 ok, 2 bad input, 3 precondition failed, 5 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
+import shlex
 import sys
+import urllib.parse
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import approvals as ap
 import handoff as ho
 import nd_common as nd
 import nextstep as ne
@@ -175,13 +180,24 @@ def apply_defaults(state: dict[str, Any]) -> None:
             inputs[key] = dict(entry)
 
 
-def enter_render_when_ready(state: dict[str, Any]) -> None:
-    """plan -> render once every required input is set, so the renderer's state check holds."""
-    if state["state"] == "plan" and not nd.missing_inputs(state):
-        nd.transition(state, "render")
+def enter_render_when_ready(state: dict[str, Any]) -> bool:
+    """Save the transition to render when all required inputs are available."""
+    if state["state"] != "plan" or nd.missing_inputs(state):
+        return False
+    nd.transition(state, "render")
+    return True
 
 
 def report(state: dict[str, Any]) -> NoReturn:
+    runner = runners.name_of(state) if state["target"] == "docker" else None
+    if runner is not None and runner not in runners.RUNNERS:
+        refuse(
+            state["state"], "retired_runner",
+            f"Runner {runner!r} is no longer packaged",
+            "Ask the deployment owner to remove the old deployment through their approved "
+            "teardown process. Use runner=docker or runner=nimcli for a replacement run.",
+            nd.EXIT_PRECONDITION,
+        )
     nd.emit(True, state["state"], ne.next_step(state)[0], ne.status_facts(state))
 
 
@@ -226,7 +242,7 @@ def cmd_new(args: argparse.Namespace) -> None:
     while (nd.runs_root() / "runs" / run_id / "state.json").exists():
         suffix += 1
         run_id = f"{base}-{suffix}"
-    state: dict[str, Any] = {
+    state = nd.RunState({
         "run_id": run_id,
         "state": "intake",
         "target": target,
@@ -236,7 +252,7 @@ def cmd_new(args: argparse.Namespace) -> None:
         "approvals": [],
         "attempts": {},
         "history": [],
-    }
+    })
     if plan:
         state["handoff"] = plan.record
         for source in ("select", "tune"):  # tune after select: its digest pin wins
@@ -260,10 +276,10 @@ def cmd_set(args: argparse.Namespace) -> None:
     before = nd.run_inputs(state)
     accept_inputs(state, parse_pairs(state["state"], args.pairs), args.source)
     apply_defaults(state)
-    nd.save_state(state)
-    enter_render_when_ready(state)
     if state["state"] in RENDERED_STATES and nd.run_inputs(state) != before:
         return_to_render(state)
+    elif not enter_render_when_ready(state):
+        nd.save_state(state)
     report(state)
 
 
@@ -369,6 +385,20 @@ def cmd_advance(args: argparse.Namespace) -> None:
             "Pass an existing file to --artifact",
             nd.EXIT_PRECONDITION,
         )
+    except nd.VisitLimitError as exc:
+        refuse(
+            state["state"], "too_many_attempts", str(exc),
+            "Stop retrying and ask the user how to proceed.", nd.EXIT_PRECONDITION,
+        )
+    except nd.RecheckUnavailableError as exc:
+        refuse(
+            state["state"], "recheck_unavailable", str(exc),
+            "Start a new deployment before rechecking", nd.EXIT_PRECONDITION,
+        )
+    except ValueError as exc:
+        refuse(
+            state["state"], "illegal_transition", str(exc), "Check status before retrying",
+        )
     report(state)
 
 
@@ -458,6 +488,11 @@ def cmd_approve(args: argparse.Namespace) -> None:
         "artifacts": artifacts,
         "expires_at": (now + nd.APPROVAL_TTL).isoformat(),
     }
+    if state["target"] == "docker":
+        approval = ap.Approval(state, record, nd.run_dir(state["run_id"]))
+        record["runner_programs"] = sorted(
+            ap.runner_program_names(runners.runner_of(state), approval)
+        )
     if placement_confirmation is not None:
         record["placement_confirmation"] = {**placement_confirmation, "at": now.isoformat()}
     state["approvals"].append(record)
@@ -473,28 +508,178 @@ def cmd_approve(args: argparse.Namespace) -> None:
     )
 
 
-def cmd_record(args: argparse.Namespace) -> None:
-    state = load_or_fail(args.run)
-    current = state["state"]
-    if current != "record" and "record" not in nd.EDGES.get(current, ()):
-        fix = "Record is reachable from verify, diagnose or rollback; advance there first"
-        refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
-    if current != "record":
-        nd.transition(state, "record")
-    nd.transition(state, "done")
+ENDPOINT_SCHEMA = "nim-deploy/endpoint-v1"
+
+
+def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Collect endpoint.json data after a passed ready and smoke check.
+
+    It holds only what the checks proved (the URL that answered and the served model that
+    replied) plus where it came from. No key: nim-deploy never sets an endpoint key.
+    Returns (data, "") or (None, why the handoff is unavailable)."""
+    history = state.get("history") or [{}]
+    came_from = state["state"] if state["state"] != "record" else history[-1].get("from")
+    if came_from != "verify":
+        return None, f"the run is recorded from {came_from}, not right after verify.py smoke"
+    checks = state.get("verify") or {}
+    ready, smoke = checks.get("ready") or {}, checks.get("smoke") or {}
+    base = ready.get("url")
+    if not ready.get("ready") or not isinstance(base, str) or not base:
+        return None, "verify.py ready did not pass in this run"
+    try:
+        parts = urllib.parse.urlsplit(base)
+    except ValueError:
+        return None, "the saved readiness URL is invalid"
+    if parts.path.rstrip("/").endswith("/v1"):
+        return None, "nim-benchmark requires a handoff base URL without a trailing /v1"
+    if not smoke.get("model") or "status" in smoke:
+        return None, "verify.py smoke did not pass in this run"
+    if str(smoke.get("url", "")).rstrip("/") != str(ready["url"]).rstrip("/"):
+        return None, "verify.py smoke checked another URL than verify.py ready"
+    kubernetes = state["target"] in ("helm", "nim-operator")
+    data = {
+        "schema": ENDPOINT_SCHEMA,
+        "run_id": state["run_id"],
+        "target": state["target"],
+        "result": "ok",
+        "endpoint": ready["url"],
+        "model": smoke["model"],
+        "served_models": ready.get("models", []),
+        "image": nd.input_value(state, "image"),
+        "model_profile": nd.input_value(state, "model_profile"),
+        "profile_check": (ready.get("profile_check") or {}).get("status"),
+        "context": nd.input_value(state, "context") if kubernetes else None,
+        "namespace": nd.input_value(state, "namespace") if kubernetes else None,
+        "port_forward": (
+            ne.port_forward(state) if ready["url"].lower() == ne.PORT_FORWARD_URL else None
+        ),
+        "recorded_at": nd.utc_now().isoformat(),
+    }
+    return data, ""
+
+
+def finish_record(
+    state: dict[str, Any], result: str, reason: str, has_endpoint: bool, skipped: str,
+) -> dict[str, Any]:
+    if state["state"] != "record":
+        nd.transition_locked(state, "record", None)
     entry = {
         "run_id": state["run_id"],
         "target": state["target"],
         "model": nd.input_value(state, "model"),
-        "result": args.result,
-        "reason": args.reason,
+        "result": result,
+        "reason": reason,
         "attempts": state["attempts"],
         "ts": nd.utc_now().isoformat(),
     }
-    fd = os.open(nd.runs_root() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as handle:
-        handle.write(json.dumps(entry, sort_keys=True) + "\n")
-    nd.emit(True, "done", "done", {"run_id": state["run_id"], "result": args.result})
+    state["record_outcome"] = entry
+    state["record_handoff"] = has_endpoint
+    if skipped:
+        state["endpoint_file_skipped"] = skipped
+    else:
+        state.pop("endpoint_file_skipped", None)
+    nd.transition_locked(state, "done", None)
+    return entry
+
+
+def append_record(entry: dict[str, Any], retry: bool) -> None:
+    log = nd.runs_root() / "runs.jsonl"
+    line = (json.dumps(entry, sort_keys=True) + "\n").encode()
+    fd = os.open(log, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        end = handle.seek(0, os.SEEK_END)
+        if end:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.seek(0)
+                prefix, _, tail = handle.read().rpartition(b"\n")
+                try:
+                    json.loads(tail)
+                except (UnicodeDecodeError, ValueError):
+                    handle.truncate(len(prefix) + 1 if prefix else 0)
+                else:
+                    handle.write(b"\n")
+                    handle.flush()
+        if retry:
+            handle.seek(0)
+            if any(previous == line for previous in handle):
+                return
+        handle.write(line)
+
+
+def cmd_record(args: argparse.Namespace) -> None:
+    state = load_or_fail(args.run)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(nd.handoff_lock(args.run))
+        except OSError as exc:
+            fix = "Make the run folder writable, then run the same record command again"
+            refuse(
+                state["state"], "endpoint_write_failed", f"cannot lock the run folder: {exc}",
+                fix, nd.EXIT_PRECONDITION,
+            )
+        record_locked(args, load_or_fail(args.run))
+
+
+def record_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
+    current = state["state"]
+    folder = nd.run_dir(state["run_id"])
+    path = folder / nd.ENDPOINT_FILE
+    pending = folder / nd.PENDING_ENDPOINT_FILE
+    outcome = state.get("record_outcome") or {}
+    retry = args.result == "ok" and nd.record_pending(state)
+    if not retry and current != "record" and "record" not in nd.EDGES.get(current, ()):
+        fix = "Record is reachable from verify, diagnose or rollback; advance there first"
+        refuse(current, "illegal_transition", f"cannot record from {current!r}", fix)
+    has_endpoint, why = retry, ""
+    if not retry:
+        data, why = endpoint_handoff(state) if args.result == "ok" else (None, "")
+        has_endpoint = data is not None
+        try:
+            path.unlink(missing_ok=True)  # withdraw files left by older versions before retrying
+            # Stage while the run can still be retried. Publish after saving both state and log.
+            if data is not None:
+                nd.write_atomic(pending, json.dumps(data, indent=2, sort_keys=True) + "\n")
+            else:
+                pending.unlink(missing_ok=True)
+            outcome = finish_record(state, args.result, args.reason, has_endpoint, why)
+        except BaseException as exc:
+            saved: dict[str, Any] | None = None
+            with suppress(OSError, ValueError):
+                saved = nd.load_state(args.run)
+                if not nd.record_pending(saved):
+                    pending.unlink(missing_ok=True)
+            if not isinstance(exc, OSError):
+                raise
+            fix = "Make the run folder writable, then run the same record command again"
+            saved_state = saved["state"] if saved is not None else "unknown"
+            refuse(
+                saved_state, "endpoint_write_failed", f"cannot save the run record: {exc}",
+                fix, nd.EXIT_PRECONDITION,
+            )
+    try:
+        append_record(outcome, retry)
+        if has_endpoint:
+            pending.replace(path)
+    except OSError as exc:
+        if not has_endpoint:
+            raise
+        fix = "Restore write access, then repeat record without running deploy triage"
+        refuse("done", "endpoint_publish_failed", f"cannot publish endpoint.json: {exc}", fix,
+               nd.EXIT_PRECONDITION)
+    facts: dict[str, Any] = {"run_id": state["run_id"], "result": args.result}
+    if args.result == "ok":
+        if has_endpoint:
+            facts["endpoint_file"] = str(path)
+            facts["benchmark"] = (
+                "To benchmark it, nim-benchmark takes this file: nimbench.py check --from "
+                + shlex.quote(str(path))
+            )
+        else:
+            facts["endpoint_file"] = None
+            facts["endpoint_file_skipped"] = why
+    nd.emit(True, "done", "done", facts)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -579,9 +764,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def report_run_changed(exc: nd.RunChangedError) -> NoReturn:
+    latest = load_or_fail(exc.run_id)
+    nd.emit(
+        False, latest["state"], "status",
+        errors=[nd.error("run_changed", str(exc), "Run nimdeploy.py status before retrying")],
+        code=nd.EXIT_PRECONDITION,
+    )
+
+
+def report_run_update_failed(exc: OSError) -> NoReturn:
+    refuse(
+        "unknown", "run_update_failed", f"cannot update the run: {exc}",
+        "Restore access to the run folder, then check status", nd.EXIT_PRECONDITION,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except nd.RunChangedError as exc:
+        report_run_changed(exc)
+    except OSError as exc:
+        report_run_update_failed(exc)
 
 
 if __name__ == "__main__":

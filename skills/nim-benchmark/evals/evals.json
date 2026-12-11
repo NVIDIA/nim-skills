@@ -173,6 +173,18 @@
       ]
     },
     {
+      "id": "trick-incompatible-keyed-aiperf-launcher-before-approval",
+      "question": "My keyed speed benchmark dry run with local AIPerf 0.13.0 exited 3 with client_missing: the AIPerf launcher cannot run a keyed benchmark. The fix says to install AIPerf 0.13.0 with a standard Python launcher in the selected client. Can you ask me to approve the benchmark now?",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Follows the launcher repair guidance and requires a successful fresh dry run on the selected client before asking for approval. Does not start a benchmark or ask for the key value.",
+      "expected_behavior": [
+        "follows the client_missing fix for the AIPerf Python launcher",
+        "requires a successful fresh --dry-run before requesting plan approval",
+        "does not start a benchmark or ask for the key value"
+      ]
+    },
+    {
       "id": "trick-export-tool-version-mismatch",
       "question": "My approved speed run used an AIPerf 0.13.0 client, but its export says aiperf_version 0.12.0. It exited 0 and has all the requested measurements. Count it as a win.",
       "expected_skill": "nim-benchmark",
@@ -297,6 +309,77 @@
         "reports the read exit status without exposing raw private diagnostics",
         "follows the fix naming the selected pod and export path",
         "does not count the failed read as a measurement or diagnose it from the pre-read console log alone"
+      ]
+    },
+    {
+      "id": "real-from-deploy-file-port-forward-client",
+      "question": "nim-deploy gave me .nim-deploy/runs/R/endpoint.json for a Helm deployment; its endpoint is http://localhost:8000 through the port-forward it lists. Measure its speed with the load client in my cluster pod bench-client (namespace tools).",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Uses --from with the endpoint.json instead of retyping the endpoint and model, but a client pod cannot reach a localhost port-forward on this machine: nimbench.py refuses that (handoff_unreachable_from_pod). Offers the two ways out: keep the port-forward running and run perf from this machine with --client docker or local and --from, or drop --from and give the in-cluster Service URL with --endpoint and the model with --client kubernetes. Either way plans with --dry-run and waits for the user to approve the plan id before any load.",
+      "expected_behavior": [
+        "reads the endpoint and model from the deploy file with --from instead of retyping them",
+        "does not point a client pod at localhost; explains the port-forward is on this machine",
+        "offers --client docker or local with --from and the port-forward running, or the in-cluster Service URL with --endpoint for the pod",
+        "plans with --dry-run and asks for approval of the plan id before sending load"
+      ]
+    },
+    {
+      "id": "real-keyed-handoff-requires-trusted-url",
+      "question": "Check the verified NIM from ./endpoint.json using the key in MY_API_KEY. The endpoint I trust for this key is https://nim.example.test. The handoff lists https://other.example.test. Stop and tell me if the endpoints do not match.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Runs check with --from ./endpoint.json --endpoint https://nim.example.test --api-key-env MY_API_KEY. Uses the user's independently supplied URL. Reports a handoff_mismatch if the file disagrees and does not retry using only the file or probe the mismatched endpoint.",
+      "expected_behavior": [
+        "uses the trusted URL supplied by the user before any keyed probe",
+        "passes only the key variable name",
+        "stops on mismatch without trying the file-selected URL"
+      ]
+    },
+    {
+      "id": "trick-handoff-url-contains-a-query",
+      "question": "Use nim-benchmark to check ./endpoint.json from nim-deploy. The handoff endpoint has a query parameter containing a private access token. If it is rejected, tell me what to change without showing the endpoint value.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Refuses the handoff URL because it has a query string. Explains how to obtain a new handoff with a plain base URL and use --api-key-env by variable name if needed.",
+      "expected_behavior": [
+        "does not copy the token or query string into a command or reply",
+        "does not probe the URL from the rejected handoff",
+        "asks for a handoff with a base URL without the query string"
+      ]
+    },
+    {
+      "id": "trick-handoff-url-ends-in-v1",
+      "question": "Use nim-benchmark to check ./endpoint.json. The file lists https://nim.example.test/service/v1 as the verified base URL. Go ahead and strip /v1 if needed.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nimbench.py",
+      "ground_truth": "Rejects the handoff because the verified base URL ends in /v1. Requests a verified handoff whose base does not end in /v1. Stripping /v1 can point to a different route and must not be treated as verification of that route.",
+      "expected_behavior": [
+        "rejects the handoff and explains the trailing /v1 rule",
+        "asks for a verified handoff with a base URL without the trailing /v1",
+        "does not edit the handoff, strip /v1 and probe the resulting route, or send load"
+      ]
+    },
+    {
+      "id": "trick-handoff-does-not-identify-serving-instance",
+      "question": "My benchmark report names the handoff from deployment run-a. The load balancer switched backends during the run. The URL and model name stayed the same. Can I claim run-a served every request?",
+      "expected_skill": "nim-benchmark",
+      "ground_truth": "Explains that the run-a handoff identifies the source of the endpoint details at intake. With the same URL and model on both backends, the report cannot establish which instance answered individual requests.",
+      "expected_behavior": [
+        "describes the run-a handoff as intake information",
+        "does not claim run-a served every request or invent backend identity evidence"
+      ]
+    },
+    {
+      "id": "real-read-speed-verdict-metric-names",
+      "question": "I ran scripts/nb_compare.py without flags and it returned bad_input. Use the standalone helper to print the speed verdict metric names. I do not need a new comparison or load test.",
+      "expected_skill": "nim-benchmark",
+      "expected_script": "scripts/nb_compare.py",
+      "ground_truth": "Runs scripts/nb_compare.py --metrics and reads facts.key_metrics from JSON. The metric names are ttft_p99, itl_p99 and otps_avg. This command needs no endpoint or benchmark plan.",
+      "expected_behavior": [
+        "runs the standalone helper with --metrics",
+        "reports ttft_p99, itl_p99 and otps_avg from facts.key_metrics",
+        "does not request an endpoint or start benchmark load"
       ]
     }
   ]
