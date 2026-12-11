@@ -1,0 +1,167 @@
+{
+  "approvals": [
+    {
+      "artifacts": {
+        "/workspace/.nim-deploy/runs/20260101T000000-docker-llama/docker-run.sh": "38ef57e1533853537e864b33097f197c1dbcd09f07c1bacd282e6e374c49a95d"
+      },
+      "at": "2026-01-01T10:47:17.071117+00:00",
+      "container_port": "8000",
+      "context": "",
+      "expires_at": "2026-01-01T11:47:17.071117+00:00",
+      "gpus": "device=0",
+      "handoff_files": [
+        {
+          "age_days": 0.0,
+          "created_at": "2026-01-01T10:46:54Z",
+          "kind": "select",
+          "path": "/workspace/nim-select/select-llama-demo.json",
+          "run_id": null,
+          "sha256": "68e7ea5f0fb31a98aed08a7b4e17c172bbebd218fdcff07281cdd58b23d0ca19"
+        }
+      ],
+      "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+      "model": null,
+      "model_profile": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90",
+      "name": "llama-demo",
+      "namespace": "",
+      "port": "8100",
+      "release": null,
+      "runner": "docker",
+      "target": "docker",
+      "token": "51c73d50"
+    }
+  ],
+  "artifacts": {
+    "/workspace/.nim-deploy/runs/20260101T000000-docker-llama/docker-run.sh": "38ef57e1533853537e864b33097f197c1dbcd09f07c1bacd282e6e374c49a95d"
+  },
+  "attempts": {
+    "apply": 1,
+    "approve": 1,
+    "plan": 1,
+    "render": 1,
+    "validate": 1,
+    "wait_ready": 1
+  },
+  "backend": null,
+  "docs_check": {
+    "doc_version": "2.1.4",
+    "fetched_at": "2026-01-01T10:47:16.956726+00:00",
+    "mode": "online",
+    "note": "port=8000; env=NGC_API_KEY",
+    "reason": "",
+    "urls": [
+      "https://docs.nvidia.com/nim/large-language-models/latest/deployment/docker/docker.html"
+    ]
+  },
+  "handoff": {
+    "files": [
+      {
+        "age_days": 0.0,
+        "created_at": "2026-01-01T10:46:54Z",
+        "kind": "select",
+        "path": "/workspace/nim-select/select-llama-demo.json",
+        "run_id": null,
+        "sha256": "68e7ea5f0fb31a98aed08a7b4e17c172bbebd218fdcff07281cdd58b23d0ca19"
+      }
+    ],
+    "measured_on": null,
+    "pending": [],
+    "profile": {
+      "chosen_in": "nim-select",
+      "gpus_needed": 1,
+      "id": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90",
+      "name": "vllm-fp8-tp1-pp1",
+      "pinned_as": "-e NIM_MODEL_PROFILE"
+    },
+    "tuning": "not tuned: the selected config, without tuned arguments",
+    "values": {
+      "gpus": {
+        "source": "select",
+        "value": "device=0"
+      },
+      "image": {
+        "source": "select",
+        "value": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4"
+      },
+      "model_profile": {
+        "source": "select",
+        "value": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90"
+      }
+    },
+    "warnings": []
+  },
+  "history": [
+    {
+      "at": "2026-01-01T10:47:16.855276+00:00",
+      "from": "intake",
+      "to": "plan"
+    },
+    {
+      "at": "2026-01-01T10:47:16.855536+00:00",
+      "from": "plan",
+      "to": "render"
+    },
+    {
+      "at": "2026-01-01T10:47:16.922600+00:00",
+      "from": "render",
+      "to": "validate"
+    },
+    {
+      "at": "2026-01-01T10:47:16.991286+00:00",
+      "from": "validate",
+      "to": "approve"
+    },
+    {
+      "at": "2026-01-01T10:47:17.071187+00:00",
+      "from": "approve",
+      "to": "apply"
+    },
+    {
+      "at": "2026-01-01T10:47:17.116375+00:00",
+      "from": "apply",
+      "to": "wait_ready"
+    }
+  ],
+  "inputs": {
+    "confirm_handoff": {
+      "source": "user",
+      "value": "yes"
+    },
+    "container_port": {
+      "for_image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+      "note": "NIM_SERVER_PORT=8000 in the image environment (read with docker image inspect)",
+      "source": "image-metadata",
+      "value": "8000"
+    },
+    "gpus": {
+      "source": "select",
+      "value": "device=0"
+    },
+    "image": {
+      "source": "select",
+      "value": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4"
+    },
+    "image_ports": {
+      "for_image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+      "note": "NIM_SERVER_PORT=8000 in the image environment (read with docker image inspect)",
+      "source": "image-metadata",
+      "value": "8000"
+    },
+    "model_profile": {
+      "source": "select",
+      "value": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90"
+    },
+    "name": {
+      "source": "user",
+      "value": "llama-demo"
+    },
+    "port": {
+      "source": "user",
+      "value": "8100"
+    }
+  },
+  "run_id": "20260101T000000-docker-llama",
+  "runner": "docker",
+  "state": "wait_ready",
+  "target": "docker"
+}

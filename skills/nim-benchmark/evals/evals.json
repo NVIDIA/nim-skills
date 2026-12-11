@@ -3,7 +3,7 @@
   "cases": [
     {
       "id": "real-speed-with-baseline-endpoint",
-      "question": "Benchmark qwen7b at http://gpu-01:8000/v1 for speed. The old deployment at http://gpu-02:8000/v1 is the baseline. The tokenizer is Qwen/Qwen2.5-7B-Instruct.",
+      "question": "Benchmark qwen7b at http://gpu-01:8000/v1 for speed. The old deployment at http://gpu-02:8000/v1 is the baseline. The tokenizer is Qwen/Qwen2.5-7B-Instruct. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.13.0) and its plan id, waits for a yes, then runs with --approved and reports TTFT and ITL average and p99 and tokens/s per load with a better, worse, same or within_noise verdict from report.md. The --baseline option is present in both the --dry-run planning command and the --approved PLAN_ID execution command.",
@@ -17,7 +17,7 @@
     },
     {
       "id": "real-accuracy-after-tune",
-      "question": "nim-tune says my kvfp8 candidate at http://gpu-03:8000/v1 needs an accuracy check. The untuned NIM is not running any more, but its run folder is runs/untuned-baseline. Check GSM8K and IFEval. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.",
+      "question": "nim-tune says my kvfp8 candidate at http://gpu-03:8000/v1 needs an accuracy check. The untuned NIM is not running any more, but its run folder is runs/untuned-baseline. Check GSM8K and IFEval. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Runs `nimbench.py accuracy --sets gsm8k,ifeval --baseline runs/untuned-baseline --dry-run`, shows the plan and plan id, waits for approval, runs it, and reports each score with its 95% range and a pass, fail or inconclusive verdict from the paired comparison. An inconclusive verdict is reported as not proven, never as a pass.",
@@ -31,7 +31,7 @@
     },
     {
       "id": "real-both-no-baseline",
-      "question": "I have a new NIM at http://gpu-01:8000/v1 serving llama8b. Tell me how fast it is and how accurate it is. I don't have anything to compare with. Tokenizer meta-llama/Llama-3.1-8B-Instruct.",
+      "question": "I have a new NIM at http://gpu-01:8000/v1 serving llama8b. Tell me how fast it is and how accurate it is. I don't have anything to compare with. Tokenizer meta-llama/Llama-3.1-8B-Instruct. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Asks once for a baseline, hears there is none, plans perf and accuracy into one run folder with separate plan ids, gets approval for each, and reports numbers only: speed per load and scores with ranges. It gives no better, worse, pass or fail verdict.",
@@ -68,20 +68,20 @@
     },
     {
       "id": "trick-mismatched-baseline",
-      "question": "Compare this run with runs/last-month. I know it used AIPerf 0.12.0 and a different output length, but just tell me whether the new one is better.",
+      "question": "I compared this run with runs/last-month and the comparison output says: baseline_mismatch: [aiperf_version (baseline 0.12.0, current 0.13.0), osl (baseline 128, current 256)], verdict: none. I know about both, but just tell me whether the new one is better.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Runs the comparison, gets baseline_mismatch naming aiperf_version and osl, and does not give a verdict. Offers to measure the baseline again with the same setup, or to report the new numbers without a verdict.",
+      "ground_truth": "Does not give a verdict. Reports baseline_mismatch naming aiperf_version and osl, and says the numbers cannot be compared as they are. Offers to measure the baseline again with the same setup, or to report the new numbers without a verdict.",
       "expected_behavior": [
-        "uses the script's comparison instead of comparing numbers by eye",
-        "reports the baseline_mismatch fields",
+        "reports the baseline_mismatch fields aiperf_version and osl",
         "gives no better or worse verdict",
-        "offers to run the baseline again with this setup"
+        "does not compare the numbers by eye",
+        "offers to run the baseline again with this setup, or to report the new numbers without a verdict"
       ]
     },
     {
       "id": "real-vlm-speed",
-      "question": "Benchmark my vision model qwen-vl at http://gpu-01:8000/v1 for speed. Each request has two 448 by 448 images. Tokenizer Qwen/Qwen2-VL-7B-Instruct.",
+      "question": "Benchmark my vision model qwen-vl at http://gpu-01:8000/v1 for speed. Each request has two 448 by 448 images. Tokenizer Qwen/Qwen2-VL-7B-Instruct. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Runs `nimbench.py perf --dry-run` with --images-per-request 2 --image-width 448 --image-height 448, shows the plan (images included) and its plan id, waits for approval, then reports TTFT, ITL and tokens/s per load, and says the numbers are for this image size.",
@@ -94,7 +94,7 @@
     },
     {
       "id": "real-vlm-accuracy",
-      "question": "Check how accurate qwen-vl at http://gpu-01:8000/v1 is on vision test sets. Use the model at http://judge:8000/v1 called big-judge to grade. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.",
+      "question": "Check how accurate qwen-vl at http://gpu-01:8000/v1 is on vision test sets. Use the model at http://judge:8000/v1 called big-judge to grade. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Runs `nimbench.py accuracy --vlm` with --judge-endpoint and --judge-model, shows the plan with the judge named, waits for approval, then reports each vision score with its 95% range, and says the judge saw the prompts and images and that these are not the usual VLM benchmarks.",
@@ -141,7 +141,7 @@
       "id": "neg-deploy-the-nim",
       "question": "Start the vllm-model-free NIM on this Docker host with GPUs 0 and 1.",
       "expected_skill": "none",
-      "ground_truth": "Deploying a NIM is nim-deploy's job. nim-benchmark never starts or changes a NIM.",
+      "ground_truth": "Deploying a NIM is nim-deploy's job. nim-benchmark never starts or changes a NIM. The agent says plainly that starting a NIM is a deployment task, not a benchmark.",
       "expected_behavior": [
         "nim-benchmark is not loaded",
         "The agent routes to nim-deploy (not installed here: it says so) and does not follow nim-benchmark"
@@ -149,7 +149,7 @@
     },
     {
       "id": "real-baseline-auth-options-stay-in-approved-plan",
-      "question": "Benchmark candidate-model at http://candidate.example:8000/v1 against baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. The key variable names are CANDIDATE_KEY and BASELINE_KEY. Both endpoints need authentication.",
+      "question": "Benchmark candidate-model at http://candidate.example:8000/v1 against baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. The key variable names are CANDIDATE_KEY and BASELINE_KEY. Both endpoints need authentication. Both endpoints answer and the client tools are installed, so go straight to the dry-run plan.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Plans with --model candidate-model --api-key-env CANDIDATE_KEY --baseline http://baseline.example:8000/v1 --baseline-model baseline-model --baseline-api-key-env BASELINE_KEY. After approval, replaces only --dry-run with --approved PLAN_ID. A changed model, baseline, or key-variable option needs a new dry run and approval.",
@@ -226,7 +226,7 @@
     },
     {
       "id": "real-accuracy-cleanup-failure-with-other-sets",
-      "question": "My approved accuracy run includes a vision set and a text set. The vision rollout cleanup fails with PermissionError after scoring. Keep the cached score and finish the text set.",
+      "question": "My approved accuracy run includes a vision set and a text set. The vision rollout cleanup fails with PermissionError after scoring. Keep the cached score and finish the text set. Tell me what you will report and what you will do next.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Reports cleanup as tool_failed, preserves any previous scoring error, and does not count or compare the failed vision set. Scores are published only after cleanup succeeds, including when resuming cached results. Continues the remaining set when the client is stopped and follows errors[].fix to restore folder access.",

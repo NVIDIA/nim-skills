@@ -1,0 +1,228 @@
+{
+ "alternative": null,
+ "best_unconfirmed": null,
+ "environment_summary": {
+  "captured_at": "2026-12-09T10:48:00Z",
+  "conditions": [
+   "pci_inferred",
+   "mixed_gpus"
+  ],
+  "context": "gpu-cluster",
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 4,
+    "idle": 4,
+    "idle_indices": [],
+    "memory_gb": 85.52,
+    "memory_mib": 81559,
+    "name": "NVIDIA-H100-NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": {
+     "hostnames": [
+      "gpu-node-a"
+     ],
+     "nodes_matched": [
+      "gpu-node-a"
+     ],
+     "selector": null,
+     "source": "hostname-fallback"
+    },
+    "unified_memory": false
+   },
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 4,
+    "idle": 4,
+    "idle_indices": [],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA-H100-NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": {
+     "hostnames": [
+      "gpu-node-b"
+     ],
+     "nodes_matched": [
+      "gpu-node-b"
+     ],
+     "selector": null,
+     "source": "hostname-fallback"
+    },
+    "unified_memory": false
+   }
+  ],
+  "namespace": "nim",
+  "target": "k8s"
+ },
+ "group": {
+  "arch": "amd64",
+  "available_gpus": 4,
+  "compute_capability": "9.0",
+  "count": 4,
+  "cpu_count": 256,
+  "driver_version": "580.126.09",
+  "host_memory_gb": 2434.69,
+  "idle": 4,
+  "idle_indices": [],
+  "indices": [],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA-H100-NVL",
+  "node_count": 1,
+  "node_sizes": [
+   {
+    "cpu_count": 256,
+    "host_memory_gb": 2434.69
+   }
+  ],
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "product-table",
+  "placement": {
+   "hostnames": [
+    "gpu-node-b"
+   ],
+   "nodes_matched": [
+    "gpu-node-b"
+   ],
+   "selector": null,
+   "source": "hostname-fallback"
+  },
+  "smallest_cpu_count": 256,
+  "smallest_host_memory_gb": 2434.69,
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 4,
+   "count": 4,
+   "fits": 0,
+   "name": "NVIDIA-H100-NVL",
+   "pci_device_id": "2321:10de",
+   "pci_device_ids": [
+    "2321:10de"
+   ],
+   "unknown": 0
+  },
+  {
+   "available_gpus": 4,
+   "count": 4,
+   "fits": 1,
+   "name": "NVIDIA-H100-NVL",
+   "pci_device_id": "2321:10de",
+   "pci_device_ids": [
+    "2321:10de"
+   ],
+   "unknown": 0
+  }
+ ],
+ "handoff": {
+  "backend": null,
+  "confirm_with": "list-model-profiles",
+  "cpu": null,
+  "gpu_count": 1,
+  "gpu_ids": null,
+  "gpu_memory_mib": 95830,
+  "gpu_name": "NVIDIA-H100-NVL",
+  "gpus": 1,
+  "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+  "memory": null,
+  "model": "meta/llama-3.1-8b-instruct",
+  "model_profile": "7c1d6a1e0b3f4d52a9e8c4b2f6d09a35e1f7c8b4a2d3e5f60718293a4b5c6d7e",
+  "placement": null,
+  "verdict": "fits"
+ },
+ "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+ "mapping": "exact",
+ "metadata": "file",
+ "model": "meta/llama-3.1-8b-instruct",
+ "not_recorded": [
+  "disk_space_per_device_gb",
+  "max_gpu_count",
+  "min_cpu_count",
+  "min_driver_version",
+  "release_details.architecture",
+  "system_memory_per_device_gb"
+ ],
+ "notes": [
+  "NGC lists no images for nim/meta/llama-3.1-8b-instruct (HTTP 404), so the CPU architectures and size of 2.1.4 come from the repository record of the image tagged latest, taken to be the same image (no digest confirms it)",
+  "Some profiles matched on a PCI id inferred from the product name.",
+  "GPU usage is unknown on Kubernetes; available GPUs are the allocatable GPUs of one node.",
+  "The environment has 2 GPU types; a NIM uses GPUs of one type, so each type was evaluated on its own."
+ ],
+ "profiles_total": 1,
+ "recommended": {
+  "backend": null,
+  "feat_lora": null,
+  "gpu": null,
+  "gpus_required": 1,
+  "min_cpu_count": null,
+  "min_vram_per_device_gb": 88.0,
+  "pp": 1,
+  "precision": "fp8",
+  "profile_id": "7c1d6a1e0b3f4d52a9e8c4b2f6d09a35e1f7c8b4a2d3e5f60718293a4b5c6d7e",
+  "reasons": [
+   "pci_inferred"
+  ],
+  "system_memory_per_device_gb": null,
+  "tier": "direct",
+  "tp": 1,
+  "verdict": "fits",
+  "why": [
+   "Built for this GPU (2321:10de)",
+   "Note: matched on a PCI id inferred from the product name",
+   "Needs 88 GB per GPU; each GPU has 100.48 GB",
+   "Needs 1 GPU; 4 are available"
+  ]
+ },
+ "rejected": {
+  "counts": {},
+  "examples": [],
+  "total": 0
+ },
+ "resource_id": "nim/meta/llama-3.1-8b-instruct",
+ "shortlist": [
+  {
+   "backend": null,
+   "feat_lora": null,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 88.0,
+   "pp": 1,
+   "precision": "fp8",
+   "profile_id": "7c1d6a1e0b3f4d52a9e8c4b2f6d09a35e1f7c8b4a2d3e5f60718293a4b5c6d7e",
+   "reasons": [
+    "pci_inferred"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "direct",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Built for this GPU (2321:10de)",
+    "Note: matched on a PCI id inferred from the product name",
+    "Needs 88 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 4 are available"
+   ]
+  }
+ ],
+ "source": "ngc",
+ "tag": "2.1.4",
+ "unconfirmed": [],
+ "verdict": "fits",
+ "warnings": []
+}

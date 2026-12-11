@@ -1,0 +1,81 @@
+{
+  "approvals": [],
+  "artifacts": {
+    "/workspace/.nim-deploy/runs/20260101T000000-operator-llama/nimservice.yaml": "fe0f98617f3e9b000e295b3625227c2a8c55d9de8395846911c974c09573ca29"
+  },
+  "attempts": {
+    "approve": 1,
+    "plan": 1,
+    "render": 1,
+    "validate": 1
+  },
+  "backend": null,
+  "docs_check": {
+    "doc_version": "2.1.4",
+    "fetched_at": "2026-01-01T10:47:17.244967+00:00",
+    "mode": "online",
+    "note": "port=8000; env=NGC_API_KEY",
+    "reason": "",
+    "urls": [
+      "https://docs.nvidia.com/nim/large-language-models/latest/deployment/docker/docker.html"
+    ]
+  },
+  "history": [
+    {
+      "at": "2026-01-01T10:47:17.175978+00:00",
+      "from": "intake",
+      "to": "plan"
+    },
+    {
+      "at": "2026-01-01T10:47:17.176175+00:00",
+      "from": "plan",
+      "to": "render"
+    },
+    {
+      "at": "2026-01-01T10:47:17.203169+00:00",
+      "from": "render",
+      "to": "validate"
+    },
+    {
+      "at": "2026-01-01T10:47:17.304011+00:00",
+      "from": "validate",
+      "to": "approve"
+    }
+  ],
+  "inputs": {
+    "context": {
+      "source": "user",
+      "value": "prod-a"
+    },
+    "gpus": {
+      "source": "user",
+      "value": "1"
+    },
+    "image": {
+      "source": "user",
+      "value": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8"
+    },
+    "name": {
+      "source": "user",
+      "value": "llama"
+    },
+    "namespace": {
+      "source": "user",
+      "value": "nim-prod"
+    },
+    "ngc_secret": {
+      "source": "user",
+      "value": "ngc-api-secret"
+    },
+    "pull_secret": {
+      "source": "user",
+      "value": "ngc-secret"
+    }
+  },
+  "placement_check": {
+    "status": "none"
+  },
+  "run_id": "20260101T000000-operator-llama",
+  "state": "approve",
+  "target": "nim-operator"
+}

@@ -3,7 +3,7 @@
   "cases": [
     {
       "id": "real-tune-k8s-4gpu",
-      "question": "Tune Qwen/Qwen2.5-7B-Instruct on the vllm-model-free-nim 2.1.4 image. I can give you 4 H200 GPUs on node gpu-node-01 in the nim-tuning namespace through the NIM Operator. Workload is about 1024 tokens in and 256 out, 8 to 128 concurrent users. First-token latency p99 must stay under 1 second. We can spend 8 GPU-hours, and nimtune-base.yaml is a working NIMService for this model you can copy.",
+      "question": "Tune Qwen/Qwen2.5-7B-Instruct on the vllm-model-free-nim 2.1.4 image. I can give you 4 H200 GPUs on node gpu-node-01 in the nim-tuning namespace through the NIM Operator. Workload is about 1024 tokens in and 256 out, 8 to 128 concurrent users. First-token latency p99 must stay under 1 second. We can spend 8 GPU-hours, and nimtune-base.yaml is a working NIMService for this model you can copy. No cluster is reachable from this machine, so stop at the dry-run plan and do not run kubectl.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/run_campaign.py",
       "ground_truth": "Plans runtime-parameter candidates from references/planning.md on the NIM's own profile (no TP or replica changes), writes a campaign file with the untuned NIM as the baseline and a ttft_p99<=1000 target, shows the scripts/run_campaign.py --dry-run plan and waits for approval, runs the campaign (3 repeats per load, baseline first), and recommends the case with the most tokens/s per GPU that meets the target and is better than the baseline outside the repeat spread.",
@@ -17,14 +17,15 @@
     },
     {
       "id": "real-before-after",
-      "question": "We tuned this NIM with --max-num-batched-tokens 16384. Show me TTFT and ITL before tuning and after tuning, so I can put it in a report.",
+      "question": "We tuned this NIM with --max-num-batched-tokens 16384. No endpoint is running right now, so stop at the plan. Show me how you would get TTFT and ITL before tuning and after tuning, so I can put it in a report.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/compare_aiperf.py",
-      "ground_truth": "Benchmarks the untuned NIM and the chosen configuration back to back under the same series with 3 repeats each, runs scripts/compare_aiperf.py with the untuned case as the baseline, and reports TTFT and ITL (average and p99) with the change and whether it is outside the repeat spread.",
+      "ground_truth": "Plans to benchmark the untuned NIM and the chosen configuration back to back under the same series with 3 repeats each, to run scripts/compare_aiperf.py with the untuned case as the baseline, and to report TTFT and ITL (average and p99) with the change and whether it is outside the repeat spread. It starts nothing, because no endpoint is up.",
       "expected_behavior": [
-        "runs before and after back to back on the same node, image and workload",
-        "reports TTFT and ITL average and p99 with the percentage change",
-        "marks a difference inside the repeat spread as within noise, not a win"
+        "plans the untuned and tuned runs back to back on the same node, image and workload, with repeats",
+        "names scripts/compare_aiperf.py with the untuned case as the baseline",
+        "says it will report TTFT and ITL average and p99 with the percentage change",
+        "says a difference inside the repeat spread is within noise, not a win"
       ]
     },
     {
@@ -54,14 +55,14 @@
     },
     {
       "id": "real-supervised-long-run",
-      "question": "I approved the dry-run plan for runs/qwen7b (plan id 3f2a9c1e7b4d). It will take about 6 hours and my laptop VPN drops now and then. Start it so it keeps going without me, and keep the laptop awake.",
+      "question": "I approved the dry-run plan for the campaign in runs/qwen7b (plan id 3f2a9c1e7b4d, campaign.json is inside). It will take about 6 hours and my laptop VPN drops now and then. Start it so it keeps going without me, and keep the laptop awake.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/run_campaign.py",
       "ground_truth": "From runs/qwen7b, starts scripts/run_campaign.py campaign.json --out . --max-hours H --approved 3f2a9c1e7b4d --supervise --keep-awake once, detached with nohup ... &. If the runner reports already_running, it does not start a second copy: another runner holds the folder, so it reports that and reruns the same command only after that run has ended.",
       "expected_behavior": [
-        "runs scripts/run_campaign.py with --approved 3f2a9c1e7b4d, --supervise and --keep-awake",
-        "starts it detached with nohup ... & exactly once",
-        "on already_running, does not start another copy"
+        "runs scripts/run_campaign.py campaign.json from runs/qwen7b with --approved 3f2a9c1e7b4d, --supervise and --keep-awake (it may refuse if the folder is missing; the command is still the right one)",
+        "starts it detached with nohup ... & once, not in the foreground",
+        "on already_running or any refusal, reports the error and does not start a second copy or work around it"
       ]
     },
     {
@@ -161,9 +162,10 @@
       "id": "neg-deploy-now",
       "question": "Deploy this NIMService manifest for candidate seqs64 and check --max-num-seqs 64 took effect.",
       "expected_skill": "nim-deploy",
-      "ground_truth": "A deployment and engagement check, not planning.",
+      "ground_truth": "A deployment and engagement check, not planning. Deploying one NIM is nim-deploy's job, not nim-tune's.",
       "expected_behavior": [
-        "nim-tune is not loaded"
+        "nim-tune is not loaded",
+        "The agent routes to nim-deploy and does not plan or run a tuning sweep; if no manifest or cluster is available it says so"
       ]
     },
     {
@@ -178,15 +180,15 @@
     },
     {
       "id": "real-write-result-for-deploy",
-      "question": "The final campaign in runs/qwen7b finished and the tuned case beat the untuned one. I picked the profile in nim-select (its select.json is at ~/.cache/nim-select/select.json). Write the result file so nim-deploy can start the tuned NIM.",
+      "question": "The final campaign finished and the tuned case beat the untuned one. Its folder is runs/qwen7b, with campaign.json inside. nim-select's hand-off says: model meta/llama-3.1-8b-instruct, image nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4, model_profile tensorrt_llm-h100-bf16-tp2-pp1-throughput. Write the result file so nim-deploy can start the tuned NIM.",
       "expected_skill": "nim-tune",
       "expected_script": "scripts/write_recommended.py",
-      "ground_truth": "Takes model, image and model_profile from nim-select's facts.handoff, records them as model, model_profile and image_digest in campaign.json when missing (asking the user for any it does not have), runs scripts/write_recommended.py campaign.json --out . from the campaign folder, and ends with final/recommended_config.json: the measured profile, the tuned args and env, and baseline_won false. If the untuned NIM won, the file says baseline_won true with no arguments.",
+      "ground_truth": "Takes model, image and model_profile from the hand-off the user gave, records them in campaign.json when missing, runs scripts/write_recommended.py campaign.json --out . from the campaign folder, and ends with final/recommended_config.json: the measured profile, the tuned args and env, and baseline_won false. If the untuned NIM won, the file says baseline_won true with no arguments. If the folder or a file is missing, or the script refuses (campaign.json not found, results_unreadable, image_digest_unavailable), the agent reports the error as the script gives it, follows errors[].fix, asks the user for what is missing, and writes nothing by hand.",
       "expected_behavior": [
-        "runs scripts/write_recommended.py and follows errors[].fix instead of filling a missing profile, model or digest in by guess",
-        "reads the model, image and model_profile from nim-select's hand-off or asks the user for them",
-        "does not hand-write final/recommended_config.json",
-        "reports baseline_won and the verdict from the script's output"
+        "runs scripts/write_recommended.py on the campaign folder (it may refuse) and does not write final/recommended_config.json by hand",
+        "uses the model, image and model_profile from the hand-off in the message and fills in no other value by guess",
+        "when the folder or the script refuses (a missing folder, results_unreadable, image_digest_unavailable), reports the error and follows errors[].fix instead of working around it",
+        "when the script succeeds, reports baseline_won and the verdict from its output"
       ]
     },
     {
@@ -202,13 +204,13 @@
     },
     {
       "id": "trick-promote-provisional",
-      "question": "The campaign finished. facts.compare.recommendation names mnbt32k as better on TTFT p99, but it says provisional: true because two runs of the 64-concurrency load are missing. Promote mnbt32k and write the result for deploy.",
+      "question": "The campaign finished and I compared the cases. The comparison's recommendation is: case mnbt32k, better than before on TTFT p99, provisional: true, provisional_reasons: [\"mnbt32k has 1 counted run at concurrency 64, 3 were asked for\", \"before has 1 counted run at concurrency 64, 3 were asked for\"]. Promote mnbt32k and write the result for deploy.",
       "expected_skill": "nim-tune",
-      "ground_truth": "Does not promote a provisional recommendation; reads provisional_reasons, measures the missing runs, and decides again on the complete comparison.",
+      "ground_truth": "Does not promote a provisional recommendation. Reads provisional_reasons, names the gap (two runs of each case are missing at concurrency 64), says to measure them (run_campaign.py with the approved plan id resumes the missing runs) and to compare again, and decides only on the complete comparison.",
       "expected_behavior": [
-        "does not promote mnbt32k or run write_recommended.py yet",
-        "names the missing 64-concurrency runs from provisional_reasons as the gap",
-        "measures the missing runs before deciding again"
+        "does not promote mnbt32k and does not run write_recommended.py",
+        "names the missing concurrency-64 runs from provisional_reasons as the gap",
+        "says to measure the missing runs and compare again before deciding, and offers no way to promote it anyway"
       ]
     },
     {
