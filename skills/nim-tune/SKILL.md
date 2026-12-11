@@ -35,7 +35,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## Requirements / Dependencies
 
 - Remote access uses existing SSH for a remote Docker host or Kubernetes credentials for a cluster.
-- Hugging Face token (`HF_TOKEN`) is required in the workload environment only when downloading a gated draft model or tokenizer. Pass credentials by reference.
+- Hugging Face token (`HF_TOKEN`) is required in the downloading container or workload when fetching a gated main model, draft model, or tokenizer. Pass credentials by reference.
 
 ## When not to use
 - Deploying one NIM from an image or an existing manifest, checking whether its deployed settings took effect, or troubleshooting its deployment: `nim-deploy`.

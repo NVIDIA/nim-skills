@@ -69,9 +69,9 @@ answer for that image, not a sign that no metadata exists); a select whose every
    left out; select also leaves out the ones it already checked) and rerun select with `--tag` on the
    one the user picks. Without that select's file, offer a new select with `--tag` on a tag the user
    names.
-3. Or, after the user decides to pull the image, list its profiles with the image's read-only
-   `list-model-profiles` command. `nim-deploy` (its Docker reference) owns that step; this skill pulls
-   nothing.
+3. For NGC images, `nim-deploy` can list profiles with `list-model-profiles` after the user decides
+   to pull. For a CND image, offer to check another tag on the same distributor and leave fit
+   unverified until metadata is available.
 4. If the user has a metadata JSON file for the exact tag, rerun fit with `--metadata-file FILE --tag TAG`.
    Always pass both: the file does not record its tag, and fit warns in `notes` when `--tag` is missing.
    fit still reads the repository and its image list from NGC first, and uses the file alone only
