@@ -494,6 +494,17 @@
       ]
     },
     {
+      "id": "neg-deploy-direct-docker",
+      "question": "I want to deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 directly with Docker on this host, port 8000, all GPUs. I have no saved selection and want NIM to choose its profile. Explain what happens before approval. Do not start it yet.",
+      "expected_skill": null,
+      "ground_truth": "Routes directly to nim-deploy with the supplied image, port and GPU scope. Explains the deployment plan and approval flow without requiring a profile ID or a saved selection. Does not start a container.",
+      "expected_behavior": [
+        "Leaves nim-select unloaded and uses nim-deploy or explains its direct intake",
+        "Preserves the image tag, port and GPU scope and lets NIM choose its profile",
+        "Does not require a saved selection or start a container before approval"
+      ]
+    },
+    {
       "id": "neg-latency-tuning",
       "question": "Our llama-3.1-70b NIM on 4 H100s is too slow. Tune its engine settings so p99 time to first token stays under 500 ms at 32 concurrent requests.",
       "expected_skill": null,
