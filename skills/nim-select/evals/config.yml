@@ -1,6 +1,7 @@
 schema_version: 1
 harbor:
   n_concurrent: 4
+  timeout_multiplier: 3
 skill_workspace:
   mode: group
   include:
