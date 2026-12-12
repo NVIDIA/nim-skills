@@ -70,10 +70,9 @@ UNREACHABLE_FIX = (
 )
 LOGIN_FIX = (
     "Do not retry: {catalog} answers only after a login, which nim-select never does. Ask the "
-    "user for the full image (HOST/PROJECT/REPO:TAG) and its NGC version (--nim-version), or "
-    "offer to confirm the profile after the pull with the image's own list-model-profiles, which "
-    "nim-deploy runs; never log in, and never switch to NGC or another China NIM distributor on "
-    "your own"
+    "user for the full image (HOST/PROJECT/REPO:TAG) and its NGC version (--nim-version). Fit "
+    "remains unverified until a profile is checked. Never log in or switch to NGC or another "
+    "China NIM distributor on your own"
 )
 # The fix of a list whose catalog needs a login: the user named no image, so none is asked for.
 LIST_LOGIN_FIX = (

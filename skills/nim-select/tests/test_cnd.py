@@ -1298,7 +1298,7 @@ def test_a_catalog_that_needs_a_login_is_not_retried(
     assert (error.code, error.exit_code) == ("cnd_unreachable", ns.EXIT_EXTERNAL)
     assert "needs a login, which nim-select never does" in error.message
     assert error.fix.startswith("Do not retry") and "--nim-version" in error.fix
-    assert "list-model-profiles" in error.fix
+    assert "Fit remains unverified" in error.fix
     # one request: the answer to a second one would be the same 401
     assert [path.split("?", 1)[0] for path in requests_of(catalogs)] == [route]
 

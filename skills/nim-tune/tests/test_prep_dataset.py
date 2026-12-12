@@ -78,6 +78,23 @@ def test_bad_usage_is_contract_json() -> None:
     assert proc.returncode == 2 and out["errors"][0]["code"] == "bad_usage"
 
 
+def test_download_requires_approval_before_network_or_output(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    def unexpected_external_work(*args: Any) -> Any:
+        raise AssertionError("started a download without approval")
+
+    monkeypatch.setattr(pd, "token_counter", unexpected_external_work)
+    monkeypatch.setattr(pd, "fetch_rows", unexpected_external_work)
+    destination = tmp_path / "uncreated" / "dataset.jsonl"
+    code, out = run_main(monkeypatch, capsys, "--out", str(destination), approved=False)
+    assert code == 3 and out["next"] == "ask_user"
+    assert out["errors"][0]["code"] == "download_not_approved"
+    assert out["facts"]["dataset_url"] == pd.ROWS_API
+    assert out["facts"]["tokenizer"] == "t@main"
+    assert not destination.parent.exists()
+
+
 def test_an_unwritable_output_is_contract_json(
     tmp_path: Path, monkeypatch: Any, capsys: Any
 ) -> None:
@@ -95,6 +112,7 @@ def test_an_unwritable_output_is_contract_json(
         [
             "prep_dataset.py",
             "ultrachat",
+            "--approve-download",
             "--tokenizer",
             "t",
             "--sessions",
@@ -126,8 +144,13 @@ ROWS = [
 ]
 
 
-def run_main(monkeypatch: Any, capsys: Any, *argv: str) -> tuple[int, dict[str, Any]]:
-    monkeypatch.setattr(sys, "argv", ["prep_dataset.py", "ultrachat", "--tokenizer", "t", *argv])
+def run_main(
+    monkeypatch: Any, capsys: Any, *argv: str, approved: bool = True
+) -> tuple[int, dict[str, Any]]:
+    command = ["prep_dataset.py", "ultrachat", "--tokenizer", "t", *argv]
+    if approved:
+        command.append("--approve-download")
+    monkeypatch.setattr(sys, "argv", command)
     try:
         pd.main()
     except SystemExit as exc:
@@ -183,7 +206,7 @@ spec.loader.exec_module(pd)
 pd.token_counter = lambda tok, rev: (lambda text: len(text.split()))
 rows = json.loads(sys.argv[2])
 pd.fetch_rows = lambda split, start, count: iter(rows)
-sys.argv = ["prep_dataset.py", "ultrachat", "--tokenizer", "t", "--sessions", "2",
+sys.argv = ["prep_dataset.py", "ultrachat", "--approve-download", "--tokenizer", "t", "--sessions", "2",
             "--out", sys.argv[3]]
 pd.main()
 """

@@ -1,0 +1,5 @@
+Metric,avg,p99
+Time to First Token (ms),80,160
+Inter Token Latency (ms),8.5,9.5
+Output Token Throughput (tokens/sec),990,
+Request Error Rate (%),0,
