@@ -243,7 +243,7 @@ print(json.dumps(facts))
 
 
 def test_python_reports_the_world_host(tmp_path):
-    env = {**os.environ, "NIMGYM_WORLD": str(WORLD)}
+    env = {**os.environ, "NIMGYM_WORLD": str(WORLD), "NIMGYM_NO_SPAWN": "1"}
     result = subprocess.run([sys.executable, "-c", PROBE, str(FAKE), str(tmp_path / "f.txt")],
                             capture_output=True, text=True, env=env, check=True)  # fmt: skip
     facts = json.loads(result.stdout)

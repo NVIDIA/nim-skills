@@ -17,7 +17,7 @@ reported on stderr. It patches, from the world's `host` block:
   block answers from that block, a path it does not list answers 404; other hosts are untouched
 
 A world with `nim_endpoints` also gets its fake NIM servers (fake_nim.py) started in the
-background the first time any Python process starts and finds the first port closed. The curl
+background the first time any Python process starts and finds a port closed. The curl
 shim starts Python for a localhost URL for the same reason. Set NIMGYM_NO_SPAWN=1 to prevent it.
 
 Everything else (other /proc and /sys files, os.open, subprocesses that are not Python) is
@@ -41,6 +41,8 @@ def _load_world() -> dict | None:
         with open(path, encoding="utf-8") as fh:
             world = json.load(fh)
         if not isinstance(world["host"], dict):
+            if named:
+                sys.stderr.write(f"nim_eval_fake_host: world host block incomplete: {path} has no host object\n")
             return None
         world["_path"] = path
         return world
@@ -54,26 +56,39 @@ def _load_world() -> dict | None:
 
 
 def ensure_endpoints(world: dict) -> None:
-    """Start fake_nim.py detached when the world has endpoints and the first port is closed."""
+    """Start fake_nim.py detached when the world has endpoints and a port is closed, then wait
+    for every endpoint to accept a connection."""
     endpoints = world.get("nim_endpoints") or []
     if not endpoints or os.environ.get("NIMGYM_NO_SPAWN"):
         return
     import socket
 
+    ports = [int(endpoint["port"]) for endpoint in endpoints]
+
     def listening() -> bool:
-        try:
-            socket.create_connection(("127.0.0.1", int(endpoints[0]["port"])), timeout=0.2).close()
-            return True
-        except OSError:
-            return False
+        for port in ports:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                return False
+        return True
 
     if listening():
         return
     import subprocess
     import time
 
-    here = os.path.dirname(os.path.abspath(world["_path"]))
-    server = os.path.join(here, "fake_nim.py")
+    # Never from beside a selected world: the server is part of the installed environment, which
+    # is this file's own directory, or /opt/nim-eval-fake when this file was copied to site-packages.
+    server = next(
+        (path for path in (os.path.join(folder, "fake_nim.py") for folder in (
+            os.path.dirname(os.path.abspath(__file__)), os.path.dirname(DEFAULT_WORLD)))
+         if os.path.isfile(path)),
+        None,
+    )
+    if server is None:
+        sys.stderr.write("nim_eval_fake_host: fake_nim.py not found in the installed environment\n")
+        return
     try:
         subprocess.Popen(
             [sys.executable, "-I", server, "serve", world["_path"]],
@@ -83,8 +98,11 @@ def ensure_endpoints(world: dict) -> None:
     except OSError:
         return
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and not listening():
+    while time.monotonic() < deadline:
+        if listening():
+            return
         time.sleep(0.05)
+    sys.stderr.write("nim_eval_fake_host: not every fake NIM endpoint accepted a connection in time\n")
 
 
 def meminfo_text(meminfo_kb: dict[str, int]) -> str:

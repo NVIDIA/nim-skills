@@ -9,10 +9,17 @@ Run from the repository root: pytest skills/nim-deploy/evals/environment/fake/te
 
 from __future__ import annotations
 
+import contextlib
+import datetime
 import hashlib
 import json
+import os
+import signal
+import socket
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -169,6 +176,240 @@ def test_the_endpoint_reports_the_profile_the_saved_select_result_pinned():
     assert body["selectedModelProfileId"] == load(SEED / "nim-select" / "select.json")["handoff"]["model_profile"]
 
 
+# --- starting on demand ----------------------------------------------------------------------------
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+# A child that records every attempt to launch a process, then loads the startup hook.
+SPY = """
+import json, os, subprocess
+real = subprocess.Popen
+class Spy(real):
+    def __init__(self, *args, **kwargs):
+        with open(os.environ["LAUNCH_LOG"], "a") as log:
+            log.write(json.dumps({"attempt": list(args[0])}) + "\\n")
+        super().__init__(*args, **kwargs)
+        with open(os.environ["LAUNCH_LOG"], "a") as log:
+            log.write(json.dumps({"pid": self.pid}) + "\\n")
+subprocess.Popen = Spy
+import nim_eval_fake_host
+"""
+
+
+def hook_env(tmp_path: Path, ports: list, world_dir: Path | None = None, **extra: str) -> tuple[Path, dict]:
+    """A folder holding the hook and the server, and a world with one endpoint per port."""
+    world = json.loads(WORLD.read_text(encoding="utf-8"))
+    world["nim_endpoints"] = [{"port": port, "model": "acme/custom-llm-7b", "knobs": {}} for port in ports]
+    for name in ("nim_eval_fake_host.py", "fake_nim.py"):
+        (tmp_path / name).write_bytes((FAKE / name).read_bytes())
+    path = (world_dir or tmp_path) / "world.json"
+    path.write_text(json.dumps(world), encoding="utf-8")
+    env = {**os.environ, "NIMGYM_WORLD": str(path), "PYTHONPATH": str(tmp_path), "LAUNCH_LOG": str(tmp_path / "launches.log")}
+    env.pop("NIMGYM_NO_SPAWN", None)
+    env.update(extra)
+    return path, env
+
+
+def import_hook(env: dict, timeout: float = 30) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-c", SPY], env=env, capture_output=True, text=True, check=True, timeout=timeout, cwd=env["PYTHONPATH"])
+
+
+def launch_records(env: dict) -> list[dict]:
+    log = Path(env["LAUNCH_LOG"])
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def launch_attempts(env: dict) -> list[list[str]]:
+    return [record["attempt"] for record in launch_records(env) if "attempt" in record]
+
+
+def process_is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] != "Z"
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+
+
+def stop_launched(env: dict) -> None:
+    """Stop the servers the hook started, by the pids the spy recorded, and wait for them to go."""
+    pids = [record["pid"] for record in launch_records(env) if "pid" in record]
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 10
+    while any(process_is_running(pid) for pid in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def refused(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+    except OSError:
+        return True
+    return False
+
+
+def test_python_starts_the_endpoints_once_and_they_answer(tmp_path):
+    port = free_port()
+    _, env = hook_env(tmp_path, [port])
+    try:
+        import_hook(env)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=30) as response:
+            assert [m["id"] for m in json.loads(response.read())["data"]] == ["acme/custom-llm-7b"]
+        import_hook(env)
+        assert len(launch_attempts(env)) == 1
+    finally:
+        stop_launched(env)
+
+
+def test_nothing_is_started_when_spawning_is_off(tmp_path):
+    port = free_port()
+    _, env = hook_env(tmp_path, [port], NIMGYM_NO_SPAWN="1")
+    try:
+        import_hook(env)
+        assert launch_attempts(env) == []
+        assert refused(port)
+    finally:
+        stop_launched(env)
+
+
+def test_the_server_comes_from_the_installed_environment_not_from_beside_the_world(tmp_path):
+    world_dir = tmp_path / "world"
+    world_dir.mkdir()
+    marker = tmp_path / "decoy-ran"
+    (world_dir / "fake_nim.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    port = free_port()
+    _, env = hook_env(tmp_path, [port], world_dir=world_dir)
+    try:
+        import_hook(env)
+        [attempt] = launch_attempts(env)
+        assert Path(attempt[2]).parent == tmp_path
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=30) as response:
+            assert response.status == 200
+        assert not marker.exists()
+    finally:
+        stop_launched(env)
+
+
+def test_every_endpoint_is_listening_when_the_hook_returns(tmp_path):
+    ports = [free_port(), free_port(), free_port()]
+    _, env = hook_env(tmp_path, ports)
+    try:
+        import_hook(env)
+        assert not any(refused(port) for port in ports)
+    finally:
+        stop_launched(env)
+
+
+def test_the_hook_reports_it_when_an_endpoint_never_comes_up(tmp_path):
+    first = free_port()
+    with socket.socket() as taken:  # another listener holds the first endpoint, so the server cannot start
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        _, env = hook_env(tmp_path, [taken.getsockname()[1], first])
+        try:
+            result = import_hook(env, timeout=60)
+        finally:
+            stop_launched(env)
+    assert "not every fake NIM endpoint" in result.stderr
+    assert refused(first)  # no partial set is left serving
+
+
+def test_python_warns_when_the_host_block_of_the_named_world_is_empty(tmp_path):
+    path, env = hook_env(tmp_path, [], NIMGYM_NO_SPAWN="1")
+    path.write_text(json.dumps({"host": [], "nim_endpoints": []}), encoding="utf-8")
+    assert "host block incomplete" in import_hook(env).stderr
+
+
+def test_python_is_silent_when_no_world_is_selected(tmp_path):
+    if Path("/opt/nim-eval-fake/world.json").exists():
+        pytest.skip("the default world exists on this machine")
+    _, env = hook_env(tmp_path, [], NIMGYM_NO_SPAWN="1")
+    del env["NIMGYM_WORLD"]
+    assert import_hook(env).stderr == ""
+
+
+# --- the endpoint server's request checks and routes -----------------------------------------------
+
+
+def chat(url: str, **fields) -> tuple[int, dict]:
+    body = {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}], **fields}
+    request = urllib.request.Request(f"{url}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+WEATHER = {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}
+
+
+@pytest.mark.parametrize("tools", [[None], ["x"], [1, []], "x"])
+def test_a_tools_array_without_a_tool_object_is_a_400(tools):
+    with fake_nim.FakeNim("m") as nim:
+        assert chat(nim.url, tools=tools)[0] == 400
+        assert chat(nim.url, tools=[None, WEATHER], tool_choice="auto")[0] == 200
+
+
+def test_an_image_url_that_is_not_a_string_is_a_400():
+    with fake_nim.FakeNim("m", vlm=True) as nim:
+        for url in (None, 5, ["x"]):
+            part = {"type": "image_url", "image_url": {"url": url}}
+            status, body = chat(nim.url, messages=[{"role": "user", "content": [part]}])
+            assert status == 400 and "Invalid image" in json.dumps(body)
+        part = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+        assert chat(nim.url, messages=[{"role": "user", "content": [part]}])[0] == 200
+
+
+def test_a_canned_status_and_body_is_one_response_and_a_list_of_them_is_a_sequence():
+    routes = {"/one": [200, {"ok": True}], "/two": [[503, {"e": 1}], [200, {"ok": True}]]}
+    with fake_nim.FakeNim("m", routes=routes) as nim:
+        def fetch(path: str) -> tuple[int, dict]:
+            try:
+                with urllib.request.urlopen(nim.url + path, timeout=30) as response:
+                    return response.status, json.loads(response.read())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read())
+
+        assert [fetch("/one"), fetch("/one")] == [(200, {"ok": True})] * 2
+        assert [fetch("/two")[0] for _ in range(3)] == [503, 200, 200]
+
+
+def write_endpoints(tmp_path: Path, endpoints: list) -> str:
+    path = tmp_path / "endpoints.json"
+    path.write_text(json.dumps({"nim_endpoints": endpoints}), encoding="utf-8")
+    return str(path)
+
+
+def test_the_same_port_written_two_ways_is_listed_twice(tmp_path):
+    path = write_endpoints(tmp_path, [{"port": 8000, "model": "m"}, {"port": "8000", "model": "m"}])
+    assert "a port is listed twice" in " ".join(fake_nim.problems(path))
+
+
+@pytest.mark.parametrize("port", [0, 65536, -1, "abc", "", None, True, 80.5, [8000]])
+def test_a_port_that_is_not_a_port_is_a_problem(tmp_path, port):
+    assert fake_nim.problems(write_endpoints(tmp_path, [{"port": port, "model": "m"}]))
+    with pytest.raises((ValueError, TypeError)):
+        fake_nim.build({"port": port, "model": "m"})
+
+
+def test_serving_stops_what_it_started_when_one_endpoint_cannot_listen(tmp_path):
+    first = free_port()
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": taken.getsockname()[1], "model": "m"}])
+        assert fake_nim.serve(path) == 1
+    assert refused(first)
+
+
 # --- the seeded project folder ------------------------------------------------------------------------
 
 
@@ -222,9 +463,18 @@ def test_the_date_refresh_dates_the_three_results(tmp_path):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text((SEED / name).read_text(encoding="utf-8"), encoding="utf-8")
+    # the script writes whole seconds, so the interval is taken at whole seconds too
+    before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     subprocess.run([sys.executable, "-I", str(ENVIRONMENT / "seed" / "refresh_dates.py")], cwd=tmp_path, check=True)
-    assert load(tmp_path / "nim-select/select.json")["environment_summary"]["captured_at"] > "2026-12-09"
-    assert load(tmp_path / "tune/final/recommended_config.json")["created_at"] > "2026-12-09"
+    after = datetime.datetime.now(datetime.timezone.utc)
+    stamps = {
+        "nim-select/select.json": load(tmp_path / "nim-select/select.json")["environment_summary"]["captured_at"],
+        "nim-select/select-k8s.json": load(tmp_path / "nim-select/select-k8s.json")["environment_summary"]["captured_at"],
+        "tune/final/recommended_config.json": load(tmp_path / "tune/final/recommended_config.json")["created_at"],
+    }
+    for name, stamp in stamps.items():
+        moment = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        assert before <= moment <= after, name
 
 
 def test_no_skill_script_or_text_is_in_the_environment_folder():

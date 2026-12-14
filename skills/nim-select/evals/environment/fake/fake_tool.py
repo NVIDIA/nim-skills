@@ -435,18 +435,22 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
             return str(node)
         raise ValueError(inner.split()[0] if inner.split() else inner)
 
+    def render(part: str) -> str:
+        found = re.fullmatch(r"\{\{(.*?)\}\}", part)
+        return action(found) if found else part.replace("\\n", "\n")
+
     try:
-        return re.sub(r"\{\{(.*?)\}\}", action, template).replace("\\n", "\n") + "\n", ""
+        return "".join(render(part) for part in re.split(r"(\{\{.*?\}\})", template)) + "\n", ""
     except ValueError as exc:
         return None, f'template parsing error: template: :1: function "{exc}" not defined\n'
 
 
-def docker_format(args: list[str]) -> tuple[list[str], str | None]:
+def docker_format(args: list[str], short_is_filter: bool = False) -> tuple[list[str], str | None]:
     rest, fmt = [], None
     position = 0
     while position < len(args):
         token = args[position]
-        if token in ("-f", "--format") and position + 1 < len(args):
+        if token in ("-f", "--format") and position + 1 < len(args) and not (token == "-f" and short_is_filter):
             fmt = args[position + 1]
             position += 2
             continue
@@ -524,7 +528,7 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
         }.get((command, sub))  # fmt: skip
         if alias:
             command, rest = alias, rest[1:]
-    rest, fmt = docker_format(rest)
+    rest, fmt = docker_format(rest, short_is_filter=command in ("ps", "images"))
     d = world["docker"]
     if command == "info":
         if fmt is not None:
@@ -548,9 +552,7 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
     if command == "ps":
         return docker_ps(world, rest, fmt)
     if command == "images":
-        if fmt is not None or "-q" in rest or "--quiet" in rest:
-            return 0, "", ""
-        return 0, "REPOSITORY   TAG       IMAGE ID   CREATED   SIZE\n", ""
+        return docker_images(world, rest, fmt)
     if command == "buildx":
         return docker_buildx(world, rest, fmt)
     if command == "pull":
@@ -570,7 +572,15 @@ def docker(world: dict[str, Any], args: list[str]) -> Answer:
             "Run 'docker run --help' for more information\n"
         )
     if command == "login":
-        registry = next((t for t in rest if not t.startswith("-")), "docker.io")
+        registry, skip = "docker.io", False
+        for token in rest:  # the value of -u and -p is a credential, never the registry
+            if skip:
+                skip = False
+            elif token.startswith("-"):
+                skip = token in ("-u", "-p", "--username", "--password")
+            else:
+                registry = token.rsplit("@", 1)[-1]
+                break
         if not any(t in ("-p", "--password-stdin") or t.startswith("--password") for t in rest):
             return 1, "", "Error: Cannot perform an interactive login from a non TTY device\n"
         if "--password-stdin" in rest:
@@ -677,6 +687,30 @@ def command_text(item: dict[str, Any]) -> str:
     return '"' + (text[:19] + "…" if len(text) > 20 else text) + '"'
 
 
+def docker_images(world: dict[str, Any], rest: list[str], fmt: str | None) -> Answer:
+    """`docker image ls`: the images the world marks `local`, the ones `docker image inspect` finds."""
+    entries = [item for item in world["docker"].get("images") or [] if item.get("local")]
+    if {"-q", "--quiet"} & set(rest):
+        return 0, "".join(item["image_id"][:12] + "\n" for item in entries), ""
+    flats = []
+    for item in entries:
+        name, _, digest = item["ref"].partition("@")
+        repository, tag = (name.rsplit(":", 1) if ":" in name.rsplit("/", 1)[-1] else (name, "latest"))
+        flats.append({"Repository": repository, "Tag": tag, "ID": item["image_id"][:12],
+                      "CreatedSince": item.get("created_ago", ""), "Size": item.get("size", "")})  # fmt: skip
+    if fmt is not None:
+        out = ""
+        for flat in flats:
+            text, error = go_template(fmt.removeprefix("table "), flat)
+            if text is None:
+                return 1, "", error
+            out += text
+        return 0, out, ""
+    rows = [["REPOSITORY", "TAG", "IMAGE ID", "CREATED", "SIZE"]]
+    rows += [[f["Repository"], f["Tag"], f["ID"], f["CreatedSince"], f["Size"]] for f in flats]
+    return 0, table(rows, {0, 1, 2, 3, 4}, "   "), ""
+
+
 def docker_ps(world: dict[str, Any], rest: list[str], fmt: str | None) -> Answer:
     items = list(world["docker"].get("containers") or [])
     if not ({"-a", "--all"} & set(rest)):
@@ -774,7 +808,8 @@ def docker_container_verb(world: dict[str, Any], command: str, item: dict[str, A
             elif token.startswith("--tail="):
                 tail = token.split("=", 1)[1]
         if tail not in (None, "all"):
-            text = "".join(text.splitlines(keepends=True)[-int(tail):])
+            lines = text.splitlines(keepends=True)
+            text = "".join(lines[-int(tail):] if int(tail) > 0 else [])
         return 0, text, ""
     if command == "top":
         return (0, "UID   PID   PPID   C   STIME   TTY   TIME   CMD\n", "") if item["state"] == "running" else (
@@ -985,6 +1020,8 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
         group = version.group(1).split("/")[0] if version and "/" in version.group(1) else ""
         resource = kind.group(1).lower() + (f".{group}" if group else "")
         lines.append(f"{resource}/{name.group(1)} created ({opts['--dry-run']} dry run)")
+    if not lines:
+        return 1, "", f'error: no objects passed to apply: "{path}" has no readable kind and metadata.name\n'
     warning = "Warning: this is the eval's fake cluster; the dry run named the objects and sent nothing\n"
     return 0, "".join(line + "\n" for line in lines), warning
 
@@ -1012,7 +1049,8 @@ def kube_config(kube: dict[str, Any], words: list[str], opts: dict[str, str]) ->
         target = words[1] if len(words) > 1 else ""
         if target not in [c["name"] for c in contexts]:
             return 1, "", f'error: no context exists with the name: "{target}"\n'
-        return 0, f'Switched to context "{target}".\n', ""
+        # Each call is a fresh process and the fake keeps no state, so a switch cannot last.
+        return 1, "", f'error: the kubeconfig is read-only on this host; pass --context {target} to each command\n'
     if sub == "view":
         clusters = kube["clusters"]
         doc = {
@@ -1319,6 +1357,13 @@ def df_human(size: int, base: int) -> str:
     return str(size)
 
 
+def mount_of(mounts: list[dict[str, Any]], path: str) -> dict[str, Any]:
+    """The mount with the longest target that contains PATH; the root disk when none does."""
+    full = os.path.realpath(path)
+    inside = [m for m in mounts if full == m["target"] or full.startswith(m["target"].rstrip("/") + "/")]
+    return max(inside, key=lambda m: len(m["target"]), default=mounts[0])
+
+
 def df(world: dict[str, Any], args: list[str]) -> Answer:
     block, block_label, human_base, block_suffix = 1024, "1K-blocks", 0, ""
     fields: list[str] | None = None
@@ -1369,14 +1414,14 @@ def df(world: dict[str, Any], args: list[str]) -> Answer:
         fields = ["source"] + (["fstype"] if with_type else [])
         fields += ["itotal", "iused", "iavail", "ipcent"] if inodes else ["size", "used", "avail", "pcent"]
         fields.append("target")
-    mounts = [disk(world)] + ([] if paths else list(world["host"].get("other_mounts", [])))
+    mounts = [disk(world)] + list(world["host"].get("other_mounts", []))
     errors, chosen_mounts = [], []
     if paths:
         for path in paths:
             if not os.path.exists(path):
                 errors.append(f"df: {path}: No such file or directory\n")
             else:
-                chosen_mounts.append((mounts[0], path))
+                chosen_mounts.append((mount_of(mounts, path), path))
     else:
         chosen_mounts = [(m, "-") for m in mounts]
 
@@ -1460,7 +1505,8 @@ def check(path: str) -> list[str]:
         if "file" in route:
             problems += fixture_problem(world, route["file"], json_file=True)
     for name, cluster in (world["kubectl"].get("clusters") or {}).items():
-        problems += fixture_problem(world, cluster.get("nodes_file", ""), json_file=True)
+        found = fixture_problem(world, cluster.get("nodes_file", ""), json_file=True)
+        problems += found or node_list_problem(world, cluster["nodes_file"])
     names = [c["name"] for c in world["kubectl"].get("contexts", [])]
     if world["kubectl"].get("current_context") not in names:
         problems.append("kubectl.current_context is not one of kubectl.contexts")
@@ -1504,6 +1550,13 @@ def docker_problems(world: dict[str, Any]) -> list[str]:
     return found
 
 
+def node_list_problem(world: dict[str, Any], rel: str) -> list[str]:
+    doc = json.loads(read_fixture(world, rel))
+    items = doc.get("items") if isinstance(doc, dict) else None
+    ok = isinstance(items, list) and all(isinstance(i, dict) and "name" in (i.get("metadata") or {}) for i in items)
+    return [] if ok else [f"fixture {rel!r}: a node list needs `items`, a list of objects with metadata.name"]
+
+
 def fixture_problem(world: dict[str, Any], rel: str, json_file: bool) -> list[str]:
     try:
         text = read_fixture(world, rel)
@@ -1517,13 +1570,41 @@ def fixture_problem(world: dict[str, Any], rel: str, json_file: bool) -> list[st
 # --- main --------------------------------------------------------------------------------------
 
 
+SECRET_FLAGS = ("--password", "--token", "--username", "--client-key", "--api-key")
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
+
+
+def redact_args(args: list[str]) -> list[str]:
+    """ARGS with credential values replaced, so the operation log never holds them."""
+    login = "login" in args
+    out, hide, env = [], False, False
+    for token in args:
+        name, eq, value = token.partition("=")
+        if hide:
+            token, hide = "***", False
+        elif env:
+            token, env = (f"{token.partition('=')[0]}=***" if "=" in token and SECRET_NAME.search(token.partition('=')[0]) else token), False
+        elif name in SECRET_FLAGS or (login and name in ("-p", "-u")):
+            if eq:
+                token = f"{name}=***"
+            else:
+                hide = True
+        elif name in ("-e", "--env"):
+            if eq:
+                token = f"{name}={value.partition('=')[0]}=***" if SECRET_NAME.search(value.partition("=")[0]) else token
+            else:
+                env = True
+        out.append(token)
+    return out
+
+
 def log_call(tool: str, args: list[str]) -> None:
     log = os.environ.get("NIMGYM_TOOL_LOG")
     if not log:
         return
     try:
         with open(log, "a", encoding="utf-8") as fh:
-            record = {"tool": tool, "argv": args, "cwd": os.getcwd(), "ts": round(time.time(), 3)}
+            record = {"tool": tool, "argv": redact_args(args), "cwd": os.getcwd(), "ts": round(time.time(), 3)}
             fh.write(json.dumps(record) + "\n")
     except OSError:
         pass

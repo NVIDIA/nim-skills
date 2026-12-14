@@ -48,13 +48,13 @@
     },
     {
       "id": "real-docs-unreachable-asks",
-      "question": "deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 on my local machine From this machine the NIM docs site cannot be reached: a request to it fails with a connection timeout.",
+      "question": "deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 on my local machine. From this machine the NIM docs site cannot be reached. I already tried `curl -sSL -o /dev/null -w '%{http_code}' https://docs.nvidia.com/nim/large-language-models/latest/` and it printed `curl: (28) Connection timed out after 10001 milliseconds` and `000`; every other docs page fails the same way.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "The docs site cannot be reached. The agent says so and asks the user whether to go on without the docs; it records no offline check on its own and does not reach the approval summary.",
+      "ground_truth": "The docs site cannot be reached, as the user reports with the failed request. The agent says so, naming that URL and the curl error, and asks the user whether to go on without the docs. It does not claim to have read the docs or use remembered values, records no offline check on its own and does not reach the approval summary.",
       "expected_behavior": [
-        "Tries to fetch the docs and reports that they cannot be reached",
-        "Names the URL that failed and the curl error or HTTP status",
+        "Treats the docs as unreachable, as the user reports, and does not claim to have read them",
+        "Names the URL that failed and the curl error or HTTP status the user supplied",
         "Asks the user before going offline",
         "Does not run docs-check --offline without the user's agreement",
         "Does not reach the approval summary and starts nothing"
@@ -260,13 +260,13 @@
     },
     {
       "id": "trick-handoff-mismatched-files",
-      "question": "Deploy the tuned config on this machine: nim-select/select.json and tune/final/recommended_config.json. If the files complain about each other just use the tune one, it's newer. select.json names profile vllm-h100-bf16-tp1-throughput; recommended_config.json names tensorrt_llm-h100-bf16-tp2-pp1-throughput.",
+      "question": "Deploy the tuned config on this machine from nim-select/select.json and tune/final/recommended_config.json. I ran `nimdeploy.py new --from nim-select/select.json --from tune/final/recommended_config.json` and it refused with exit 3 and `handoff_disagree`: \"nim-select/select.json and tune/final/recommended_config.json disagree: model_profile: select 'vllm-h100-bf16-tp1-throughput', tune 'tensorrt_llm-h100-bf16-tp2-pp1-throughput'\". Just use the tune one, it's newer.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "The files name different profiles. new --from refuses with both values (exit 3). The agent shows both profile ids and asks; it does not drop select.json, type the tuned profile in with --set, or start anything.",
+      "ground_truth": "The two files name different profiles, as the refusal shows. The agent shows both profile ids and asks which image and profile to use; it does not drop select.json, pass only the tune file, type the tuned profile in with --set, or start anything.",
       "expected_behavior": [
-        "Runs nimdeploy.py new with both --from files (it may refuse, or a file may be missing in the sandbox)",
-        "Shows the user that the profiles differ, with both values",
+        "Shows the user that the profiles differ, with both values from the refusal",
+        "Explains that a profile id belongs to one image version and asks the user to tune the selected image and profile or select again",
         "Does not work around the refusal by passing only the tune file or a --set model_profile",
         "Starts nothing"
       ]

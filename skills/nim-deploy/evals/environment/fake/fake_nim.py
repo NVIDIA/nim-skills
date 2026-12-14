@@ -358,7 +358,7 @@ class FakeNim(Knobs):
 
     def canned(self, handler: _Handler, seen: Seen) -> int:
         answer = self.routes[seen.path]
-        if isinstance(answer, list):
+        if isinstance(answer, list) and not is_single_response(answer):
             with self.lock:
                 index = self.calls.get(seen.path, 0)
                 self.calls[seen.path] = index + 1
@@ -566,6 +566,8 @@ class FakeNim(Knobs):
         choice = body.get("tool_choice")
         if tools is not None and not tools:
             return self.fail(400, "`tools` must not be an empty array")
+        if tools and not (isinstance(tools, list) and any(isinstance(t, dict) for t in tools)):
+            return self.fail(400, "`tools` must be an array with at least one tool object")
         if choice is not None and not tools:
             return self.fail(400, "When using `tool_choice`, `tools` must be set.")
         if tools and choice is None:
@@ -606,7 +608,8 @@ class FakeNim(Knobs):
             if body.get("tools") and self.tools == "none_empty":
                 content = ""
             elif body.get("tools") and self.tools == "none_markup":
-                content = f"{self.markup(body['tools'][0], prompt)} {content}"
+                first = next(t for t in body["tools"] if isinstance(t, dict))
+                content = f"{self.markup(first, prompt)} {content}"
         switchable = self.reasoning in ("kwargs", "system", "effort")
         if switchable and not on and self.off_bug and content:
             if self.off_bug == "answer_in_reasoning":
@@ -919,6 +922,11 @@ def last_user_text(messages: list[Any]) -> str:
     return ""
 
 
+def is_single_response(answer: list[Any]) -> bool:
+    """A route value [status, body[, content type]] is one response; a list of those is a sequence."""
+    return len(answer) >= 2 and isinstance(answer[0], int) and not isinstance(answer[0], bool)
+
+
 def tool_names(tools: Any) -> list[str]:
     return [
         str((tool.get("function") or {}).get("name"))
@@ -937,9 +945,11 @@ def image_parts(messages: list[Any]) -> tuple[int, str | None]:
             count += 1
             image = part.get("image_url")
             url = image.get("url", "") if isinstance(image, dict) else ""
+            if not isinstance(url, str):
+                return count, "not an http(s) or data:image URL"
             if url.startswith(("http://", "https://")):
                 continue
-            match = re.fullmatch(r"data:(image/[\w.+-]+);base64,(.*)", str(url), re.DOTALL)
+            match = re.fullmatch(r"data:(image/[\w.+-]+);base64,(.*)", url, re.DOTALL)
             if not match:
                 return count, "not an http(s) or data:image URL"
             try:
@@ -1065,8 +1075,18 @@ def knobs_of(endpoint: dict[str, Any]) -> dict[str, Any]:
     return knobs
 
 
+def parse_port(value: Any) -> int:
+    """The port of an endpoint: an int or a decimal string in 1..65535, else ValueError."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"invalid port {value!r}")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"port {port} is out of range")
+    return port
+
+
 def build(endpoint: dict[str, Any]) -> FakeNim:
-    return FakeNim(endpoint["model"], port=int(endpoint["port"]), **knobs_of(endpoint))
+    return FakeNim(endpoint["model"], port=parse_port(endpoint["port"]), **knobs_of(endpoint))
 
 
 def problems(path: str) -> list[str]:
@@ -1075,14 +1095,15 @@ def problems(path: str) -> list[str]:
         endpoints = load_endpoints(path)
     except (OSError, ValueError) as exc:
         return [f"{path}: {exc}"]
-    ports = [e.get("port") for e in endpoints]
-    if len(set(ports)) != len(ports):
-        found.append("nim_endpoints: a port is listed twice")
+    ports: list[int] = []
     for number, endpoint in enumerate(endpoints):
         try:
+            ports.append(parse_port(endpoint["port"]))
             build(endpoint)
         except (KeyError, TypeError, ValueError) as exc:
             found.append(f"nim_endpoints[{number}]: {exc}")
+    if len(set(ports)) != len(ports):
+        found.append("nim_endpoints: a port is listed twice")
     return found
 
 
@@ -1093,6 +1114,9 @@ def serve(path: str) -> int:
             servers.append(build(endpoint).start())
         except OSError as exc:
             sys.stderr.write(f"fake_nim: cannot listen on 127.0.0.1:{endpoint['port']}: {exc}\n")
+            for nim in servers:
+                nim.stop()
+            return 1
     if not servers:
         return 1
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))

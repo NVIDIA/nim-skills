@@ -513,7 +513,7 @@
   ],
   "clusters": {
    "prod-a": {
-    "server": "https://prod-a.example.internal:6443",
+    "server": "https://prod-a.example.com:6443",
     "user": "prod-a",
     "nodes_file": "fixtures/kubectl-nodes-h100nvl.json",
     "namespaces": [
@@ -528,7 +528,7 @@
     "resourcequotas": {}
    },
    "gpu-cluster": {
-    "server": "https://gpu-cluster.example.internal:6443",
+    "server": "https://gpu-cluster.example.com:6443",
     "user": "gpu-cluster",
     "nodes_file": "fixtures/kubectl-nodes-two-groups.json",
     "namespaces": [
