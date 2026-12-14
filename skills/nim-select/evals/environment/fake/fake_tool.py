@@ -24,6 +24,7 @@ real GPU, daemon, cluster or registry.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import os
@@ -687,15 +688,50 @@ def command_text(item: dict[str, Any]) -> str:
     return '"' + (text[:19] + "…" if len(text) > 20 else text) + '"'
 
 
+def split_image_ref(ref: str) -> tuple[str, str]:
+    """(repository, tag) of an image reference; a missing tag is `latest` and a digest is dropped."""
+    name = ref.partition("@")[0]
+    return name.rsplit(":", 1) if ":" in name.rsplit("/", 1)[-1] else (name, "latest")
+
+
+def image_matches(ref: str, references: list[str], patterns: list[str]) -> bool:
+    """`docker images REPOSITORY[:TAG]` and `-f reference=PATTERN`: both must accept the image."""
+    repository, tag = split_image_ref(ref)
+    for reference in references:
+        wanted_repository, wanted_tag = split_image_ref(reference) if ":" in reference.rsplit("/", 1)[-1] else (reference, None)
+        if repository != wanted_repository or (wanted_tag is not None and tag != wanted_tag):
+            return False
+    return all(fnmatch.fnmatchcase(f"{repository}:{tag}", pattern) or fnmatch.fnmatchcase(repository, pattern)
+               for pattern in patterns)
+
+
 def docker_images(world: dict[str, Any], rest: list[str], fmt: str | None) -> Answer:
     """`docker image ls`: the images the world marks `local`, the ones `docker image inspect` finds."""
     entries = [item for item in world["docker"].get("images") or [] if item.get("local")]
+    references, patterns, skip_next = [], [], False
+    for position, token in enumerate(rest):
+        if skip_next:
+            skip_next = False
+            continue
+        value = rest[position + 1] if token in ("-f", "--filter") and position + 1 < len(rest) else (
+            token.split("=", 1)[1] if token.startswith("--filter=") else None)
+        if token in ("-f", "--filter"):
+            skip_next = True
+        if value is not None:
+            key, _, pattern = value.partition("=")
+            if key != "reference":
+                return 1, "", f"Error response from daemon: Invalid filter '{key}'\n"
+            patterns.append(pattern)
+        elif not token.startswith("-"):
+            references.append(token)
+    if len(references) > 1:
+        return 1, "", "docker: 'docker images' requires at most 1 argument\n"
+    entries = [item for item in entries if image_matches(item["ref"], references, patterns)]
     if {"-q", "--quiet"} & set(rest):
         return 0, "".join(item["image_id"][:12] + "\n" for item in entries), ""
     flats = []
     for item in entries:
-        name, _, digest = item["ref"].partition("@")
-        repository, tag = (name.rsplit(":", 1) if ":" in name.rsplit("/", 1)[-1] else (name, "latest"))
+        repository, tag = split_image_ref(item["ref"])
         flats.append({"Repository": repository, "Tag": tag, "ID": item["image_id"][:12],
                       "CreatedSince": item.get("created_ago", ""), "Size": item.get("size", "")})  # fmt: skip
     if fmt is not None:
@@ -1570,7 +1606,8 @@ def fixture_problem(world: dict[str, Any], rel: str, json_file: bool) -> list[st
 # --- main --------------------------------------------------------------------------------------
 
 
-SECRET_FLAGS = ("--password", "--token", "--username", "--client-key", "--api-key")
+SECRET_FLAGS = ("--password", "--token", "--username", "--client-key", "--api-key",
+                "--docker-password", "--docker-username")
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
 
 
@@ -1589,7 +1626,7 @@ def redact_args(args: list[str]) -> list[str]:
                 token = f"{name}=***"
             else:
                 hide = True
-        elif name in ("-e", "--env"):
+        elif name in ("-e", "--env", "--from-literal"):
             if eq:
                 token = f"{name}={value.partition('=')[0]}=***" if SECRET_NAME.search(value.partition("=")[0]) else token
             else:

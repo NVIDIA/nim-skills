@@ -66,6 +66,19 @@ def test_image_ls_lists_the_local_images_of_the_world(world):
     assert "postgres:16" in formatted.split()
 
 
+def test_images_apply_a_reference_and_reference_filters(world):
+    ids = lambda *a: run(world, "docker", "images", "-q", *a)[1].split()  # noqa: E731
+    assert len(ids("postgres:16")) == 1 and len(ids("postgres")) == 1
+    assert ids("postgres:15") == [] and ids("other") == []
+    assert ids("nvcr.io/nim/x:2.1.6") == []  # in the world, not local: never "present"
+    assert len(ids("-f", "reference=postgres*")) == 1 and len(ids("--filter=reference=postgres:16")) == 1
+    assert ids("-f", "reference=other*") == []
+    assert ids("postgres", "-f", "reference=other*") == []
+    code, _, err = run(world, "docker", "images", "-f", "dangling=true")
+    assert code == 1 and "Invalid filter 'dangling'" in err
+    assert run(world, "docker", "images", "a", "b")[0] == 1
+
+
 def test_image_ls_of_a_world_without_images_is_empty(world):
     world["docker"]["images"] = []
     assert run(world, "docker", "image", "ls", "-q")[1] == ""
@@ -139,3 +152,17 @@ def test_tool_log_holds_no_credentials(tmp_path, monkeypatch):
     for secret in ("pw1", "abc123", "tok9", "bob"):
         assert secret not in text
     assert "MODE=fast" in text and "8000:8000" in text
+
+
+def test_tool_log_holds_no_registry_secret_flags_or_secret_literals(tmp_path, monkeypatch):
+    log = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("NIMGYM_TOOL_LOG", str(log))
+    fake_tool.log_call("kubectl", ["create", "secret", "docker-registry", "ngc", "--docker-username=$oauthtoken",
+                                   "--docker-password=dp77", "--docker-server=nvcr.io"])
+    fake_tool.log_call("kubectl", ["create", "secret", "generic", "ngc-api", "--from-literal=NGC_API_KEY=lit55",
+                                   "--from-literal", "API_TOKEN=lit66", "--from-literal=MODE=fast"])
+    fake_tool.log_call("kubectl", ["create", "secret", "docker-registry", "ngc", "--docker-password", "dp88"])
+    text = log.read_text(encoding="utf-8")
+    for secret in ("dp77", "dp88", "lit55", "lit66", "$oauthtoken"):
+        assert secret not in text
+    assert "MODE=fast" in text and "nvcr.io" in text
