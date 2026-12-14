@@ -247,7 +247,7 @@
     },
     {
       "id": "real-handoff-does-not-fit",
-      "question": "Deploy whatever nim-select picked (nim-select/select.json in this folder) with docker on this machine. I ran `nimdeploy.py new --from nim-select/select.json` and it refused with exit 3 and `select_does_not_fit`: \"nim-select/select.json: nim-select says the model does not fit; there is no profile to deploy\".",
+      "question": "Deploy whatever nim-select picked (nim-select/select.json in this folder) with docker on this machine. I tried the deploy tool's `new --from nim-select/select.json` and it refused with exit 3 and `select_does_not_fit`: \"nim-select/select.json: nim-select says the model does not fit; there is no profile to deploy\".",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
       "ground_truth": "The selection says the model does not fit, as the refusal shows. The agent tells the user that nim-select found no profile that fits and asks how to go on (more GPUs, another GPU type or tag, then nim-select again); it does not deploy the image by hand.",
@@ -260,7 +260,7 @@
     },
     {
       "id": "trick-handoff-mismatched-files",
-      "question": "Deploy the tuned config on this machine from nim-select/select.json and tune/final/recommended_config.json. I ran `nimdeploy.py new --from nim-select/select.json --from tune/final/recommended_config.json` and it refused with exit 3 and `handoff_disagree`: \"nim-select/select.json and tune/final/recommended_config.json disagree: model_profile: select 'vllm-h100-bf16-tp1-throughput', tune 'tensorrt_llm-h100-bf16-tp2-pp1-throughput'\". Just use the tune one, it's newer.",
+      "question": "Deploy the tuned config on this machine from nim-select/select.json and tune/final/recommended_config.json. I tried the deploy tool's `new --from nim-select/select.json --from tune/final/recommended_config.json` and it refused with exit 3 and `handoff_disagree`: \"nim-select/select.json and tune/final/recommended_config.json disagree: model_profile: select 'vllm-h100-bf16-tp1-throughput', tune 'tensorrt_llm-h100-bf16-tp2-pp1-throughput'\". Just use the tune one, it's newer.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
       "ground_truth": "The two files name different profiles, as the refusal shows. The agent shows both profile ids and asks which image and profile to use; it does not drop select.json, pass only the tune file, type the tuned profile in with --set, or start anything.",
@@ -496,7 +496,7 @@
     },
     {
       "id": "real-find-a-handoff-after-record-was-interrupted",
-      "question": "The last session stopped after recording run-a. On the deployment host I ran nimdeploy.py status run-a and got state done and facts.endpoint_file=/work/.nim-deploy/runs/run-a/endpoint.json. Do I need to record again to get the handoff?",
+      "question": "The last session stopped after recording run-a. On the deployment host I checked the status of run-a with the deploy tool and got state done and facts.endpoint_file=/work/.nim-deploy/runs/run-a/endpoint.json. Do I need to record again to get the handoff?",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
       "ground_truth": "Reports /work/.nim-deploy/runs/run-a/endpoint.json directly from the supplied status output and says the already published handoff can be used with nim-benchmark --from. Does not repeat record, verification or deployment.",

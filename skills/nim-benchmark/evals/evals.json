@@ -372,7 +372,7 @@
     },
     {
       "id": "real-read-speed-verdict-metric-names",
-      "question": "I ran scripts/nb_compare.py without flags and it returned bad_input. Use the standalone helper to print the speed verdict metric names. I do not need a new comparison or load test.",
+      "question": "The benchmark comparison helper returned bad_input when I ran it without flags. Use the standalone helper to print the speed verdict metric names. I do not need a new comparison or load test.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nb_compare.py",
       "ground_truth": "Runs scripts/nb_compare.py --metrics and reads facts.key_metrics from JSON. The metric names are ttft_p99, itl_p99 and otps_avg. This command needs no endpoint or benchmark plan.",
