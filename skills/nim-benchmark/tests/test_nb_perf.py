@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import pytest
@@ -116,18 +118,140 @@ def test_aiperf_args_pin_the_workload_and_hold_no_secret() -> None:
     assert "cache_salt" not in " ".join(nb_perf.aiperf_args(plan, 4, 2, "/o", None))
 
 
-def test_the_key_is_a_variable_reference_in_the_shell_line() -> None:
-    line = nb_perf.shell_line(["aiperf", "profile", "--model", "a b"], "MY_KEY")
-    assert line.endswith('--api-key "$MY_KEY"') and "'a b'" in line
-    assert "--api-key" not in nb_perf.shell_line(["aiperf"], None)
+def fake_aiperf_launcher(tmp_path: Path, launcher: str) -> dict[str, str]:
+    package = tmp_path / "aiperf"
+    (package / "config" / "flags").mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    interpreter_dir = tmp_path / "python with spaces" if launcher == "shell-trampoline" else bin_dir
+    interpreter_dir.mkdir(exist_ok=True)
+    python = interpreter_dir / "python-aiperf"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = "-I" ]; then exec "{sys.executable}" "$@"; fi\n'
+        '[ "$1" = "-E" ] && [ "$2" = "-P" ] || exit 13\n'
+        '[ -z "$PYTHONPATH" ] || exit 14\n'
+        "shift 2\n"  # the test harness itself may be running on Python 3.10
+        'export PYTHONPATH="$AIPERF_TEST_MODULES"\n'
+        "export AIPERF_TEST_INTERPRETER=chosen\n"
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    python.chmod(0o700)
+    entrypoint = bin_dir / "aiperf"
+    if launcher == "python":
+        entrypoint.write_text(f"#!{python}\nraise SystemExit('test entry point should not run')\n")
+    elif launcher == "shell-trampoline":
+        prefix = "'" * 3 + "exec'"
+        entrypoint.write_text(f'#!/bin/sh\n{prefix} "{python}" "$0" "$@"\n')
+    elif launcher == "sibling":
+        entrypoint.write_text("#!/bin/sh\n# wrapper with a companion python3\n")
+        (bin_dir / "python3").symlink_to(python)
+    else:
+        entrypoint.write_text("#!/bin/false\n")
+        (bin_dir / "python3").symlink_to(python)
+    entrypoint.chmod(0o700)
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+        "HOME": str(tmp_path),
+        "AIPERF_TEST_MODULES": str(tmp_path),
+        "PYTHONPATH": str(tmp_path / "untrusted"),
+    }
 
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("launcher", ["python", "shell-trampoline", "sibling", "installed"])
+def test_keyed_profile_passes_a_key_to_aiperf_without_putting_it_in_arguments(
+    tmp_path: Path, exit_code: int, launcher: str,
+) -> None:
+    env = fake_aiperf_launcher(tmp_path, launcher)
+    package = tmp_path / "aiperf"
+    modules = {
+        "__init__.py": "",
+        "cli.py": """
+from types import SimpleNamespace
+def parse(args):
+    assert args == ["profile", "--model", "model with spaces"]
+    return None, SimpleNamespace(arguments={"cli_config": SimpleNamespace(config_file=None)}), {}
+app = SimpleNamespace(parse_args=parse)
+""",
+        "config/flags/resolver.py": """
+from types import SimpleNamespace
+def resolve_config(cli, config_file):
+    assert not hasattr(cli, "api_key")
+    assert config_file is None
+    return SimpleNamespace(endpoint=SimpleNamespace(api_key=None))
+""",
+        "config/loader.py": """
+from types import SimpleNamespace
+def build_benchmark_plan(config):
+    return SimpleNamespace(configs=[config])
+""",
+        "cli_runner.py": """
+import os
+import sys
+def run_benchmark(plan):
+    key = os.environ["MY_KEY"]
+    assert os.environ["AIPERF_TEST_INTERPRETER"] == "chosen"
+    assert os.environ["PYTHONSAFEPATH"] == "1"
+    assert plan.configs[0].endpoint.api_key == key
+    assert all(key not in arg for arg in sys.argv)
+    sys.exit(int(os.environ["FAKE_EXIT"]))
+""",
+    }
+    for name, code in modules.items():
+        (package / name).write_text(code)
+    line = nb_perf.shell_line(
+        ["aiperf", "profile", "--model", "model with spaces"],
+        "MY_KEY",
+        installed=launcher == "installed",
+    )
+    env.update(MY_KEY=token_hex(12), FAKE_EXIT=str(exit_code))
+    out = tmp_path / "benchmark-output"
+    out.mkdir()
+    (out / "shlex.py").write_text("raise RuntimeError('output folder loaded as Python code')")
+    result = subprocess.run(
+        ["sh", "-c", line], cwd=out, env=env, capture_output=True, timeout=10, check=False,
+    )
+    assert result.returncode == exit_code, result.stderr.decode()
+    assert nb_perf.shell_line(["aiperf"], None) == "aiperf"
+
+
+@pytest.mark.parametrize("launcher", ["python", "installed"])
+def test_keyed_launcher_compatibility_check_needs_no_key_or_workload(
+    tmp_path: Path, launcher: str,
+) -> None:
+    env = fake_aiperf_launcher(tmp_path, launcher)
+    package = tmp_path / "aiperf"
+    (package / "__init__.py").touch()
+    (package / "cli.py").write_text(
+        "class App:\n"
+        "    def parse_args(self, *args):\n"
+        "        raise AssertionError('preflight must not parse a workload')\n"
+        "app = App()\n"
+    )
+    for name, function in (
+        ("cli_runner.py", "run_benchmark"),
+        ("config/flags/resolver.py", "resolve_config"),
+        ("config/loader.py", "build_benchmark_plan"),
+    ):
+        (package / name).write_text(
+            f"def {function}(*args):\n"
+            f"    raise AssertionError('preflight must not call {function}')\n"
+        )
+    result = subprocess.run(
+        nb_perf.keyed_profile_argv([], installed=launcher == "installed"),
+        env=env, capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 def test_client_argv_for_each_target(tmp_path: Path) -> None:
     docker = nb_perf.client_argv(make_plan(key_env="MY_KEY"), "aiperf x", tmp_path, "nm")
     assert docker[:5] == ["docker", "run", "--rm", "--name", "nm"]
     assert "-e" in docker and "MY_KEY" in docker and "HF_TOKEN" in docker
     assert f"{tmp_path.resolve()}:/out" in docker
-    assert docker[-1] == "pip install -q aiperf==0.13.0 && aiperf x"
+    assert docker[-1] == "python3 -E -P -m pip install -q aiperf==0.13.0 && aiperf x"
+    unkeyed = nb_perf.client_argv(make_plan(), "aiperf x", tmp_path, "nm")
+    assert unkeyed[-1] == "pip install -q aiperf==0.13.0 && aiperf x"
 
     k8s = make_plan(client_target="kubernetes", namespace="ns", pod="pod-1")
     assert nb_perf.client_argv(k8s, "aiperf x", tmp_path, "nm")[:5] == [
@@ -678,6 +802,7 @@ def test_pod_stop_confirms_termination_of_the_selected_process(
     program = '''
 import signal, sys, time
 from pathlib import Path
+from secrets import token_hex
 if sys.argv[2] == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 elif sys.argv[2] == "delayed":
@@ -728,6 +853,7 @@ def test_pod_stop_includes_worker_descendants_without_the_artifact_argument(
     program = '''
 import subprocess, sys, time
 from pathlib import Path
+from secrets import token_hex
 worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 ready = Path(sys.argv[1])
 pending = ready.with_suffix(".tmp")
@@ -856,3 +982,36 @@ def test_pod_export_read_failure_preserves_status_and_access_recovery(
         assert "aiperf.log" not in problem["fix"]
         assert "private diagnostic" not in json.dumps(problem)
     assert any(call[6:8] == ["rm", "-f"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "message"),
+    [
+        (None, "AIPerf is not on the client PATH"),
+        ("#!/bin/cat\n", "Cannot find the Python interpreter for this AIPerf launcher"),
+        ("#!/bin/sh\n", "Cannot find the Python interpreter for this AIPerf launcher"),
+        (
+            "#!/bin/sh\n" + "'" * 3 + "exec' \"unterminated\n",
+            "Cannot find the Python interpreter for this AIPerf launcher",
+        ),
+    ],
+)
+def test_keyed_launcher_refuses_a_missing_or_unsupported_entrypoint(
+    tmp_path: Path, entrypoint: str | None, message: str,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "python3").symlink_to(sys.executable)
+    if entrypoint is not None:
+        tool = bin_dir / "aiperf"
+        tool.write_text(entrypoint)
+        tool.chmod(0o700)
+    secret = token_hex(12)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{tmp_path}", "MY_KEY": secret}
+    line = nb_perf.shell_line(["aiperf", "profile"], "MY_KEY")
+    result = subprocess.run(
+        ["/bin/sh", "-c", line], env=env, capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr.strip() == message
+    assert secret not in result.stdout + result.stderr

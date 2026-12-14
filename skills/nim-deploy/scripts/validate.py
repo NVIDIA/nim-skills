@@ -264,6 +264,15 @@ def main(argv: list[str] | None = None) -> None:
         "--offline", action="store_true", help="skip cluster, helm and docker checks"
     )
     args = parser.parse_args(argv)
+    try:
+        validate_checkpoint(args)
+    except nd.RunChangedError as exc:
+        nimdeploy.report_run_changed(exc)
+    except OSError as exc:
+        nimdeploy.report_run_update_failed(exc)
+
+
+def validate_checkpoint(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run)
     nimdeploy.wrong_state(state, "validate")
     problem = nd.docs_problem(state)

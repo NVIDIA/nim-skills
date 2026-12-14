@@ -31,6 +31,7 @@ RENDERERS = {
     "helm": "render_k8s.py --run {run} --kind helm",
     "nim-operator": "render_k8s.py --run {run} --kind nim-operator",
 }
+PORT_FORWARD_URL = "http://localhost:8000"
 INSTRUCTION = (
     "Show this summary to the user. Run approve only after the user replies with the token."
 )
@@ -196,7 +197,7 @@ def endpoint_url(state: dict[str, Any]) -> str:
         return str(nd.input_value(state, "url"))
     if state["target"] == "docker":
         return str(runners.runner_of(state).ready_url(nd.run_inputs(state)))
-    return "http://localhost:8000"  # Kubernetes: reached through port_forward
+    return PORT_FORWARD_URL  # Kubernetes: reached through port_forward
 
 
 def triage_command(state: dict[str, Any]) -> str:
@@ -237,6 +238,25 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
         "rollback": ("rollback", rollback_command(state)),
         "record": ("record", script(f"nimdeploy.py record {run} --result ok")),
     }
+    if nd.record_pending(state):
+        return table["record"]
+    if current == "done" and state.get("record_handoff"):
+        endpoint_file = nd.run_dir(run) / nd.ENDPOINT_FILE
+        if not endpoint_file.is_file():
+            attempts = state.get("attempts", {})
+            if any(attempts.get(step, 0) >= nd.MAX_VISITS for step in ("verify", "record", "done")):
+                return "ask_user", ""
+            checks = state.get("verify") or {}
+            ready = checks.get("ready") or {}
+            previously_checked = ready.get("url")
+            base = shlex.quote(previously_checked or endpoint_url(state))
+            if attempts.get("wait_ready", 0) < nd.MAX_VISITS:
+                return "wait_ready", script(f"verify.py ready --url {base} --run {run}")
+            if previously_checked and ready.get("ready") is True:
+                smoke_model = (checks.get("smoke") or {}).get("model") or model
+                smoke_flag = f" --model {shlex.quote(str(smoke_model))}" if smoke_model else ""
+                return "verify", script(f"verify.py smoke --url {base}{smoke_flag} --run {run}")
+            return "ask_user", ""
     return table.get(current, ("done", ""))
 
 
@@ -250,11 +270,12 @@ def defaulted(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def status_facts(state: dict[str, Any]) -> dict[str, Any]:
+    next_, next_command = next_step(state)
     facts: dict[str, Any] = {
         "run_id": state["run_id"],
         "state": state["state"],
         "target": state["target"],
-        "next_command": next_step(state)[1],
+        "next_command": next_command,
         "inputs": {key: entry["value"] for key, entry in state.get("inputs", {}).items()},
         "attempts": state.get("attempts", {}),
         "artifacts": state.get("artifacts", {}),
@@ -270,8 +291,14 @@ def status_facts(state: dict[str, Any]) -> dict[str, Any]:
     if then:  # a separate command, never chained with &&
         facts["then_command"] = script(f"nimdeploy.py advance {state['run_id']} --to {then}")
     forward = port_forward(state)
-    if forward and state["state"] in ("wait_ready", "verify"):
+    if forward and (state["state"] in ("wait_ready", "verify") or next_ in ("wait_ready", "verify")):
         facts["port_forward"] = forward
+    if state["state"] == "done" and (state.get("record_outcome") or {}).get("result") == "ok":
+        endpoint_file = nd.run_dir(state["run_id"]) / nd.ENDPOINT_FILE
+        if endpoint_file.is_file():
+            facts["endpoint_file"] = str(endpoint_file)
+        elif state.get("endpoint_file_skipped"):
+            facts["endpoint_file_skipped"] = state["endpoint_file_skipped"]
     return facts
 
 

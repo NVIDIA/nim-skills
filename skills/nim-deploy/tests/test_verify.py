@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import threading
 from collections.abc import Iterator
@@ -71,13 +72,19 @@ def endpoint(routes: dict[str, Any]) -> Iterator[str]:
         server.server_close()
 
 
-def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, Any]]:
+def run(
+    capsys: pytest.CaptureFixture[str], *argv: str, forbidden_output: str | None = None
+) -> tuple[int, dict[str, Any]]:
     code = 0
     try:
         verify.main(list(argv))
     except SystemExit as exit_info:
         code = int(exit_info.code or 0)
-    payload = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    if forbidden_output is not None:
+        assert forbidden_output not in captured.out
+        assert forbidden_output not in captured.err
+    payload = json.loads(captured.out)
     assert_contract(payload)
     return code, payload
 
@@ -106,6 +113,23 @@ def test_get_json_reports_a_malformed_url_without_its_credentials(host: str) -> 
     assert (status, body) == (0, None)
     assert detail == "endpoint URL could not be parsed"
     assert password not in detail
+
+
+@pytest.mark.parametrize("suffix", ["?access_token=", "#"])
+def test_verification_refuses_query_or_fragment_without_disclosing_it(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, suffix: str,
+) -> None:
+    secret = token_hex(12)
+
+    def never_probe(*_args: Any) -> Any:
+        pytest.fail("Verification must reject this URL before probing it")
+
+    monkeypatch.setattr(verify, "get_json", never_probe)
+    code, payload = run(
+        capsys, "ready", "--url", "http://nim.example.test" + suffix + secret,
+        forbidden_output=secret,
+    )
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_INPUT, "bad_input")
 
 
 def test_ready_waits_through_503_then_reads_models(capsys: pytest.CaptureFixture[str]) -> None:
@@ -201,12 +225,56 @@ def test_smoke_with_several_served_ids_asks_the_user(capsys: pytest.CaptureFixtu
     assert payload["facts"]["served_models"] == ["a", "b"]
 
 
+def test_a_new_smoke_attempt_clears_the_earlier_result(capsys: pytest.CaptureFixture[str]) -> None:
+    make_run({**K8S_VALUES, "model": "m1"}, state="verify")
+    state = nd.load_state("run1")
+    state["verify"] = {"smoke": {"model": "m1", "url": "http://localhost:8000"}}
+    nd.save_state(state)
+    models = {"data": [{"id": "m2"}, {"id": "m3"}]}
+    with endpoint({"/v1/models": [(200, models)]}) as url:
+        code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (3, "model_ambiguous")
+    assert "smoke" not in nd.load_state("run1")["verify"]
+
+
 def test_smoke_failure_moves_to_diagnose(capsys: pytest.CaptureFixture[str]) -> None:
     make_run({**K8S_VALUES, "model": "meta/llama-3.1-8b-instruct"}, state="verify")
     routes = {"/v1/models": [(200, MODELS)], "/v1/chat/completions": [(500, {"error": "boom"})]}
     with endpoint(routes) as url:
         code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
     assert (code, payload["state"], payload["errors"][0]["code"]) == (4, "diagnose", "smoke_failed")
+    assert payload["facts"]["url"] == url
+    assert nd.load_state("run1")["verify"]["smoke"]["url"] == url
+
+
+@pytest.mark.parametrize("command", ["ready", "smoke"])
+def test_a_url_with_credentials_is_refused_without_echoing_them(
+    capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    secret = secrets.token_hex(8)
+    for url in (f"http://user:{secret}@localhost:8000", f"http://user:{secret}@[::1"):
+        code, payload = run(capsys, command, "--url", url, forbidden_output=secret)
+        assert (code, payload["errors"][0]["code"]) == (2, "bad_input")
+        assert secret not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("command", ["ready", "smoke"])
+def test_delayed_verification_cannot_replace_diagnosis(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    make_run(DOCKER_VALUES, target="docker", state="verify" if command == "smoke" else "wait_ready")
+
+    def probe(url: str, *_args: Any) -> tuple[int, Any, str]:
+        if url.endswith("/v1/models"):
+            return 200, MODELS, ""
+        if url.endswith(("/v1/chat/completions", "/v1/health/ready")):
+            nd.transition(nd.load_state("run1"), "diagnose")
+        return 200, CHAT, ""
+
+    monkeypatch.setattr(verify, "get_json", probe)
+    code, result = run(capsys, command, "--url", "http://localhost:8000", "--run", "run1")
+    assert (code, result["errors"][0]["code"]) == (3, "verification_superseded")
+    assert nd.load_state("run1")["state"] == "diagnose"
 
 
 # --- triage ---------------------------------------------------------------------------------
@@ -456,3 +524,284 @@ def test_a_run_without_a_pinned_profile_skips_the_check(
     make_run(K8S_VALUES, state="apply")
     code, payload = ready_with_metadata(capsys, None)
     assert code == 0 and "profile_check" not in payload["facts"]
+
+
+def record_ok(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    import nimdeploy
+
+    with pytest.raises(SystemExit):
+        nimdeploy.main(["record", "run1", "--result", "ok"])
+    return dict(json.loads(capsys.readouterr().out)["facts"])
+
+
+def test_ready_then_smoke_on_the_same_url_gives_the_endpoint_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(DOCKER_VALUES, "docker", state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+    facts = record_ok(capsys)
+    data = json.loads(Path(facts["endpoint_file"]).read_text())
+    assert (data["endpoint"], data["model"]) == (url, "meta/llama-3.1-8b-instruct")
+
+
+def test_a_smoke_check_of_another_url_gives_no_endpoint_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_run(DOCKER_VALUES, "docker", state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as ready_url, endpoint(routes) as other_url:
+        run(capsys, "ready", "--url", ready_url, "--run", "run1")
+        run(capsys, "smoke", "--url", other_url, "--run", "run1")
+    facts = record_ok(capsys)
+    assert facts["endpoint_file"] is None
+    assert "another URL" in facts["endpoint_file_skipped"]
+
+
+def test_a_new_ready_check_clears_an_earlier_smoke_result(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state = make_run(DOCKER_VALUES, "docker", state="apply")
+    state["verify"] = {"smoke": {"model": "meta/llama-3.1-8b-instruct", "url": "http://x"}}
+    nd.save_state(state)
+    routes = {"/v1/health/ready": [(200, {})], "/v1/models": [(200, MODELS)]}
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+    assert "smoke" not in nd.load_state("run1")["verify"]
+
+
+def test_ready_recheck_blocks_publication_using_prior_readiness(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    url = "http://nim.example.test"
+    rechecking = False
+
+    def get_json(path: str, *_args: Any) -> tuple[int, dict[str, Any], str]:
+        if path.endswith("/v1/models"):
+            return 200, MODELS, ""
+        if path.endswith("/v1/chat/completions"):
+            return 200, CHAT, ""
+        if path.endswith("/v1/health/ready"):
+            if rechecking:
+                code, _ = run(capsys, "smoke", "--url", url, "--run", "run1")
+                assert code == 0
+                assert record_ok(capsys)["endpoint_file"] is None
+                return 503, {}, ""
+            return 200, {}, ""
+        return 404, {}, ""
+
+    monkeypatch.setattr(verify, "get_json", get_json)
+    args = ("ready", "--url", url, "--run", "run1", "--timeout", "0")
+    code, _ = run(capsys, *args)
+    assert code == 0
+    rechecking = True
+    code, _ = run(capsys, *args)
+    assert code != 0
+    assert not (nd.run_dir("run1") / nd.ENDPOINT_FILE).exists()
+
+
+def test_ready_recheck_withdraws_and_republishes_handoff(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    original_get_json = verify.get_json
+    with endpoint(routes) as url:
+        ready = ("ready", "--url", url, "--run", "run1")
+        smoke = ("smoke", "--url", url, "--run", "run1")
+        run(capsys, *ready)
+        run(capsys, *smoke)
+        path = Path(record_ok(capsys)["endpoint_file"])
+        assert path.is_file()
+
+        def get_json(*args: Any, **kwargs: Any) -> Any:
+            assert not path.exists()
+            return original_get_json(*args, **kwargs)
+
+        monkeypatch.setattr(verify, "get_json", get_json)
+        code, payload = run(capsys, *ready)
+        assert code == 0 and payload["state"] == "verify"
+        run(capsys, *smoke)
+        assert Path(record_ok(capsys)["endpoint_file"]) == path
+        assert path.is_file()
+
+
+def test_failed_recheck_withdraws_handoff_at_diagnosis_limit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state = make_run(K8S_VALUES, state="apply")
+    state["attempts"]["diagnose"] = nd.MAX_VISITS
+    nd.save_state(state)
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT), (503, {})],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        smoke = ("smoke", "--url", url, "--run", "run1")
+        run(capsys, *smoke)
+        path = Path(record_ok(capsys)["endpoint_file"])
+        assert path.is_file()
+        code, payload = run(capsys, *smoke)
+    assert code == nd.EXIT_EXTERNAL and payload["errors"][0]["code"] == "smoke_failed"
+    assert nd.load_state("run1")["attempts"]["diagnose"] == nd.MAX_VISITS
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("redeployed", [False, True])
+def test_triage_uses_latest_state_after_recording(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, redeployed: bool,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    def collect_logs(_args: Any) -> str:
+        if redeployed:
+            latest = nd.load_state("run1")
+            for step in ("diagnose", "render", "validate", "approve", "apply"):
+                nd.transition(latest, step)
+            run(capsys, "ready", "--url", url, "--run", "run1")
+            run(capsys, "smoke", "--url", url, "--run", "run1")
+        path = Path(record_ok(capsys)["endpoint_file"])
+        assert path.is_file()
+        return SAMPLES["cuda-oom"]
+
+    monkeypatch.setattr(verify, "collect_logs", collect_logs)
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+        code, payload = run(capsys, "triage", "--log", "fake.log", "--run", "run1")
+    latest = nd.load_state("run1")
+    assert latest["record_outcome"]["result"] == "ok"
+    path = nd.run_dir("run1") / nd.ENDPOINT_FILE
+    if redeployed:
+        assert code == nd.EXIT_PRECONDITION
+        assert payload["errors"][0]["code"] == "verification_superseded"
+        assert "matches" not in payload["facts"]
+        assert payload["state"] == latest["state"] == "done"
+        assert "triage" not in latest["verify"] and path.is_file()
+    else:
+        assert code == 0 and payload["state"] == latest["state"] == "diagnose"
+        assert latest["history"][-1]["from"] == "done"
+        assert not path.exists()
+
+
+def test_exhausted_readiness_recheck_preserves_published_handoff(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = make_run(K8S_VALUES, state="done")
+    state["attempts"]["wait_ready"] = nd.MAX_VISITS
+    state["record_outcome"] = {"result": "ok"}
+    nd.save_state(state)
+    path = nd.run_dir("run1") / nd.ENDPOINT_FILE
+    path.write_text("{}")
+
+    def never_probe(*_args: Any) -> Any:
+        pytest.fail("An exhausted recheck must stop before probing")
+
+    monkeypatch.setattr(verify, "get_json", never_probe)
+    code, payload = run(capsys, "ready", "--url", "http://nim.example.test", "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "too_many_attempts")
+    assert path.is_file() and nd.load_state("run1") == state
+
+
+@pytest.mark.parametrize("command", ["ready", "smoke", "triage"])
+def test_verification_reports_unavailable_run_lock(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    state = make_run(K8S_VALUES, state="verify")
+    original_open = Path.open
+
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == ".endpoint.lock":
+            raise PermissionError("Cannot open handoff lock")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(verify, "collect_logs", lambda _args: SAMPLES["cuda-oom"])
+    probe_args = ("--url", "http://nim.example.test")
+    args = ("--log", "fake.log") if command == "triage" else probe_args
+    code, payload = run(capsys, command, *args, "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_update_failed")
+    assert nd.load_state("run1") == state
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_ambiguous_smoke_recheck_withdraws_earlier_handoff(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, pending: bool,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+        path = Path(record_ok(capsys)["endpoint_file"])
+        if pending:
+            path = path.rename(path.with_name(nd.PENDING_ENDPOINT_FILE))
+        monkeypatch.setattr(verify, "served_ids", lambda _url: (200, ["a", "b"], ""))
+        code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
+    assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "model_ambiguous")
+    assert not path.exists()
+    latest = nd.load_state("run1")
+    assert latest["state"] == "verify" and "smoke" not in latest["verify"]
+    assert record_ok(capsys)["endpoint_file"] is None
+
+
+@pytest.mark.parametrize("record_kind", ["rollback", "legacy_rollback", "legacy_diagnose"])
+def test_failed_runs_cannot_publish_through_a_recheck(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, record_kind: str,
+) -> None:
+    make_run(K8S_VALUES, state="apply")
+    routes = {
+        "/v1/health/ready": [(200, {})],
+        "/v1/models": [(200, MODELS)],
+        "/v1/chat/completions": [(200, CHAT)],
+    }
+    with endpoint(routes) as url:
+        run(capsys, "ready", "--url", url, "--run", "run1")
+        run(capsys, "smoke", "--url", url, "--run", "run1")
+        state = nd.load_state("run1")
+        nd.transition(state, "diagnose")
+        if record_kind != "legacy_diagnose":
+            nd.transition(state, "rollback")
+        with pytest.raises(SystemExit):
+            verify.nimdeploy.main(["record", "run1", "--result", "fail"])
+        capsys.readouterr()
+        state = nd.load_state("run1")
+        if record_kind.startswith("legacy_"):
+            state.pop("record_outcome", None)
+            nd.save_state(state)
+
+        def never_probe(*_args: Any) -> Any:
+            pytest.fail("A run without a known successful deployment must not start verification")
+
+        monkeypatch.setattr(verify, "get_json", never_probe)
+        for command in ("ready", "smoke"):
+            code, payload = run(capsys, command, "--url", url, "--run", "run1")
+            assert (code, payload["errors"][0]["code"]) == (
+                nd.EXIT_PRECONDITION, "recheck_unavailable",
+            )
+        assert nd.load_state("run1") == state

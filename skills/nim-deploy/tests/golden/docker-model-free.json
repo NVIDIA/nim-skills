@@ -1,0 +1,22 @@
+[
+  "#!/usr/bin/env bash\n",
+  "# Rendered by nim-deploy for run golden. Starts one NIM container.\n",
+  "# NGC_API_KEY is read from your environment; its value is never written to this file.\n",
+  "set -euo pipefail\n",
+  ": \"${NGC_API_KEY:?export NGC_API_KEY before running this script}\"\n",
+  ": \"${HF_TOKEN:?export HF_TOKEN before running this script}\"\n",
+  "mkdir -p \"$HOME/.cache/nim\"\n",
+  "docker run -d \\\n",
+  "  --name nim-llama-31-8b \\\n",
+  "  --label nim-deploy.run=golden \\\n",
+  "  --gpus 1 \\\n",
+  "  --shm-size=16g \\\n",
+  "  -e NGC_API_KEY \\\n",
+  "  -e HF_TOKEN \\\n",
+  "  -e NIM_MODEL_PATH=hf://Qwen/Qwen3-0.6B \\\n",
+  "  -e NIM_SERVED_MODEL_NAME=qwen3 \\\n",
+  "  -v \"$HOME/.cache/nim:/opt/nim/.cache\" \\\n",
+  "  -p 8000:8000 \\\n",
+  "  --restart no \\\n",
+  "  nvcr.io/nim/nvidia/llm-nim:2.0.0\n"
+]

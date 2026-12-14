@@ -382,28 +382,29 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--kind", choices=KINDS, help="target kind (default: the run's target)")
     args = parser.parse_args(argv)
-    state, inputs = nd.open_run(args.run, (args.kind,) if args.kind else KINDS, args.preview)
-    folder = nd.run_dir(state["run_id"])
-    try:
+    with nd.rendering_run(args.run, (args.kind,) if args.kind else KINDS, args.preview) as (state, inputs):
+        folder = nd.run_dir(state["run_id"])
+        try:
+            if state["target"] == "helm":
+                values, command = render_helm(inputs)
+            else:
+                text = operator_text(inputs)
+        except RenderError as exc:
+            nd.reject_input(state, "k8s_input", exc)
         if state["target"] == "helm":
-            values, command = render_helm(inputs)
+            values_path, command_path = folder / "values.yaml", folder / "helm-cmd.txt"
+            nd.write_atomic(values_path, nd.to_yaml(values))
+            nd.write_atomic(command_path, command)
+            facts = {
+                "path": str(values_path),
+                "sha256": nd.sha256_file(values_path),
+                "command": command.strip(),
+            }
+            nd.close_run(state, [values_path, command_path], facts, args.preview)
         else:
-            text = operator_text(inputs)
-    except RenderError as exc:
-        nd.reject_input(state, "k8s_input", exc)
-    if state["target"] == "helm":
-        values_path, command_path = folder / "values.yaml", folder / "helm-cmd.txt"
-        nd.write_atomic(values_path, nd.to_yaml(values))
-        nd.write_atomic(command_path, command)
-        facts = {
-            "path": str(values_path),
-            "sha256": nd.sha256_file(values_path),
-            "command": command.strip(),
-        }
-        nd.close_run(state, [values_path, command_path], facts, args.preview)
-    path = folder / "nimservice.yaml"
-    nd.write_atomic(path, text)
-    nd.close_run(state, [path], {"path": str(path), "sha256": nd.sha256_file(path)}, args.preview)
+            path = folder / "nimservice.yaml"
+            nd.write_atomic(path, text)
+            nd.close_run(state, [path], {"path": str(path), "sha256": nd.sha256_file(path)}, args.preview)
 
 
 if __name__ == "__main__":

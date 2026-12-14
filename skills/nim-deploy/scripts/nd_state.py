@@ -13,14 +13,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import fcntl
 import json
 import os
 import re
 import shlex
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import local
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,7 +58,7 @@ EDGES: dict[str, tuple[str, ...]] = {
     "diagnose": ("rollback", "render", "record"),
     "rollback": ("record",),
     "record": ("done",),
-    "done": ("diagnose",),  # a finished deployment can still be stopped: diagnose > rollback
+    "done": ("wait_ready", "verify", "diagnose"),  # a finished run can be rechecked or stopped
 }
 # The supported targets.
 # The docker target's required inputs come from its runner (runners/__init__.py).
@@ -65,6 +69,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 TARGETS = ("docker", *REQUIRED)
 MANIFESTS = {"nim-operator": "nimservice.yaml"}  # targets deployed with kubectl apply -f FILE
 MAX_VISITS = 3
+ENDPOINT_FILE = "endpoint.json"
+PENDING_ENDPOINT_FILE = ".endpoint.json.pending"
 APPROVAL_TTL = timedelta(minutes=60)
 DOCS_TTL = timedelta(minutes=60)  # a docs check older than this is stale at approval time
 # Input sources the skill chose itself (recomputed when the image changes); others are the
@@ -258,17 +264,130 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
-def load_state(run_id: str) -> dict[str, Any]:
+class RunState(dict[str, Any]):
+    """Run data plus the stored text it was loaded from. The text stays in memory."""
+
+    saved_text: str | None = None
+
+
+class RunChangedError(RuntimeError):
+    def __init__(self, run_id: str) -> None:
+        super().__init__("the run changed while checks were in progress")
+        self.run_id = run_id
+
+
+def load_state(run_id: str) -> RunState:
     path = run_dir(run_id) / "state.json"
-    if not path.exists():
-        raise FileNotFoundError(f"no run {run_id!r} under {runs_root()}")
-    state: dict[str, Any] = json.loads(path.read_text())
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no run {run_id!r} under {runs_root()}") from None
+    state = RunState(json.loads(text))
+    state.saved_text = text
     return state
 
 
 def save_state(state: dict[str, Any]) -> None:
+    run_id = state["run_id"]
+    path = run_dir(run_id) / "state.json"
     text = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    write_atomic(run_dir(state["run_id"]) / "state.json", text)
+    with handoff_lock(run_id):
+        if isinstance(state, RunState):
+            try:
+                current = path.read_text()
+            except FileNotFoundError:
+                current = None
+            if current != state.saved_text:
+                raise RunChangedError(run_id)
+        write_atomic(path, text)
+        if isinstance(state, RunState):
+            state.saved_text = text
+
+
+_LOCKS = local()
+
+
+@contextmanager
+def handoff_lock(run_id: str) -> Iterator[None]:
+    """Serialize checkpoint writes and handoff changes, including nested calls."""
+    path = (run_dir(run_id) / ".endpoint.lock").resolve()
+    if not hasattr(_LOCKS, "held"):
+        _LOCKS.held = set()
+    if path in _LOCKS.held:
+        yield
+        return
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _LOCKS.held.add(path)
+        try:
+            yield
+        finally:
+            _LOCKS.held.remove(path)
+
+
+def refresh_state(state: dict[str, Any], latest: RunState) -> None:
+    state.clear()
+    state.update(latest)
+    if isinstance(state, RunState):
+        state.saved_text = latest.saved_text
+
+
+def record_pending(state: dict[str, Any]) -> bool:
+    return (
+        state["state"] == "done"
+        and (state.get("record_outcome") or {}).get("result") == "ok"
+        and (run_dir(state["run_id"]) / PENDING_ENDPOINT_FILE).is_file()
+    )
+
+
+def update_verification(
+    state: dict[str, Any], key: str, facts: dict[str, Any] | None, to: str | None
+) -> bool:
+    """Store a probe result only if its run snapshot still matches the saved state."""
+    with handoff_lock(state["run_id"]):
+        latest = load_state(state["run_id"])
+        if latest != state:
+            refresh_state(state, latest)
+            return False
+        if isinstance(state, RunState):
+            state.saved_text = latest.saved_text
+        if facts is None and state["state"] == "done" and to in ("wait_ready", "verify"):
+            transition_locked(state, to, None)
+            return True
+        if facts is None:
+            (state.get("verify") or {}).pop(key, None)
+        else:
+            state.setdefault("verify", {})[key] = facts
+        if to in EDGES.get(state["state"], ()) and state.get("attempts", {}).get(to, 0) < MAX_VISITS:
+            transition_locked(state, to, None)
+        else:
+            if key == "ready" and facts is None:
+                reset_readiness(state)
+            elif facts is None or to == "diagnose":
+                withdraw_handoff(state["run_id"])
+            save_state(state)
+        return True
+
+
+def record_triage(
+    snapshot: dict[str, Any], facts: dict[str, Any],
+) -> tuple[dict[str, Any], bool]:
+    run_id = snapshot["run_id"]
+    with handoff_lock(run_id):
+        state = load_state(run_id)
+        # A redeploy invalidates logs collected for the previous deployment.
+        if state.get("attempts", {}).get("apply", 0) != snapshot.get("attempts", {}).get("apply", 0):
+            return state, False
+        checks = state.setdefault("verify", {})
+        checks["triage"] = facts
+        if "diagnose" in EDGES.get(state["state"], ()) and (
+            state.get("attempts", {}).get("diagnose", 0) < MAX_VISITS
+        ):
+            transition_locked(state, "diagnose", None)
+        else:
+            reset_readiness(state)
+            save_state(state)
+        return state, True
 
 
 def input_value(state: dict[str, Any], key: str) -> Any:
@@ -436,19 +555,83 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
     return None
 
 
+def withdraw_handoff(run_id: str) -> None:
+    folder = run_dir(run_id)
+    (folder / PENDING_ENDPOINT_FILE).unlink(missing_ok=True)
+    (folder / ENDPOINT_FILE).unlink(missing_ok=True)
+
+
+def reset_readiness(state: dict[str, Any]) -> None:
+    checks = state.get("verify", {})
+    checks.pop("ready", None)
+    checks.pop("smoke", None)
+    withdraw_handoff(state["run_id"])
+
+
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
     """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
+    recovering = state["state"] == "diagnose" and to == "render"
+    if recovering or to in ("diagnose", "wait_ready", "verify", "record", "rollback"):
+        with handoff_lock(state["run_id"]):
+            # A record may have finished since the command loaded its state.
+            latest = load_state(state["run_id"])
+            changed = state != latest
+            refresh_state(state, latest)
+            if changed and (recovering or to == "rollback"):
+                raise ValueError(f"the run changed before advancing to {to}; check status before retrying")
+            transition_locked(state, to, artifacts)
+    else:
+        transition_locked(state, to, artifacts)
+
+
+class VisitLimitError(ValueError):
+    """A required run state has used all allowed visits."""
+
+
+class RecheckUnavailableError(ValueError):
+    """A failed or rolled-back deployment needs a new apply before rechecking."""
+
+
+def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | None) -> None:
+    """Apply a transition to current state. The caller holds the lock for handoff changes."""
     current = state["state"]
     if to not in EDGES.get(current, ()):
         raise ValueError(f"illegal transition {current} -> {to}")
-    visits = state.setdefault("attempts", {}).get(to, 0)
-    if visits >= MAX_VISITS:
-        raise ValueError(
-            f"state {to!r} already had {visits} visit(s); ask the user before retrying"
+    attempts = state.setdefault("attempts", {})
+    required = (to,)
+    if current == "done" and to in ("wait_ready", "verify"):
+        outcome = state.get("record_outcome") or {}
+        record_from = next(
+            (entry.get("from") for entry in reversed(state.get("history", []))
+             if entry.get("to") == "record"),
+            None,
         )
+        if outcome.get("result") != "ok" or record_from == "rollback":
+            raise RecheckUnavailableError("The run has no successful deployment record for rechecking")
+        required = ("wait_ready", "verify", "record", "done") if to == "wait_ready" else (
+            "verify", "record", "done"
+        )
+    for step in required:
+        visits = attempts.get(step, 0)
+        if visits >= MAX_VISITS:
+            raise VisitLimitError(
+                f"state {step!r} already had {visits} visit(s); ask the user before retrying"
+            )
     for artifact in artifacts or []:
         state.setdefault("artifacts", {})[str(artifact)] = sha256_file(artifact)
-    state["attempts"][to] = visits + 1
+    if to == "apply":  # checks of an earlier deployment no longer count
+        state.pop("verify", None)
+        state.pop("record_outcome", None)
+        state.pop("record_handoff", None)
+        state.pop("endpoint_file_skipped", None)
+    if to in ("diagnose", "rollback") or (current == "diagnose" and to == "render"):
+        withdraw_handoff(state["run_id"])
+    if to == "wait_ready":
+        reset_readiness(state)
+    if current == "done" and to == "verify":
+        (state.get("verify") or {}).pop("smoke", None)
+        withdraw_handoff(state["run_id"])
+    attempts[to] = attempts.get(to, 0) + 1
     state.setdefault("history", []).append({"from": current, "to": to, "at": utc_now().isoformat()})
     state["state"] = to
     save_state(state)

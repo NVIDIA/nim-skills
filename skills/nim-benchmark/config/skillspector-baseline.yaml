@@ -28,4 +28,15 @@ rules:
     Reviewed 2026-11-24: The pod-read failure test asserts the exact stale-export cleanup prefix
     captured by a mocked run_command. The string is an assertion; no kubectl or removal command
     runs in this test.
+- id: TP4
+  path: SKILL.md
+  message: >-
+    when run directly with --metrics is not present in this provided code chunk
+    (nimbench.py only)., Declared presence of an optional bench_guard.py hook
+    checking shell commands/credentials is not reflected in this code chunk.
+  reason: >-
+    Reviewed for PR 26: This finding judges the whole skill description using only nimbench.py.
+    Both separately named programs ship with the skill. Verified that nb_compare.py --metrics
+    emits the metric names as JSON and bench_guard.py --check denies a direct AIPerf command.
+    The rule matches the finding about this specific incomplete excerpt.
 fingerprints: []

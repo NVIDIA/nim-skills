@@ -1,16 +1,6 @@
 # The list of compatible models
 
-`nimselect.py list` answers "which models can run on these GPUs?" for the source the Locality step
-chose (SKILL.md): for every LLM and VLM NIM of that source it checks the images select checks,
-against an inspected environment, with select's own tag, fit and ranking rules
-(`references/fit-rules.md`), so each row shows the image and verdict select gives. Read this page
-to explain a row, a mark or a count, the region, the cache, a China NIM distributor (CND) list, or
-why a row and select can differ.
-
-No NGC API returns "the NIMs that fit these GPUs", the GPU tags of the catalog are on few NIMs, and
-the NIM Metadata API answers one NIM and tag per call. So the list reads the catalog, then each
-model in turn. It reads only public endpoints, anonymously (`references/security.md`), and pulls,
-runs and hands off nothing.
+`nimselect.py list` scans the selected catalog for LLM and VLM NIMs. It reads only public endpoints and applies the [image choice and fit rules](fit-rules.md) to the inspected target. The catalog's GPU tags are informational. See SKILL.md for how to present a list and handle the user's pick.
 
 ## How an NGC list is made
 1. One catalog search of the NIM containers (`GET /search/catalog/resources/CONTAINER?q=...`,
@@ -175,27 +165,15 @@ list (154 models) took 78 to 94 s and 434 to 539 requests with an empty cache, b
 under a second with a full one.
 
 ## A CND list (`--source tgcr`, `turingcm` or `lichan`)
-- Only the chosen CND, never NGC's catalog or another CND: TGC's resource list (page by page),
-  TuringCM's simple-list, or the repositories of Lichan's project `cnd`; at most 4 requests at a
-  time, to fixed endpoints (`references/china-distributors.md`). `--query` matches the catalog
-  name (TGC, TuringCM) or the repository path (Lichan).
-- A list reads at most TGC's first 300 items and Lichan's first 500 repositories (pages of 100).
-  A catalog that lists more is not checked past them, and listing again reads the same pages: a
-  list with rows is `partial`, with a note (never `facts.not_checked`); one with no row is
-  `no_candidates`, whose message says only the part read was checked and whose fix offers select
-  on the full image of a model the user names (`HOST/PROJECT/REPO:TAG`).
+- The list reads only the chosen catalog (at most four requests at a time). See [CND endpoints](china-distributors.md#the-three-cnds). `--query` matches the catalog name on TGC or TuringCM and the repository path on Lichan.
+- The list reads at most 300 TGC items or 500 Lichan repositories. See States for how to report a truncated catalog.
 - It keeps the LLM and VLM NIM images: an image is left out when its name (the name lists), the
   catalog's `model_type` or the image labels' category says it is no LLM or VLM NIM. Left out, in
   `facts.skipped`: images that are no NIM (`not_a_nim`: etcd, minio, milvus ...), `non_llm`,
   `model_free`, and catalog items whose detail names no image (`no_image`). A catalog detail that
   could not be read is in `facts.not_checked` (the list is `partial`), never `no_image`.
-- Each repository is checked as select checks it without a tag: the newest image with a version
-  tag and a known NGC build, which only its labels or the TGC catalog name, never its name; that
-  build's profiles give the verdict, and `ngc_image` names the build. A tag list that fails is read
-  once more. `needs_ngc_key` is false and `kind` is `newest`.
-- No known build: an `ngc_build_unknown` row, with no profile check before the pull. select on it
-  offers the after-pull check, and `--nim-version` when that can map the image. These images can
-  be picked: offer to name them.
+- Each repository uses the [untagged CND selection rules](china-distributors.md#tags-and-the-hand-off). A failed tag list is retried once. `ngc_image` identifies the NGC build when one was found. `needs_ngc_key` is false and `kind` is `newest`.
+- A repository without a known build gets an `ngc_build_unknown` row. Let the user pick it for the recovery options.
 - `registry_gpus`: the GPUs the CND's catalog lists the image for (TGC, TuringCM; `Generic` and
   `通用` mean any GPU), only short GPU names (an entry of other text is left out). Show it as
   "listed by the registry for: ...": it is the registry's own list, never a verdict.
@@ -205,11 +183,7 @@ under a second with a full one.
 - A catalog that answers only after a login cannot be listed: exit 4 `cnd_unreachable`, with a
   fix that says not to retry; nim-select never logs in.
 
-On 2026-11-11, on 8x H100 NVL, nothing fit on a CND: Lichan gave 15 rows (1 `unknown`:
-`io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0`, checked with
-`nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant`, the build its version label names; 1
-`does_not_fit`; 13 `ngc_build_unknown`) and left out 34 images, 12 of them no NIM. TGC gave 73
-rows (16, 7, 50), TuringCM 52 (6, 1, 45).
+In the anonymous 2026-11-11 check on 8 H100 NVL GPUs, no CND image was confirmed to fit. Lichan returned 15 rows, including the unconfirmed Qwen3.5 mapping described in the [CND examples](china-distributors.md#what-the-cnds-showed-on-2026-11-05-anonymous). TGC returned 73 rows and TuringCM returned 52.
 
 ## States
 | state | exit | `next` | what to do |

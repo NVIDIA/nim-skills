@@ -39,23 +39,47 @@ TRIAGE_RULES = Path(__file__).resolve().parent / "log-triage.json"
 NIM_HEALTH, FALLBACK_HEALTH = "/v1/health/ready", "/health"
 
 
-def advance(state: dict[str, Any] | None, *path: str) -> None:
-    """Follow the given states while each edge is legal; stop silently otherwise."""
-    for to in path if state else ():
-        assert state is not None
-        if to not in nd.EDGES.get(state["state"], ()):
-            return
-        try:
-            nd.transition(state, to)
-        except ValueError as exc:
-            nd.log(f"verify: {exc}")
-            return
+def verification_superseded(state: dict[str, Any]) -> NoReturn:
+    nd.emit(
+        False, state["state"], "status",
+        errors=[nd.error(
+            "verification_superseded", "The run changed while verification was in progress",
+            "Check nimdeploy.py status before retrying verification",
+        )], code=nd.EXIT_PRECONDITION,
+    )
 
 
-def remember(state: dict[str, Any] | None, key: str, facts: dict[str, Any]) -> None:
-    if state is not None:
-        state.setdefault("verify", {})[key] = facts
-        nd.save_state(state)
+def run_update_failed(exc: OSError) -> NoReturn:
+    nd.emit(
+        False, "unknown", "status",
+        errors=[nd.error(
+            "run_update_failed", f"cannot update verification state: {exc}",
+            "Restore access to the run folder, then check nimdeploy.py status",
+        )], code=nd.EXIT_PRECONDITION,
+    )
+
+
+def remember(
+    state: dict[str, Any] | None, key: str, facts: dict[str, Any] | None, to: str | None = None
+) -> None:
+    if state is None:
+        return
+    try:
+        saved = nd.update_verification(state, key, facts, to)
+    except OSError as exc:
+        run_update_failed(exc)
+    except nd.VisitLimitError as exc:
+        nimdeploy.refuse(
+            state["state"], "too_many_attempts", str(exc),
+            "Stop retrying and ask the user how to proceed", nd.EXIT_PRECONDITION,
+        )
+    except nd.RecheckUnavailableError as exc:
+        nimdeploy.refuse(
+            state["state"], "recheck_unavailable", str(exc),
+            "Start a new deployment before rechecking", nd.EXIT_PRECONDITION,
+        )
+    if not saved:
+        verification_superseded(state)
 
 
 def finish(
@@ -77,6 +101,20 @@ def finish(
         errors,
         code if code is not None else default,
     )
+
+
+def endpoint_url(value: str) -> str:
+    """Accept a base URL without credentials, query strings, or fragments."""
+    # The messages never repeat the value: it may hold a credential.
+    try:
+        netloc = urllib.parse.urlsplit(value).netloc
+    except ValueError:  # an unclosed IPv6 bracket, or a host that NFKC normalization rejects
+        raise argparse.ArgumentTypeError("could not be parsed as a URL") from None
+    if "@" in netloc:
+        raise argparse.ArgumentTypeError("must not contain user:password@; NIM endpoints take none")
+    if "?" in value or "#" in value:
+        raise argparse.ArgumentTypeError("must not contain a query string or fragment")
+    return value
 
 
 def get_json(
@@ -246,11 +284,10 @@ def port_problem(state: dict[str, Any] | None) -> dict[str, str] | None:
 
 def cmd_ready(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
-    advance(state, "wait_ready")
+    remember(state, "ready", None, "wait_ready")
     mismatch = port_problem(state)
     if mismatch:
-        remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]})
-        advance(state, "diagnose")
+        remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]}, "diagnose")
         finish(state, False, "diagnose", {"ready": False, "url": args.url}, [mismatch])
     base = args.url.rstrip("/")
     auto = args.health_path == "auto"
@@ -278,16 +315,14 @@ def cmd_ready(args: argparse.Namespace) -> None:
                     facts.update(profile_check=check, warnings=profile_warning(check))
                 if check and check["status"] == "mismatch":
                     profile_mismatch(state, facts, check)
-                remember(state, "ready", facts)
-                advance(state, "verify")
+                remember(state, "ready", facts, "verify")
                 finish(state, True, "verify", facts)
             last = f"/v1/models -> {status or detail}"
         if time.monotonic() + args.interval > deadline:
             break
         time.sleep(args.interval)
     facts = {"ready": False, "polls": polls, "url": base, "last": last, "health_path": health}
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     fix = (
         "Run verify.py triage (--docker NAME or --k8s NS/POD --context CTX) "
         "and show the matches to the user"
@@ -312,8 +347,7 @@ def profile_mismatch(
 ) -> NoReturn:
     """The server runs another profile than the pinned one: not done; diagnose and ask."""
     facts["ready"] = False
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     message = (
         f"the server runs profile {', '.join(check['found'])}, not the pinned {check['expected']} "
         "(chosen in nim-select)"
@@ -327,6 +361,8 @@ def profile_mismatch(
 
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
+    recheck = "verify" if state is not None and state["state"] == "done" else None
+    remember(state, "smoke", None, recheck)
     base = args.url.rstrip("/")
     requested = args.model or (nd.input_value(state, "model") if state else None)
     _, ids, _ = served_ids(base)
@@ -362,6 +398,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     if status == 200 and choices:
         facts = {
             "model": model,
+            "url": base,
             "latency_ms": latency,
             "finish_reason": choices[0].get("finish_reason"),
         }
@@ -374,9 +411,8 @@ def cmd_smoke(args: argparse.Namespace) -> None:
                 f"nimdeploy.py record {state['run_id']} --result ok"
             )
         finish(state, True, "record", facts)
-    facts = {"model": model, "latency_ms": latency, "status": status}
-    remember(state, "smoke", facts)
-    advance(state, "diagnose")
+    facts = {"model": model, "url": base, "latency_ms": latency, "status": status}
+    remember(state, "smoke", facts, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]
     finish(
         state,
@@ -464,8 +500,13 @@ def cmd_triage(args: argparse.Namespace) -> None:
     facts: dict[str, Any] = {"matches": matches, "lines_scanned": len(lines)}
     if not matches:
         facts["tail"] = [line[:300] for line in lines[-20:]]
-    remember(state, "triage", {"matches": [match["id"] for match in matches]})
-    advance(state, "diagnose")
+    if state is not None:
+        try:
+            state, recorded = nd.record_triage(state, {"matches": [match["id"] for match in matches]})
+        except OSError as exc:
+            run_update_failed(exc)
+        if not recorded:
+            verification_superseded(state)
     finish(state, True, "ask_user", facts)
 
 
@@ -477,7 +518,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     ready = sub.add_parser("ready", help="poll until the endpoint is ready")
-    ready.add_argument("--url", required=True)
+    ready.add_argument("--url", required=True, type=endpoint_url)
     ready.add_argument("--timeout", type=float, default=900)
     ready.add_argument("--interval", type=float, default=5)
     ready.add_argument(
@@ -488,7 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
     ready.add_argument("--run")
     ready.set_defaults(func=cmd_ready)
     smoke = sub.add_parser("smoke", help="one chat completion with max_tokens 1")
-    smoke.add_argument("--url", required=True)
+    smoke.add_argument("--url", required=True, type=endpoint_url)
     smoke.add_argument(
         "--model", help="model id (default: the run's model; else the single served id)"
     )

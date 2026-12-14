@@ -85,6 +85,10 @@ It is part of the plan, and the approval covers it.
 ## Errors
 | code | exit | fix |
 |---|---|---|
+| `bad_handoff` | 2 | `--from` names a file that is not a nim-deploy `endpoint.json`; pass `facts.endpoint_file` from `nimdeploy.py record RUN --result ok` |
+| `handoff_not_verified` | 3 | the deploy run did not pass its checks; finish nim-deploy's verify step first |
+| `handoff_mismatch` | 3 | `--endpoint` or `--model` disagrees with the `--from` file; ask the user which one they mean |
+| `handoff_endpoint_required` | 2 | `--from` with `--api-key-env` requires the trusted URL for that key in `--endpoint` |
 | `image_not_pinned` | 2 | pin the image: `name@sha256:<64 hex>` |
 | `judge_required`, `self_judging` | 2 | name a judge model that is not a model measured |
 | `docker_missing` | 3 | install Docker |

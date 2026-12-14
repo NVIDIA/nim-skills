@@ -12,6 +12,8 @@ import json
 import re
 import shlex
 import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -169,6 +171,28 @@ def open_run(
         error = ns.error("missing_input", f"missing run inputs: {', '.join(absent)}", fix)
         ns.emit(False, current, "ask_user", {"missing": absent}, [error], ns.EXIT_PRECONDITION)
     return state, inputs
+
+
+@contextmanager
+def rendering_run(
+    run_id: str, targets: tuple[str, ...], preview: bool,
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Keep the run check, artifact writes, and transition in the same lock."""
+    try:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(ns.handoff_lock(run_id))
+            except (FileNotFoundError, ValueError) as exc:
+                _stop(
+                    "unknown", "ask_user", "run_not_found", str(exc),
+                    "List runs with: nimdeploy.py list",
+                )
+            yield open_run(run_id, targets, preview)
+    except OSError as exc:
+        _stop(
+            "unknown", "status", "run_update_failed", f"cannot write the rendered run: {exc}",
+            "Restore access to the run folder, then check nimdeploy.py status", ns.EXIT_PRECONDITION,
+        )
 
 
 def reject_input(state: dict[str, Any], code: str, exc: Exception) -> NoReturn:

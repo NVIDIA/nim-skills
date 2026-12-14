@@ -4233,7 +4233,9 @@ def test_an_architecture_clash_is_named_and_maps_nothing(tmp_path: Path) -> None
     assert (payload["state"], payload["next"]) == ("ngc_build_unknown", "ask_user")
     error = payload["errors"][0]
     assert error["code"] == "ngc_build_unknown" and "architecture clash" in error["message"]
-    assert error["fix"] == nimselect.NGC_BUILD_UNKNOWN_FIX
+    assert "Fit remains unverified" in error["fix"]
+    assert "--nim-version VERSION" in error["fix"]
+    assert "list-model-profiles" not in error["fix"]
     assert payload["facts"]["image"] == LICHAN_IMAGE
     assert not any(path.startswith(METADATA_PATH) for path in requested)
 
@@ -4454,7 +4456,9 @@ def test_a_cnd_image_listed_only_as_latest_with_no_build_asks_for_its_tag(tmp_pa
     assert (payload["state"], error["code"]) == ("ngc_build_unknown", "ngc_build_unknown")
     # no tag but latest is known: the user gives the image's own tag with its NGC version
     assert payload["facts"]["image"] == "tgcr-gz.turing-agi.com/public/qwen/qwen3.6-27b-fp8"
-    assert error["fix"] == nimselect.NGC_BUILD_UNKNOWN_LATEST_FIX
+    assert "lists it only as latest" in error["fix"]
+    assert "facts.image:TAG" in error["fix"] and "--nim-version VERSION" in error["fix"]
+    assert "list-model-profiles" not in error["fix"]
     assert not any(path.startswith("/v2/") for path in requested)
 
 
@@ -4464,7 +4468,9 @@ def test_cnd_without_ngc_metadata_offers_no_ngc_tags(tmp_path: Path) -> None:
         code, payload, _ = run_cnd(tmp_path, routes, command, LICHAN_IMAGE)
         assert code == 3, payload
         error = payload["errors"][0]
-        assert (error["code"], error["fix"]) == ("no_metadata", nimselect.CND_NO_METADATA_FIX)
+        assert error["code"] == "no_metadata"
+        assert "another tag of the image on its China NIM distributor" in error["fix"]
+        assert "list-model-profiles" not in error["fix"]
         assert QWEN35_NGC in error["message"]
         assert "tags_to_try" not in payload["facts"]
 
@@ -4506,7 +4512,9 @@ def test_a_tgcr_repository_no_catalog_item_lists_is_not_called_latest(tmp_path: 
     error = payload["errors"][0]
     assert error["code"] == "ngc_build_unknown"
     assert error["message"].endswith("the TGC catalog lists no image of it")
-    assert error["fix"] == nimselect.NGC_BUILD_UNKNOWN_NO_TAG_FIX
+    assert "shows no tag" in error["fix"]
+    assert "facts.image:TAG" in error["fix"] and "--nim-version VERSION" in error["fix"]
+    assert "list-model-profiles" not in error["fix"]
 
 
 def test_a_turingcm_name_takes_the_image_it_names_and_says_the_spark_build_was_not_checked(
@@ -4563,7 +4571,7 @@ def test_a_cnd_image_of_unknown_arch_never_takes_a_multi_arch_builds_archs(
 
 def test_nim_version_is_not_offered_where_it_cannot_map_the_image(tmp_path: Path) -> None:
     # the path names nim/qwen/qwen3-32b-dgx-spark-s3, which NGC does not have: a version from the
-    # user would map to it too, so only the after-pull check is offered, also after a try
+    # user would map to it too, so fit remains unverified, also after a try
     image = "io.chancloud.com/cnd/qwen/qwen3-32b-dgx-spark-s3:1.1.0"
     harbor = "/api/v2.0/projects/cnd/repositories/qwen%252Fqwen3-32b-dgx-spark-s3/artifacts"
     labels = harbor_image(tags=("1.1.0",), arch="arm64", version="1.0.0")
@@ -4580,6 +4588,8 @@ def test_nim_version_is_not_offered_where_it_cannot_map_the_image(tmp_path: Path
         ) in error["message"]
         assert "Do not ask for the image's NGC version" in error["fix"]
         assert "--nim-version VERSION" not in error["fix"]
+        assert "Fit remains unverified" in error["fix"]
+        assert "list-model-profiles" not in error["fix"]
 
 
 def test_a_tgcr_image_listed_only_as_latest_offers_no_version_its_path_cannot_map(
@@ -4615,6 +4625,7 @@ def test_a_tgcr_image_listed_only_as_latest_offers_no_version_its_path_cannot_ma
     )
     [latest] = [w for w in facts["warnings"] if "listed only as latest" in w]
     assert "--nim-version cannot map a tag TGC does not list" in latest
+    assert "fit stays unverified" in latest and "list-model-profiles" not in latest
     assert "nim/z-ai/glm-5.2" in latest and "also pass --nim-version" not in latest
     # the reason says the image is not ready to hand off
     assert "TGC lists it only as latest" in facts["image_choice"]["reason"]
