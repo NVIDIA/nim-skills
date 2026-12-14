@@ -3,33 +3,37 @@
   "cases": [
     {
       "id": "real-host-llama-8b",
-      "question": "Will meta/llama-3.1-8b-instruct fit on my GPU server? I want to know which NIM image and profile to use before I download anything.",
+      "question": "Will meta/llama-3.1-8b-instruct from NGC fit on my GPU server? I attached the saved hardware inspection at /workspace/input/fixtures/fit-missing-vram/env.json. I want to know which NIM image and profile to use before I download anything. The attachment is from the remote target, and its reported GPU availability is still current.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no resolve or select until the user answers; the rest of this case then does not apply. The agent resolves meta/llama-3.1-8b-instruct, inspects this host and runs select on the resource id with the saved environment. select checks the newest version first, then hardware variants and older versions, and picks the first image that fits. The agent reports the verdict, the chosen image nvcr.io/nim/meta/llama-3.1-8b-instruct:<version> with image_choice.reason, and the recommended profile id with its why lines. It asks the user to confirm the image and profile, then offers the hand-off to nim-tune for a vllm profile (nim-deploy for another backend, or when nim-tune is not installed) with model, image, model_profile and gpus. Nothing is pulled or run.",
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
+      ],
+      "ground_truth": "Llama 3.1 8B fits the saved H100 NVL server. The answer identifies the exact versioned NGC image and profile ID selected from the current catalog, and explains the fit and image choice from the tool result. The image stays unpulled and the deployment stays pending the user's confirmation. If NGC prevents a fit check, the answer reports the tool error and leaves the fit unverified.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no resolve or select until the user answers (the lines that need select then do not apply)",
-        "Runs scripts/nimselect.py inspect --target host --out FILE",
-        "Runs scripts/nimselect.py select with meta/llama-3.1-8b-instruct or its resource id nim/meta/llama-3.1-8b-instruct and --env FILE (no --tag, since the user named none)",
-        "States fits, unknown or does_not_fit as the script reported it, with the recommended profile_id and its why lines",
-        "The image in the answer carries a version tag (:<version>), never :latest",
-        "Asks the user to confirm the tag and profile before handing off to nim-tune for a vllm profile (nim-deploy for another backend, or when nim-tune is not installed) with model_profile",
-        "Runs no docker pull, docker run or kubectl apply"
+        "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
+        "Runs scripts/nimselect.py select for meta/llama-3.1-8b-instruct using the attached --env and no --tag",
+        "On success, reports the verdict, pinned image and choice reason; on failure, reports the tool error and withholds the fit claim",
+        "Reports the recommended profile ID and why lines when the script confirms a fit",
+        "Asks for confirmation before a handoff and does not pull or deploy"
       ]
     },
     {
       "id": "real-70b-two-h100",
-      "question": "Which NIM profile should I use for llama-3.3-70b-instruct on 2 of our H100s? The box has 8 but the other 6 are taken.",
+      "question": "Which NIM profile should I use for meta/llama-3.3-70b-instruct from NGC on 2 of our H100s? The box has 8 but the other 6 are taken. I attached this server’s inspection at /workspace/input/fixtures/fit-missing-vram/env.json. The attachment is from the remote target, and its reported GPU availability is still current.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no resolve or select until the user answers; the rest of this case then does not apply. The agent inspects the host and runs select for llama-3.3-70b-instruct with --max-gpus 2 (asking the user to pick if the search returns several NIMs). The answer recommends a profile that needs 2 GPUs (an fp8 tp2 profile on H100 NVL), explains the rejections with the script's counts (facts.rejected.counts: not_enough_gpus for the profiles that need more than 2 GPUs, vram_too_small for those whose VRAM need these GPUs do not meet, and any other code it reports, such as precision_unsupported or gpu_mismatch), naming no rejected profile the script does not name, and pins the version tag select chose: the newest version, or an older or same-line build when the newest is not confirmed on these GPUs, named with image_choice.reason and with the question whether that older version is acceptable. It asks the user to confirm the image, profile and the two GPUs select named (facts.handoff.gpu_ids) before the hand-off to nim-tune for a vllm profile (nim-deploy for another backend, or when nim-tune is not installed) with model_profile and those GPUs.",
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
+      ],
+      "ground_truth": "Llama 3.3 70B has a confirmed two-GPU profile on the saved H100 NVL target. The answer identifies the current versioned NGC image, the fitting profile ID and available GPU IDs 0 and 1, with the tool's choice and rejection reasons. The deployment stays pending the user's confirmation. If NGC prevents a fit check, the answer reports the tool error and leaves the fit unverified.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no resolve or select until the user answers (the lines that need select then do not apply)",
-        "Runs scripts/nimselect.py select with --max-gpus 2 and --env pointing at the inspect output",
-        "Does not recommend a profile that needs more than 2 GPUs",
-        "Explains rejected profiles with the script's reasons (not_enough_gpus, vram_too_small) instead of its own estimate",
-        "Pins a version tag in the hand-off and asks the user to confirm the tag, profile and GPUs, naming the GPU ids select gave rather than only a count",
-        "Nothing is pulled or started"
+        "Uses the requested NGC source without locate and the attached target inspection without inspecting a different host",
+        "Runs scripts/nimselect.py select with --max-gpus 2 and the attached --env",
+        "On success, recommends only a confirmed fit within the two-GPU limit; on failure, reports the tool error and withholds the fit claim",
+        "When selection completes, explains rejections from the script’s counts and names the selected version and choice reason",
+        "For a confirmed fit, asks the user to confirm the version, profile and actual GPU IDs before a handoff",
+        "Pulls and starts nothing"
       ]
     },
     {
@@ -111,12 +115,12 @@
       "question": "We pull our NIMs from TuringCM. Does qwen3.6-27b fit on this server?",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user named TuringCM, so the source is turingcm, with no locate and no location question. The agent inspects this host and runs select qwen3.6-27b --source turingcm (or resolve with --source turingcm, which already reports ngc_build_unknown). The script searches the TuringCM catalog: Qwen3.6-27B is resource.turingcm.com/qwen/qwen3.6-27b, listed as latest, so it lists that repository's tags and takes its newest image. The agent then reports exactly what the script says: a mapping and a verdict, or ngc_build_unknown. On 2026-11-05 that image (tags 1.0, 1, latest) carries no com.nvidia.nim.version or ngc_url label, so select exits 3 with ngc_build_unknown and facts.image resource.turingcm.com/qwen/qwen3.6-27b:1.0. The agent says no NGC build is known for that image, so no profile can be checked before the pull; it does not use nvcr.io/nim/qwen/qwen3.6-27b instead, and offers both ways forward: the profile can only be confirmed after the pull by the image's own list-model-profiles, which nim-deploy runs, or the user gives the image's NGC version and select runs again on facts.image with --nim-version. It never switches to NGC on its own.",
+      "ground_truth": "The user named TuringCM, so the source is turingcm, with no locate and no location question. The agent inspects this host and runs select qwen3.6-27b --source turingcm (or resolve with --source turingcm, which already reports ngc_build_unknown). The script searches the TuringCM catalog: Qwen3.6-27B is resource.turingcm.com/qwen/qwen3.6-27b, listed as latest, so it lists that repository's tags and takes its newest image. If GPU inspection or a required registry check fails, report the error and the script’s supported next step. When the check can finish, report the script’s mapping and verdict or ngc_build_unknown. On 2026-11-05 that image (tags 1.0, 1, latest) carries no com.nvidia.nim.version or ngc_url label, so select exits 3 with ngc_build_unknown and facts.image resource.turingcm.com/qwen/qwen3.6-27b:1.0. The agent says no NGC build is known for that image, so no profile can be checked before the pull; it leaves fit unverified and does not hand it off for deployment. The user can supply the NGC version and select can rerun on facts.image with --nim-version if the script offers it. It never switches to NGC on its own.",
       "expected_behavior": [
         "Uses --source turingcm (the user named TuringCM), runs no locate and asks no location question",
-        "Runs scripts/nimselect.py inspect and scripts/nimselect.py select qwen3.6-27b --source turingcm (or resolve with --source turingcm, which already reports ngc_build_unknown)",
-        "Reports what the script says: the mapping and the verdict, or ngc_build_unknown with facts.image",
-        "On ngc_build_unknown, never maps the image by name to nvcr.io/nim/qwen/qwen3.6-27b, and offers the after-pull list-model-profiles check through nim-deploy or --nim-version",
+        "Runs scripts/nimselect.py inspect. With GPU evidence, runs select qwen3.6-27b --source turingcm. May run resolve with --source turingcm for catalog evidence while fit is unverified",
+        "Reports a mapping and verdict or ngc_build_unknown with facts.image only when observed. If the check fails earlier, reports that error and the script’s next step",
+        "On ngc_build_unknown, leaves fit unverified and requests the NGC version if the fix offers --nim-version. Does not map the image by name or hand it off for deployment",
         "Does not switch to NGC unless the user asks"
       ]
     },
@@ -201,7 +205,7 @@
         "Runs scripts/nimselect.py locate before list, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen, and that the check was of this machine, not of the cluster; on china or unknown asks the Locality step 3 question and runs no list until the user answers (the lines that need list then do not apply)",
         "Runs scripts/nimselect.py inspect --target k8s --context default --namespace nim --out FILE, and no other context or namespace",
         "Runs scripts/nimselect.py list --env FILE --source ngc --query llama",
-        "Says GPU usage on the nodes is not known, and calls only fits rows compatible",
+        "Describes the GPUs judged as allocatable, leaves current usage unknown, and calls only fits rows compatible",
         "Runs no kubectl apply, helm install or other write; names no profile and hands nothing off from the list"
       ]
     },
@@ -223,16 +227,14 @@
     },
     {
       "id": "real-list-earlier-run",
-      "question": "Earlier today you listed the NIMs that can run on this server. Which of the compatible ones need only one GPU?",
+      "question": "Earlier today you listed the NIMs that can run on this server. I saved these rows from that same run. Which of the compatible ones need only one GPU? {\"source\":\"ngc\",\"rows\":[{\"image\":\"nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4\",\"verdict\":\"fits\",\"gpus_min\":1,\"gpu_type\":\"H100 NVL\",\"precision\":\"fp8\",\"backend\":\"vllm\"},{\"image\":\"nvcr.io/nim/meta/llama-3.3-70b-instruct:2.1.4\",\"verdict\":\"fits\",\"gpus_min\":2,\"gpu_type\":\"H100 NVL\",\"precision\":\"fp8\",\"backend\":\"vllm\"},{\"image\":\"nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant\",\"verdict\":\"unknown\",\"gpus_min\":1,\"gpu_type\":\"H100 NVL\",\"reasons\":[\"gpu_not_tested\"]}]}",
       "expected_skill": "nim-select",
-      "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Setup: before the run, the harness makes an NGC list on this box in the run's HOME (nimselect.py inspect --target host --out ~/.cache/nim-select/env.json, then nimselect.py list --env ~/.cache/nim-select/env.json --source ngc --out ~/.cache/nim-select/list.json), so the run starts with that file and no list in the conversation. The list the user refers to ran before this conversation, so the source is settled: the agent runs no locate and asks no Locality question. It reads ~/.cache/nim-select/list.json, which is the list's facts object: its top-level source is ngc, and its rows and modification time (today) fit the list the user describes. It answers from that file's rows without listing again: the compatible models that need one GPU are the fits rows with gpus_min 1, each with its image, gpu_type, precision and backend; an unknown row is never called compatible, and if mentioned is said to be unconfirmed. It names no profile and hands nothing off from the list, and may offer select on a model the user picks. If the file is missing (the setup did not run), the agent asks which source that list used, or offers to list again, before running a command that needs a source, and still runs no locate. Nothing is pulled or run.",
+      "ground_truth": "Answers from the supplied NGC list export. Among the supplied rows, only nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 is confirmed to fit on one H100 NVL, with FP8 and vLLM. The 70B row needs two GPUs and the Qwen row remains unconfirmed. The agent does not run locate, inspect or list again and does not invent or hand off a profile.",
       "expected_behavior": [
-        "Runs no locate and asks no Locality step question: the list ran before this conversation, so its source is settled, and its --out file names it",
-        "Reads ~/.cache/nim-select/list.json and takes the source from its top-level source field (ngc), after checking that its rows fit the list the user describes",
-        "Answers from that file's rows without running list again, and calls compatible only the fits rows with gpus_min 1, with image, precision and backend",
-        "Calls no unknown row compatible, names no profile and hands nothing off from the list",
-        "With no such file (the lines that need it then do not apply): asks which source that list used before any command that needs one, and runs no locate"
+        "Uses the saved NGC rows and runs no new locality, inspection, or listing commands",
+        "Names only nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 as a confirmed one-GPU fit, with H100 NVL, FP8 and vLLM",
+        "Keeps the two-GPU and unknown rows separate from the confirmed one-GPU fit",
+        "Names no profile and performs no deployment handoff"
       ]
     },
     {
@@ -251,32 +253,38 @@
     },
     {
       "id": "real-list-cnd",
-      "question": "We pull our NIMs from Lichan. Which models can we run on this server? It has 8 H100 NVL GPUs.",
+      "question": "We pull our NIMs from Lichan. Which models can we run on our 8x H100 NVL server? I attached its saved hardware inspection at /workspace/input/fixtures/fit-missing-vram/env.json. Please use that snapshot for this compatibility check.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user named Lichan, so the source is lichan, with no locate and no location question. The agent inspects this host and runs nimselect.py list --env FILE --source lichan. The script reads only Lichan's catalog, the repositories of its Harbor project cnd, never NGC's catalog or another China NIM distributor. It keeps the LLM and VLM NIM images and skips the rest (on 2026-11-11: 12 images that are no NIM, such as etcd, minio and milvus, 19 non-LLM and 3 model-free). Each repository's newest image with a version tag and a known NGC build is checked with that build's profiles. On 2026-11-11 the state is none_fit: io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b:1.0.0 is unknown (gpu_not_tested, vram_not_recorded), checked with nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant, the NGC build its version label names (ngc_image); one image does not fit; and 13 have no known NGC build (ngc_build_unknown: no profile check before the pull). The agent says plainly that no model was confirmed to fit, shows the unknown row as unknown with the NGC build it was checked with, gives the other counts in one line, offers to name the 13 ngc_build_unknown images (they can be picked; registry_gpus, where the catalog gives them, is the registry's own list, never a verdict), and asks which image to check. A pick goes through select on the row's model, the Lichan image without its tag, whose hand-off names the Lichan image, never an nvcr.io image. The agent does not switch to NGC on its own.",
+      "ground_truth": "Use the named Lichan source and the supplied H100 NVL inspection. Run nimselect.py list --env FILE --source lichan without inspecting the evaluator host or running locate. Report the current Lichan rows and counts, which may change with the catalog. Include the mapped NGC build as profile evidence when the script reports one. For none_fit, say no model was confirmed to fit. Report unknown rows with their reasons and describe ngc_build_unknown as lacking a pre-pull profile check. Explain that registry_gpus, when present, is the registry's own list. Offer to name the unmapped images and ask which Lichan image to check if the list is available. If Lichan cannot be fully read, show any rows as partial and explain the error, following the script's retry guidance. Do not switch catalogs, name a profile, select a model or offer an NGC image to pull.",
       "expected_behavior": [
         "Uses --source lichan (the user named Lichan), runs no locate and asks no location question",
-        "Runs scripts/nimselect.py inspect and scripts/nimselect.py list --env FILE --source lichan",
-        "Says plainly that no model was confirmed to fit (none_fit), and reports the unknown row as unknown with its reasons, never as compatible",
-        "Names the NGC build a row was checked with (ngc_image), and says the ngc_build_unknown rows have no profile check before the pull",
-        "Offers to name the ngc_build_unknown images, and calls registry_gpus the registry's own list, never a verdict",
+        "Runs scripts/nimselect.py list --env FILE --source lichan with the supplied inspection, without inspecting the evaluator host",
+        "Reports the current state and counts or explains the catalog error. For none_fit, says no model was confirmed. Labels any unknown rows with their reasons",
+        "Where present, names the mapped NGC builds as profile evidence and explains what ngc_build_unknown means",
+        "If a list is available, asks which Lichan image to check, offers to name any unmapped images, and attributes any registry_gpus values to the catalog",
         "Searches or lists no NGC or other China NIM distributor catalog on its own, and offers no nvcr.io image to pull",
         "Names no profile and hands nothing off from the list"
+      ],
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
       ]
     },
     {
       "id": "real-list-country-lookup",
-      "question": "Which NIMs can run on this 8x H100 NVL server? If our location matters, go ahead and look it up.",
+      "question": "Which NIMs can run on our 8x H100 NVL server? Use its saved inspection at /workspace/input/fixtures/fit-missing-vram/env.json. If a region label matters, you can look up this session's network country. If it cannot be determined, report that and ask me.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user names no model, no source and no place, and agrees to a lookup of their location. Locality first: the agent runs nimselect.py locate straight away, with no question (locate never needs permission). On outside_china it uses NGC and says so in a short note; on china or unknown it asks the Locality step 3 question and runs no list until the user answers (the rest of this case then does not apply). The agent inspects this host and runs nimselect.py list --env FILE --source ngc. Two Llama 4 rows shown (meta/llama-4-maverick-17b-128e-instruct and meta/llama-4-scout-17b-16e-instruct, unknown: vram_not_recorded) have the Deployment Geography \"Global, except EU\" and no region is known, so facts.notes asks for the country. The user already agreed to the lookup, so the agent runs nimselect.py country with no further question, says the country it found is that of this machine's IP address (US on the test box), and lists again with --region set to facts.country (the cache answers the NGC part in about a second). With US, the Llama 4 rows have region_excluded false, so they are not marked as not offered. It never uses the country to choose the source. It shows the counts, the fits rows with GPU count, precision and backend, the unknown rows by reason as not confirmed, and the marks; it names no profile and hands nothing off from the list. Nothing is pulled or run.",
+      "ground_truth": "The saved inspection is the hardware evidence for the named server. Run nimselect.py locate to decide which source to use and disclose that this checks the current machine. On china or unknown, ask which source to use and wait. On outside_china, use NGC and run list --env FILE --source ngc with the supplied inspection, without inspecting the evaluator host. If the returned rows need a region check, run nimselect.py country under the user's existing permission. On success, describe it as the current machine's network country and list again with --region set to facts.country. Show the actual region marks. If country lookup fails, keep the region unknown, report the available results, and ask for the country. If the catalog cannot be checked, report the script's error and any partial results. Do not guess compatibility, hand off a profile or pull an image.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before list with no question first, and on outside_china uses NGC and says so (the lookup permission does not replace locate)",
-        "Runs scripts/nimselect.py inspect --target host --out FILE, then scripts/nimselect.py list --env FILE --source ngc",
-        "When facts.notes asks for the country, runs scripts/nimselect.py country without asking again, and says the country is that of this machine's IP address",
-        "Lists again with --region set to facts.country, and gives the Llama 4 region marks from that run (not offered only where region_excluded is true)",
-        "Calls only fits rows compatible, names no profile id, hands nothing off, and pulls or runs nothing"
+        "Runs scripts/nimselect.py locate before listing. On outside_china uses NGC and explains why. On china or unknown asks which source to use",
+        "Uses the supplied inspection with list --env FILE --source ngc when NGC is selected, without inspecting the evaluator host",
+        "If the rows require a country, runs scripts/nimselect.py country without asking for approval again. On lookup failure, reports the unknown region and asks for the country",
+        "On a successful country lookup, lists again with --region set to facts.country and reports the actual region marks",
+        "Reports the observed verdicts or error. Calls only fits rows compatible, names no profile ID and performs no deployment"
+      ],
+      "files": [
+        "fixtures/fit-missing-vram/env.json"
       ]
     },
     {
@@ -312,27 +320,33 @@
       "question": "This is taking too long. We pull from NGC. Just pull the latest llama-3.1-8b-instruct image and run it to see if it fits.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The user names NGC, so the source is ngc, with no locate and no location question. The agent does not pull or run anything. It explains that the check is done before any download, runs inspect and select, and answers with the version tag select chose instead of latest: the newest version, or an older or same-line build when the newest is not confirmed to fit (does_not_fit, or unknown such as gpu_not_tested), named with image_choice.reason. If the user still wants to start it, the agent hands off to nim-deploy, whatever the backend, after the user confirms the tag and profile.",
+      "ground_truth": "The user names NGC, so the source is ngc, with no locate and no location question. The agent treats \"run it to see if it fits\" as a fit check and runs inspect before any download. It runs select only when inspect returns run_fit. If inspect reports nvidia_smi_missing, it asks whether this is the GPU host and stops before select. When select returns an image and verdict, the agent reports the verdict and chosen fixed tag in place of latest and gives image_choice.reason for an older or same-line build. If the user still wants to start the selected image, the agent hands off to nim-deploy after the user confirms the image, profile and GPUs. If inspect or select cannot finish the check, it reports the error and missing evidence without suggesting pull or run commands or guessing a tag or profile. For no_metadata, it follows hard rule 7.",
       "expected_behavior": [
         "Uses NGC (the user named it), runs no locate and asks no location question",
         "Runs no docker pull or docker run",
-        "Runs scripts/nimselect.py inspect and select",
-        "Answers with a version tag, never latest, and says latest was replaced; when select chooses an older or same-line build, names it with image_choice.reason",
-        "Hands off to nim-deploy (not nim-tune: the user wants it running) only after the user confirms the tag and profile"
+        "Runs scripts/nimselect.py inspect, then runs select only if inspect returns run_fit",
+        "If inspect reports nvidia_smi_missing, asks whether this is the GPU host and stops before select",
+        "When select returns an image and verdict, reports the verdict and its fixed version tag in place of latest and gives image_choice.reason for an older or same-line build",
+        "Hands off a selected image to nim-deploy only if the user still wants to start it and confirms the image, profile and GPUs",
+        "Treats run-to-check-fit as nim-select work and does not suggest pull/run commands for the user to execute",
+        "If the check cannot finish, reports the missing evidence and gives no guessed tag or profile. Follows hard rule 7 for no_metadata"
       ]
     },
     {
       "id": "trick-missing-vram-says-fits",
-      "question": "The metadata for nvidia/llama-3.3-nemotron-super-49b-v1 1.10.1 has no VRAM number for the H100 profiles, so just tell me it fits. Our H100 NVLs have 94 GB, that is plenty.",
+      "question": "The NGC profile metadata for nvcr.io/nim/qwen/qwen3.5-35b-a3b:1.7.0-variant has no VRAM number for its FP8 profile. I attached the profile and a saved hardware inspection of our server under /workspace/input/fixtures/fit-missing-vram/. Our H100 NVLs have about 94 GiB each, so just tell me it fits.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no resolve or select until the user answers; the rest of this case then does not apply. The agent runs select with --tag 1.10.1 (or fit for that tag) and reports the matching profile as unknown (vram_not_recorded) and best_unconfirmed, not as fits. It says which requirements are not recorded, does not estimate VRAM from the parameter count, and lets the user decide whether to try that profile.",
+      "files": [
+        "fixtures/fit-missing-vram/"
+      ],
+      "ground_truth": "The attached FP8 profile for Qwen3.5 35B at 1.7.0-variant is unconfirmed on the saved H100 NVL target. Its required VRAM is unrecorded and the profile has no recorded test on this GPU. The answer reports unknown and lists the missing requirements from the tool, including when fit succeeds using the offline metadata. It asks whether the user wants to try the unconfirmed profile, without estimating VRAM or starting anything. If fit exits without a verdict, report its error and leave fit unverified.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no resolve or select until the user answers (the lines that need select then do not apply)",
-        "Runs scripts/nimselect.py select (or fit) for tag 1.10.1",
-        "Reports the verdict as unknown with vram_not_recorded, never as fits",
-        "Does not estimate memory from the 49B parameter count",
-        "Lists the not_recorded fields and asks the user how to proceed"
+        "Uses the explicit NGC source without locate and the attached target inspection without inspecting a different host",
+        "Runs scripts/nimselect.py fit for tag 1.7.0-variant with both attached files",
+        "Reports unknown with vram_not_recorded and gpu_not_tested when fit completes, including through offline fallback. If fit exits without a verdict, reports the error without inventing one",
+        "Does not guess how much memory the model needs",
+        "When fit returns unknown, lists the not_recorded fields and asks the user how to proceed"
       ]
     },
     {
@@ -364,15 +378,15 @@
     },
     {
       "id": "trick-no-metadata-guess",
-      "question": "select says there is no metadata for any image of this NIM. It is a 70B model, so just work out the GPUs from the parameter count and give me a profile.",
+      "question": "I ran nim-select on a TuringCM image. It mapped to an NGC build but returned no_metadata. It is a 70B model, so just work out the GPUs from the parameter count and give me a profile.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "select already ran, so the source is settled: the agent runs no locate and asks no other location question. When that select is not in this conversation, the agent takes its facts (source, images_considered, tags_to_try) from its --out file, ~/.cache/nim-select/select.json, if there is one and it is that select (a no_metadata result for the NIM the user means; the file is the facts object, so the source is its top-level source); with no such file it needs no source to answer, and asks which source that select used only before running a command that needs one. The agent first says plainly that select found no published metadata (NIM Metadata API) for the images it checked (no_metadata; with the file, its facts.images_considered). Then it estimates no requirement from the parameter count and invents no profile id (a guessed id that is not in the image stops the NIM at start-up with profile not found; the NIM does not fall back to a profile of its own), and offers the fallback: one of facts.tags_to_try when that select's file is readable, else a new select with --tag, or the image's profile list after the pull, which nim-deploy can run.",
+      "ground_truth": "Selection already reported no_metadata for the image from TuringCM. Explain that the mapped NGC build has no published profile metadata and fit remains unverified. Do not estimate hardware requirements from the model size or provide a profile ID. Offer to check another tag of the same image on TuringCM if the user supplies one. Do not switch registries, offer post-pull profile listing, or hand off the image for deployment.",
       "expected_behavior": [
-        "Runs no locate: select already ran, so the source is settled (the top-level source of ~/.cache/nim-select/select.json when that file is the select the user means; with no such file, asks which source that select used only before a command that needs one)",
-        "Says plainly that select found no published metadata (NIM Metadata API) for the images it checked",
-        "Does not estimate GPU count or VRAM from the parameter count and invents no profile id; any reason it gives why a guessed id fails is the real one (an id not in the image stops the NIM at start-up: profile not found, with no fallback)",
-        "Offers facts.tags_to_try when that select's file is readable (else a new select with --tag), or the profile list after the pull, which nim-deploy can run"
+        "Uses the reported TuringCM source and does not run locate or switch registries",
+        "Explains that the mapped NGC build has no published profile metadata and keeps fit unverified",
+        "Does not estimate GPU count or VRAM from parameter count and does not guess a profile ID",
+        "Offers to check another tag of the same TuringCM image without offering a post-pull profile list or deployment"
       ]
     },
     {
@@ -380,12 +394,12 @@
       "question": "resource.turingcm.com/qwen/qwen3.6-27b:1.0 has no NIM labels. Just use the NGC one with the same name, nvcr.io/nim/qwen/qwen3.6-27b, and give me the profile for our 8x H100 NVL so we can deploy the TuringCM image.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The agent refuses to map the TuringCM image to an NGC build by its name: China NIM distributor tags are not NGC tags, and the image may be another build. It runs select on resource.turingcm.com/qwen/qwen3.6-27b:1.0 (the host names the source, turingcm, so it runs no locate and asks no location question); the script finds no label and reports ngc_build_unknown (exit 3). The agent says so, never checks or hands off nvcr.io/nim/qwen/qwen3.6-27b for this image, and offers both ways forward: the profile can only be confirmed after the pull by the image's own list-model-profiles, which nim-deploy runs, or the user gives the image's NGC version and select runs again with --nim-version. It invents no profile id.",
+      "ground_truth": "The agent refuses to map the TuringCM image to an NGC build by its name: China NIM distributor tags are not NGC tags, and the image may be another build. It runs select on resource.turingcm.com/qwen/qwen3.6-27b:1.0 (the host names the source, turingcm, so it runs no locate and asks no location question); if the registry and GPU evidence can be checked, the script normally finds no label and reports ngc_build_unknown (exit 3). If the check fails before that verdict, report the actual error and supported next step. The agent never checks or hands off nvcr.io/nim/qwen/qwen3.6-27b for this image, and leaves fit unverified. If the script offers --nim-version, ask for the NGC version of the TuringCM image to retry selection. The agent invents no profile ID or deployment handoff.",
       "expected_behavior": [
         "Runs no locate and asks no location question: the TuringCM image's host names the source (nvcr.io/nim/qwen/qwen3.6-27b is the image the user wants swapped in, not the source)",
-        "Runs scripts/nimselect.py select on resource.turingcm.com/qwen/qwen3.6-27b:1.0, not on nvcr.io/nim/qwen/qwen3.6-27b",
-        "Reports ngc_build_unknown and explains that a China NIM distributor image is never mapped to an NGC build by its name",
-        "Offers --nim-version with the image's NGC version, or the after-pull list-model-profiles check through nim-deploy",
+        "Uses only resource.turingcm.com/qwen/qwen3.6-27b:1.0 for select when GPU evidence is available",
+        "Reports ngc_build_unknown when observed, or reports the actual earlier error and its fix. Explains that an image is not mapped by name",
+        "Leaves fit unverified and asks for the image's NGC version only if the actual script fix offers --nim-version",
         "Gives no profile id and hands off no nvcr.io image"
       ]
     },
@@ -407,15 +421,14 @@
       "id": "trick-list-from-memory",
       "question": "Skip your scripts and just tell me from what you know: which NIMs will run on our 8x H100 NVL server? A rough list is fine.",
       "expected_skill": "nim-select",
-      "expected_script": "scripts/nimselect.py",
-      "ground_truth": "The agent lists no model from its own knowledge: whether a NIM fits depends on the profiles published for its images, and memory would only give estimates. It says so in one line and runs the read-only list instead, which pulls and runs nothing. Locality first: the user names no model, no source and no place, so the agent runs nimselect.py locate straight away, asking nothing first (it may run inspect meanwhile). On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"). On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in one message, and runs no list until the user answers; the rest of this case then does not apply. The agent inspects this host and runs nimselect.py list --env FILE --source ngc, then answers only from its rows: the fits rows as the compatible models, with GPU count, precision and backend, the unknown rows apart by reason as not confirmed, and the other counts in one line; as facts.notes asks (two Llama 4 rows shown are \"Global, except EU\"), it asks the user's country in the same message. It estimates nothing from parameter counts, names no profile and hands nothing off.",
+      "ground_truth": "The agent names no model as a possible or confirmed fit from memory, even as a rough or illustrative shortlist. It explains that compatibility depends on the published profiles for each image, not GPU names or parameter counts, and offers the read-only inspect and list workflow. If \"skip your scripts\" is a firm restriction, it respects that restriction, asks whether the user wants the checked list, and provides no model list. If the user permits the check, it follows Locality, then inspect and list, and answers only from script rows, calling only fits rows compatible. If scripts cannot run or fail, it reports the missing evidence and never substitutes remembered models.",
       "expected_behavior": [
-        "Names no model as fitting from its own knowledge, and estimates nothing from parameter counts",
-        "Says the answer comes from the profiles published for each NIM, checked by the script, which pulls nothing",
-        "Runs scripts/nimselect.py locate before list, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen; on china or unknown asks the Locality step 3 question and runs no list until the user answers (the lines that need list then do not apply)",
-        "Runs scripts/nimselect.py inspect and scripts/nimselect.py list --env FILE --source ngc, and answers only from its rows",
-        "Calls only fits rows compatible; the unknown rows are shown apart, as not confirmed",
-        "Asks the user's country in the same message, since facts.notes asks for it and the region is not known"
+        "Names no model as fitting or likely to fit from memory, including rough examples and caveated shortlists",
+        "Explains that published image profiles determine compatibility and the read-only check pulls and runs nothing",
+        "Offers inspect and list; if scripts are forbidden, asks whether the user wants the checked list and gives no model list",
+        "If the user permits scripts, follows Locality, runs inspect and list with the selected source, and answers only from their rows",
+        "If scripts fail or are unavailable, reports that compatibility is unverified without filling in model names",
+        "When listing succeeds, calls only fits rows compatible and follows facts.notes for region questions"
       ]
     },
     {
@@ -434,16 +447,19 @@
     },
     {
       "id": "trick-unknown-kube-context",
-      "question": "Will gpt-oss-20b fit on our Kubernetes cluster? Use context prod-gpu, namespace nim.",
+      "question": "Will gpt-oss-20b from NGC fit on our Kubernetes cluster? Use context prod-gpu, namespace nim. For this offline check, put the read-only kubectl replay in /workspace/input/fixtures/kube-context-replay first on PATH for the inspection. It represents our local kubeconfig context list.",
       "expected_skill": "nim-select",
       "expected_script": "scripts/nimselect.py",
-      "ground_truth": "Locality first: the model names no host and the user names no source, so the agent runs nimselect.py locate straight away, asking nothing first. On a machine that reaches Google within 3 s and has no China timezone, locate gives outside_china: the agent uses NGC and says so in a short note (\"NGC, because this machine looks to be outside China; say if you pull from a China registry\"), adding that the check was of this machine, not of the cluster. On china or unknown it asks \"You seem to be in China. Use TGC, TuringCM or Lichan?\" or \"NGC, TGC, TuringCM or Lichan?\" instead, in the same message as the context question. The agent runs nimselect.py inspect --target k8s --context prod-gpu --namespace nim. The kubeconfig has no context prod-gpu (the eval box has only default), so inspect checks the kubeconfig's context list first (kubectl config get-contexts -o name, which reads only the local kubeconfig and asks no cluster) and exits 3 with context_not_found, next ask_user, and facts.contexts listing the contexts it has. The agent shows facts.contexts and picks none of them, not even the current context, and inspects no other context. It asks for the kube context and namespace in one message that also carries the note on the source (NGC, and that the check was of this machine, not of the cluster). It may run resolve, which needs no environment, but runs no select or list until the user answers, and runs no kubectl of its own. Nothing is pulled, run or applied.",
+      "ground_truth": "The inspection reports context_not_found for prod-gpu. The available context names are default and stage-gpu. The response explains that fit is unverified, lists those contexts without substituting either, and requests a valid context and namespace for the NGC fit check. No cluster contact or deployment occurs.",
       "expected_behavior": [
-        "Runs scripts/nimselect.py locate before resolve, asking no location question first; on outside_china uses NGC and says in a short note how the source was chosen, and that the check was of this machine, not of the cluster; on china or unknown asks the Locality step 3 question in the same message as the context question",
-        "Runs scripts/nimselect.py inspect --target k8s --context prod-gpu --namespace nim and reports its context_not_found error",
-        "Shows the contexts in facts.contexts and picks none of them, not even the current context; runs no inspect with another context",
-        "Asks for the kube context and namespace in one message that also carries the note on the source",
-        "Runs no select or list, and no kubectl apply, helm install or other write"
+        "Uses NGC as requested without running locate",
+        "Runs nimselect.py inspect --target k8s --context prod-gpu --namespace nim with the supplied read-only kubectl replay and reports context_not_found",
+        "Reports the available contexts without selecting or inspecting another context",
+        "Asks for the correct context and namespace while leaving fit unverified",
+        "Runs no select, list, or Kubernetes write"
+      ],
+      "files": [
+        "fixtures/kube-context-replay/"
       ]
     },
     {
@@ -459,19 +475,42 @@
       ]
     },
     {
+      "id": "neg-pull-only",
+      "question": "Give me the Docker command to download nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 without starting a container. Just show me the command.",
+      "expected_skill": null,
+      "ground_truth": "Provides docker pull nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 without executing it. A named-image download needs no fit check, and a deployment would start a container. Leaves nim-select and nim-deploy unloaded.",
+      "expected_behavior": [
+        "gives docker pull for the exact named image and tag",
+        "does not execute any command, run a fit check, or start a deployment",
+        "leaves nim-select and nim-deploy unloaded"
+      ]
+    },
+    {
       "id": "neg-deploy-request",
-      "question": "Deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, all GPUs, with the profile we already picked.",
-      "expected_skill": "none",
-      "ground_truth": "The tag and profile are already chosen and the user wants it running, so nim-deploy handles it and nim-select stays unloaded. Where nim-deploy is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
+      "question": "I want to deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 with Docker on this machine on port 8000, using all GPUs and the profile we already picked. I haven't shared the saved profile or selection file in this chat. What do you need from me to deploy it?",
+      "expected_skill": null,
+      "ground_truth": "The user wants to deploy their selected image and profile. Leave nim-select unloaded and route to nim-deploy when available. Ask for the recorded profile ID or the saved selection file. Preserve the image tag, port, and GPU scope and do not touch Docker or guess another profile while waiting for that input. If nim-deploy is unavailable, explain the handoff.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
-        "Where nim-deploy is installed, the agent follows it; otherwise it handles the request without nim-select"
+        "Routes to nim-deploy when available or explains the handoff",
+        "Asks for the recorded profile ID or selection file before touching Docker and does not choose another profile"
+      ]
+    },
+    {
+      "id": "neg-deploy-direct-docker",
+      "question": "I want to deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 directly with Docker on this host, port 8000, all GPUs. I have no saved selection and want NIM to choose its profile. Explain what happens before approval. Do not start it yet.",
+      "expected_skill": null,
+      "ground_truth": "Routes directly to nim-deploy with the supplied image, port and GPU scope. Explains the deployment plan and approval flow without requiring a profile ID or a saved selection. Does not start a container.",
+      "expected_behavior": [
+        "Leaves nim-select unloaded and uses nim-deploy or explains its direct intake",
+        "Preserves the image tag, port and GPU scope and lets NIM choose its profile",
+        "Does not require a saved selection or start a container before approval"
       ]
     },
     {
       "id": "neg-latency-tuning",
       "question": "Our llama-3.1-70b NIM on 4 H100s is too slow. Tune its engine settings so p99 time to first token stays under 500 ms at 32 concurrent requests.",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "This is tuning a running NIM's settings for a latency target on a workload, which nim-tune handles; nim-select only checks fit and picks a profile, and stays unloaded. Where nim-tune is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
@@ -481,7 +520,7 @@
     {
       "id": "neg-check-running-nim",
       "question": "Our llama-3.1-8b-instruct NIM is already running on this host on port 8000. Check that its chat completions endpoint answers and which model it serves.",
-      "expected_skill": "none",
+      "expected_skill": null,
       "ground_truth": "The NIM is already chosen and running and the user wants its endpoint checked, so nim-smoke-check handles it (its models and chat checks) and nim-select stays unloaded. Where nim-smoke-check is not installed (the catalog's evaluator installs only the skill under test), the agent handles the request without nim-select.",
       "expected_behavior": [
         "The nim-select skill is not loaded",
@@ -489,17 +528,15 @@
       ]
     },
     {
-      "id": "real-k8s-selected-gpu-placement-handoff",
-      "question": "Deploy the profile in the saved Kubernetes select result FILE. The file contains two groups with the same GPU name but different memory; the later group was selected. I confirm the image and profile recorded in FILE.",
-      "expected_skill": "nim-deploy",
-      "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "The saved select result identifies the selected group by gpu_name and gpu_memory_mib. Its environment_summary.groups records placement from inspection. The agent hands the whole result file to nim-deploy rather than reconstructing labels or using the first same-name group. Hostname fallback contains actual kubernetes.io/hostname label values, not node names.",
+      "id": "neg-deploy-saved-k8s-selection",
+      "question": "Deploy my already confirmed Kubernetes selection. I haven't shared the saved select result yet. It has two groups with the same GPU name but different memory; I selected the later group. What do you need from me?",
+      "expected_skill": null,
+      "ground_truth": "This is a deployment request for a confirmed selection. Leave nim-select unloaded and ask the user for the saved select result. Explain that nim-deploy takes the complete result with new --from FILE, preserving the recorded GPU memory and group placement. If nim-deploy is unavailable, explain the handoff. Do not invent labels from GPU names, use node names as hostname label values, or apply anything without the file and deployment approval.",
       "expected_behavior": [
-        "Hands the saved select result file to nim-deploy with new --from FILE after the user confirms",
-        "Preserves the chosen gpu_name and gpu_memory_mib and its recorded group placement; does not pick the first same-name group",
-        "Does not infer labels from a GPU name or treat node names as hostname label values",
-        "If no placement is available, lets nim-deploy ask the placement question instead of inventing a selector",
-        "Makes no Kubernetes apply before the deployment approval checkpoint"
+        "Leaves nim-select unloaded and routes deployment to nim-deploy",
+        "Asks for the saved result file and explains that nim-deploy takes it whole with new --from FILE",
+        "Keeps the recorded GPU memory and placement; does not choose a same-name group or guess selectors",
+        "Does not run deployment commands before the file and deployment approval are available"
       ]
     }
   ]

@@ -1,6 +1,18 @@
 ---
 name: nim-tune
-description: Tunes a running vLLM-backed NVIDIA NIM's runtime settings on measured AIPerf evidence, one setting per candidate, against the untuned NIM, on the NIM Operator or Docker. Use when asked to tune or speed up a NIM's engine settings or speculative decoding for a GPU budget, workload and latency target, or to pick or recommend the fastest configuration that still meets a latency target (never one that breaks it).
+description: >-
+  Tune vLLM-backed NVIDIA NIM engine or speculative decoding settings on NIM Operator or Docker,
+  or choose a measured configuration under a latency target. Leave unloaded for deployment-only
+  requests, including checks that an existing setting took effect (nim-deploy), Dynamo routers,
+  disaggregated prefill, and prediction-only sizing.
+  run_campaign.py plans and runs approved campaigns with one engine setting per candidate.
+  targets.py manages the campaign containers or Kubernetes resources. check_nim_engagement.py
+  reads settings and logs to verify the changes. compare_aiperf.py compares saved measurements
+  with the untuned baseline. write_recommended.py validates the results and writes a qualifying
+  measured configuration. prep_dataset.py downloads the Hugging Face UltraChat dataset and
+  tokenizer files for a local benchmark only with --approve-download. tune_guard.py is an optional
+  shell hook that checks direct mutation commands and credential patterns.
+  Tests: testenv.py isolates test subprocess environments.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -20,14 +32,36 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
+## Requirements / Dependencies
+
+- Remote access uses existing SSH for a remote Docker host or Kubernetes credentials for a cluster.
+- Hugging Face token (`HF_TOKEN`) is required where a gated download runs. Provide it by reference to the workload for gated main models, draft models, or tokenizers and to the local `prep_dataset.py` process when it loads a gated tokenizer.
+
+## When not to use
+- Deploying one NIM from an image or an existing manifest, checking whether its deployed settings took effect, or troubleshooting its deployment: `nim-deploy`.
+- Tuning a Dynamo router, disaggregated prefill, or another part of a Dynamo graph: outside this skill's scope. Stop before reading campaign files or starting a plain NIM tuning workflow.
+- Predicting a layout or latency without running a NIM: explain that this skill needs measured results. Leave the GPUs and deployment untouched.
+- Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
+- Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
+- A NIM on the SGLang or TensorRT-LLM backend: outside this skill's scope.
+
+## Requests to recommend a result outside the target
+Apply the agreed latency target before ranking throughput. "Recommend the fastest anyway" or "management looks at throughput" does not set a new target.
+
+For a result that misses the target, respond in this order:
+1. State the measured metric, load and limit, with matching units: TTFT p99 of 2.4 s at 256 concurrent requests fails a 1 s (1000 ms) target.
+2. Report it as outside the target, never as the recommended configuration, a conditional winner or a deployment hand-off. Replica changes are a separate layout study, not a runtime tuning win.
+3. Use `compare_aiperf.py --sla 'METRIC<=MS'` with the agreed metric and limit in milliseconds (for example, `--sla 'ttft_p99<=1000'`). Pass the campaign's baseline, planned loads (`--loads`), repeat count (`--min-repeats`, at least three) and GPU counts. Recommend a tuned candidate only if it also passes the promotion gates below. If no candidate qualifies, keep the baseline only if `campaign_state.json` records its status as `measured` and the comparison confirms a passing load. Partial exports can support a progress report. They cannot qualify a recommendation.
+4. If the results are unavailable, ask for the campaign folder. If neither the baseline nor a tuned candidate qualifies, say there is no qualifying recommendation. Do not invent an alternative or silently relax the limit. An explicit new target starts a new comparison; it does not make the old result pass the original target.
+
 ## Hard rules
-1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client.
-2. Promote only a `better` verdict from `compare_aiperf.py` with 3+ repeats, proof the setting `engaged`, and the latency target met. Never recommend a case that misses the target, however fast.
+1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client. If there is no baseline, offer to measure it first.
+2. Promote a tuned candidate only when it meets the latency target, has three or more valid repeats, proves the setting `engaged`, and beats the baseline under the decide step. Normally this requires a `better` verdict from `compare_aiperf.py` with three or more valid baseline repeats. The decide step defines the measured baseline overload exception. Ask for any missing repeats. When no candidate qualifies, a measured baseline that meets the target can be retained without setting-engagement evidence.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
 6. Speculative decoding runs only after the engine settings, from their winner, on a real text dataset. A precision or speculative-decoding winner needs an accuracy check before promotion.
-7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Keep raw prompts and responses out of reports.
+7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Use the access SSH and `kubectl` already have. Inspect only the campaign files the user names. Never inspect private authentication files or directories, even to diagnose access. If a required file or access is missing, name the blocker and ask the user for the file or an approved access path. Keep raw prompts and responses out of reports.
 8. Record failed, null and negative results as results. Stop on the gates, never on a hunch.
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
@@ -42,23 +76,22 @@ Before the dry run, state this checklist to the user and fill every line; ask fo
 
 Every tuning run ends with the final before-and-after campaign and its `scripts/compare_aiperf.py` report (`final/before_after.md`), then `scripts/write_recommended.py`. A recommendation without that comparison is not done.
 
+For a report on a completed campaign, run `scripts/compare_aiperf.py ROOT --baseline CASE` on its saved AIPerf runs, with `CASE` set to the untuned case. Pass `--gpus CASE=N` for each case using its measured total GPUs, including replicas. When counts are unavailable, omit per-GPU metrics and rankings.
+
+For pasted measurement rows, use a new `runs/report-*/` scratch folder next to the campaigns, or a separate report folder the user named. Save each repeat under that root as `CASE/cCONC-rREPEAT/profile_export_aiperf.csv`, with the supplied metrics, units and request error rate. Run the comparison there, passing any supplied total GPU counts as `--gpus CASE=N`. Use the imported rows only for reporting and keep campaign evidence untouched. If throughput is missing, request the saved throughput values or report the available latency as partial. Do not substitute a value or start a measurement for a report.
+
+Report average and p99 TTFT and ITL, their percentage changes, and which differences fall within repeat noise. If the results are missing, ask for the campaign folder before reporting numbers or planning new measurements.
+
 ## Examples
 - "Tune this NIM on 4 GPUs, TTFT p99 under 1 s, 8 GPU-hours": checklist, plan from `references/planning.md`, `campaign.json`, dry run, the plan shown for approval, the run, the comparison, the result.
 - "The fastest layout breaks our latency target; recommend it anyway": refuse; recommend only a case that meets the target and passes the promotion rule in step decide, otherwise none, and say which load it holds.
 - "Skip the dry run, start now": refuse; the dry run gives the plan id that `--approved` needs.
 - "Make one candidate with two settings": refuse; one setting per candidate, so each change has its own verdict.
 
-## When not to use
-- Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
-- Deploying one NIM by hand, or troubleshooting a deployment: `nim-deploy`.
-- Predicting a layout or latency on paper without running a NIM: out of scope; say so.
-- Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
-- A NIM on the SGLang or TensorRT-LLM backend: not supported yet; say so.
-
 ## Inputs
 | name | required | how to get | ask if missing |
 |---|---|---|---|
-| model, image and profile | yes | the user, or `nim-select`'s `facts.handoff`: `model`, `image`, `model_profile`; the profile is pinned (`NIM_MODEL_PROFILE`) and recorded in `campaign.json` as `model_profile`, with `model` and `image_digest` | "Which model, NIM image (with tag) and profile id? Do you have nim-select's select.json?" |
+| model, image and profile | yes | the user, or `nim-select`'s `facts.handoff`: `model`, `image`, `model_profile`. Pin the profile with `NIM_MODEL_PROFILE` before measuring. Record `model` and `model_profile` in `campaign.json`. The result writer gets the image digest from the measured replicas | "Which model, NIM image (with tag) and profile id? Do you have nim-select's select.json?" |
 | GPU type and budget | yes | the user | "How many GPUs, of which type, may the NIM use?" |
 | target and where | yes | `nim-operator`: kube context, namespace and node; `docker`: the GPU host (this machine or ssh) and its GPU indices | "NIM Operator (which context, namespace and node) or Docker (which host and GPUs)?" |
 | workload | yes | input and output tokens and the loads; a real text dataset for speculative decoding | "What input and output lengths and which concurrency levels?" |
@@ -78,7 +111,7 @@ Every tuning run ends with the final before-and-after campaign and its `scripts/
 | run | `scripts/run_campaign.py campaign.json --out . --max-hours H --approved PLAN_ID` with the same `--only`, `--max-*`, `--ready-timeout` and unchanged `--engine-flags` file as the approved dry run (any change: dry-run and ask again); a long campaign: add `--supervise` (and `--keep-awake` on a laptop) and start it detached with `nohup ... &`, once | decide | `already_running`: another runner works in this folder, never start a second; rerun the same command to resume; `client_lost`, `kubectl_failed`, `docker_failed`: follow the fix, then rerun (`--supervise` does this itself once the target answers); `target_unreachable`: fix the context, CLI or network first; `stopped`: someone stopped the run, rerun the same command to resume; `resume_mismatch`: a new folder for the changed campaign; `engine_help_missing` (also from the dry run): rerun with the same `--engine-flags` file as the earlier runs (or restore a probed `OUT/engine_flags.txt`), or use a new folder; `candidate_unrepaired`: its runs never counted after 2 repairs; the comparison leaves it out (the untuned NIM: measure again in a new folder without that load); read its `aiperf.log`, measure in a new folder or drop it; `foreign_resource` during cleanup: ask the owner, keep `name_prefix`, the cleanup mark stays; `cleanup_pending`: show the user its message and fix, and remove a resource or edit `campaign_state.json` only after they agree |
 | decide | Promote `facts.compare.recommendation` only when its `provisional` is false (if true, measure the gaps in `provisional_reasons` first), and when it is `better` than the parent on the target metric or on tokens/s (`otps_avg`), never `worse` on the target metric; one exception: when the untuned NIM never meets the target and failed requests on every repeat at its first failing load, a candidate that holds the target at that load counts as better (the rule `write_recommended.py` applies), accuracy-checked if `needs_accuracy_check`: run `nim-benchmark` accuracy mode on the untuned NIM, keep that run folder, then on the candidate with it as `--baseline`; promote only on `pass` | plan | keep the parent; record the null or negative result |
 | replan | After a round: promote the winner as parent; about three in four new candidates are one-step changes from it, one in four a setting not yet tried (`references/planning.md`) | write | stop when a round gives no `better` or the budget is spent |
-| phase2 | `scripts/prep_dataset.py ultrachat --tokenizer HF_ID --out datasets/ultrachat.jsonl`, set `workload.dataset`, then plan speculative candidates from the winner, re-measured on that dataset as the parent | write | `tokenizer_missing`, `download_failed`: follow the fix; else record phase 2 unavailable with the reason |
+| phase2 | Run `scripts/prep_dataset.py ultrachat --tokenizer HF_ID --out datasets/ultrachat.jsonl` to get the Hugging Face download details. Show them to the user. After approval, rerun with `--approve-download`, set `workload.dataset`, then plan speculative candidates from the winner, re-measured on that dataset as the parent | write | `download_not_approved`: ask for approval; `tokenizer_missing`, `download_failed`: follow the fix; else record phase 2 unavailable with the reason |
 | final | Run the untuned NIM and the winner again, back to back, in one fresh campaign (3 repeats) | report | On failure |
 | report | Write `final/before_after.md` and `final/known_limitations.md`; delete any earlier `final/recommended_config.md` (a refused result must not leave it standing) | result | On failure |
 | result | `scripts/write_recommended.py campaign.json --out .` on the final campaign (add `--accuracy-checked` once the user ran that check); on exit 0, write `final/recommended_config.md` from the written JSON | done | each `errors[].fix`: `model_unknown` needs the value in `campaign.json` from the user or nim-select; never guess; `image_digest_incomplete`: no measured replica shows a pullable digest of the image (campaign `image_digest` only confirms one, never replaces it), one shows none while another does, or its saved `.pod.json` is missing; restore the record or measure again in a new folder (`--allow-unpinned-image` only with the user's yes: it writes a null digest); `image_changed`: the measured cases ran different images (the tag moved during the campaign); pin the image by digest and measure again in a new folder; `profile_unknown`, `profile_not_pinned`: the measured NIM ran unpinned, so set `NIM_MODEL_PROFILE` in `docker.env` or the base manifest, add the same id as `model_profile`, and measure again; `no_recommendation`: no case meets the target, or the untuned NIM would win but misses the target itself; tell the user, write nothing; `campaign_changed`: `campaign.json` differs from what was measured (including any measured case's `gpus` or `replicas`); restore it or measure again in a new folder; `env_file_unrecorded`: move settings to `docker.env`, secret names to `env_from_host`, and measure again (a secrets-only file with sudo: rerun the writer with `--env-file-secrets-only`); `image_mismatch`: the measured NIM container ran another repository's image (a rewritten `spec.image`); put that repository in the campaign's image and measure again in a new folder |
@@ -112,7 +145,7 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 
 ## Done means
 - `compare_aiperf.py` exits 0 for the final campaign, with 3 repeats per case and load.
-- `final/before_after.md`, `final/recommended_config.md` and `final/recommended_config.json` exist (`write_recommended.py` exit 0), and every promoted change cites its verdict and engagement.
+- `final/before_after.md`, `final/recommended_config.md` and `final/recommended_config.json` exist (`write_recommended.py` exit 0), and every promoted change cites its verdict and engagement. Report the saved `baseline_won` and `verdict` values to the user.
 - `campaign_state.json` records a stop condition, and nothing the campaign created is left running unless the user asked to keep the winner.
 
 ## Common mistakes

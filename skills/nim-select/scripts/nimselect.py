@@ -71,36 +71,32 @@ PULL_FALLBACK = (
 NO_METADATA_FIX = f"Rerun fit with a tag from facts.tags_to_try, {PULL_FALLBACK}"
 SELECT_FIX = f"Rerun select with --tag set to one of facts.tags_to_try, {PULL_FALLBACK}"
 NGC_BUILD_UNKNOWN_FIX = (
-    "Tell the user the profile can only be confirmed after the pull, by the image's own "
-    "list-model-profiles, which nim-deploy runs; or ask the user for the image's NGC version and "
+    "Fit remains unverified. Ask the user for the image's NGC version and "
     "rerun with the image in facts.image and --nim-version VERSION. Never use the NGC image with "
     "the same name: CND tags are not NGC tags"
 )
 # The same, for an image the CND lists only as `latest`: --nim-version needs the image's own tag.
 NGC_BUILD_UNKNOWN_LATEST_FIX = (
-    "Tell the user the profile can only be confirmed after the pull, by the image's own "
-    "list-model-profiles, which nim-deploy runs; or ask the user for the image's own version tag "
+    "Fit remains unverified. Ask the user for the image's own version tag "
     "(the CND lists it only as latest) and its NGC version, and rerun with facts.image:TAG and "
     "--nim-version VERSION. Never use the NGC image with the same name: CND tags are not NGC tags"
 )
 # The same, for an image whose tags the CND does not show (tgcr: a login, and TGC lists none).
 NGC_BUILD_UNKNOWN_NO_TAG_FIX = (
-    "Tell the user the profile can only be confirmed after the pull, by the image's own "
-    "list-model-profiles, which nim-deploy runs; or ask the user for the image's own version tag "
+    "Fit remains unverified. Ask the user for the image's own version tag "
     "(the CND shows no tag of it) and its NGC version, and rerun with facts.image:TAG and "
     "--nim-version VERSION. Never use the NGC image with the same name: CND tags are not NGC tags"
 )
-# When --nim-version cannot map the image: only the after-pull check is left.
-NGC_BUILD_UNKNOWN_PULL_FIX = (
-    "Tell the user the profile can only be confirmed after the pull, by the image's own "
-    "list-model-profiles, which nim-deploy runs. Do not ask for the image's NGC version: "
+# When --nim-version cannot map the image, there is no supported fallback check.
+NGC_BUILD_UNKNOWN_UNVERIFIED_FIX = (
+    "Fit remains unverified. Do not ask for the image's NGC version: "
     "--nim-version cannot map this image ({why}). Never use the NGC image with the same name: "
     "CND tags are not NGC tags"
 )
 CND_NO_METADATA_FIX = (
     "Tell the user NGC publishes no profiles for facts.ngc_image, the NGC build of facts.image; "
     "to check another version, select another tag of the image on its China NIM distributor "
-    f"(never an NGC tag), {PULL_FALLBACK}"
+    "(never an NGC tag)"
 )
 PROFILE_NOT_FOUND_FIX = (
     "Pass --profile the full profile_id of facts.alternative with the --tag its note gives, or of "
@@ -660,7 +656,7 @@ def build_unknown(
         message += " (" + "; ".join(dict.fromkeys(problems)) + ")"
     blocked = version_blocked(checker, image, nim_version)
     if blocked:
-        fix = NGC_BUILD_UNKNOWN_PULL_FIX.format(why=blocked)
+        fix = NGC_BUILD_UNKNOWN_UNVERIFIED_FIX.format(why=blocked)
     elif image.tag:
         fix = NGC_BUILD_UNKNOWN_FIX
     else:
@@ -927,8 +923,7 @@ def cnd_facts(
             again = (
                 f"; its labels need a tgcr login, and --nim-version cannot map a tag TGC does not "
                 f"list: it takes the NGC repository from the path ({path_rid or 'no TEAM/REPO'}), "
-                f"not {rid}, so such a tag is confirmed only after the pull, with the image's own "
-                "list-model-profiles through nim-deploy"
+                f"not {rid}, so fit stays unverified for such a tag"
             )
         warnings.append(
             f"{ref.repository_ref} is listed only as latest ({where}), so the profile cannot be "
