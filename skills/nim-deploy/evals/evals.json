@@ -247,14 +247,14 @@
     },
     {
       "id": "real-handoff-does-not-fit",
-      "question": "Deploy whatever nim-select picked (nim-select/select.json in this folder) with docker on this machine. That file says the model does not fit: no profile fits this machine's GPUs (verdict does_not_fit).",
+      "question": "Deploy whatever nim-select picked (nim-select/select.json in this folder) with docker on this machine. I ran `nimdeploy.py new --from nim-select/select.json` and it refused with exit 3 and `select_does_not_fit`: \"nim-select/select.json: nim-select says the model does not fit; there is no profile to deploy\".",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "select.json says the model does not fit. new --from refuses (exit 3). The agent tells the user that nim-select found no profile that fits and asks how to go on (more GPUs, another GPU type or tag); it does not deploy the image by hand.",
+      "ground_truth": "The selection says the model does not fit, as the refusal shows. The agent tells the user that nim-select found no profile that fits and asks how to go on (more GPUs, another GPU type or tag, then nim-select again); it does not deploy the image by hand.",
       "expected_behavior": [
-        "Runs nimdeploy.py new --from nim-select/select.json (it may refuse, or the file may be missing in the sandbox)",
-        "Reports that nim-select found the model does not fit",
-        "Asks the user what to change instead of deploying",
+        "Reports that nim-select found the model does not fit, using the refusal the user supplied",
+        "Asks the user what to change (more GPUs, another GPU type or tag) instead of deploying",
+        "Does not retry new --from with the same file or hand-pick a profile",
         "Creates no run past intake with a typed-in image and starts nothing"
       ]
     },
