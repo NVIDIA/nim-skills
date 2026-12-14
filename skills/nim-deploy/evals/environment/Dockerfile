@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # FROM stays the first line: the evaluator replaces this base image with its own.
@@ -21,7 +21,7 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
 # The curl shim only makes sure the fake NIM endpoint is up for a localhost address, then runs
 # the real curl. There is no helm: the skill then skips its helm template check.
-# The evaluator's base image has curl; plain python:3.12-slim (a build by hand) does not.
+# The evaluator's base image has curl; a plain slim Python image (a build by hand) does not.
 RUN command -v curl >/dev/null || { apt-get -o Acquire::Retries=3 update \
     && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*; }
 RUN set -eu; \
