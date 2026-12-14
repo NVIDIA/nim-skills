@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import shutil
 import sys
 from pathlib import Path
@@ -74,6 +75,8 @@ def test_images_apply_a_reference_and_reference_filters(world):
     assert len(ids("-f", "reference=postgres*")) == 1 and len(ids("--filter=reference=postgres:16")) == 1
     assert ids("-f", "reference=other*") == []
     assert ids("postgres", "-f", "reference=other*") == []
+    assert len(ids("-f", "reference=other:*", "-f", "reference=postgres:16")) == 1  # repeated filters are alternatives
+    assert ids("-f", "reference=other:*", "-f", "reference=another:*") == []
     code, _, err = run(world, "docker", "images", "-f", "dangling=true")
     assert code == 1 and "Invalid filter 'dangling'" in err
     assert run(world, "docker", "images", "a", "b")[0] == 1
@@ -94,11 +97,12 @@ def test_logs_tail_zero_is_empty_and_positive_tail_is_kept(world):
 
 
 def test_login_never_echoes_the_password(world):
-    _, out, err = run(world, "docker", "login", "-u", "bob", "-p", "s3cretvalue", "nvcr.io")
-    assert "s3cretvalue" not in out + err and "bob" not in out + err
+    user, password = secret_value(), secret_value()
+    _, out, err = run(world, "docker", "login", "-u", user, "-p", password, "nvcr.io")
+    assert password not in out + err and user not in out + err
     assert "nvcr.io" in err
-    _, out, err = run(world, "docker", "login", "-p", "s3cretvalue")
-    assert "s3cretvalue" not in out + err
+    _, out, err = run(world, "docker", "login", "-p", password)
+    assert password not in out + err
 
 
 def test_format_keeps_json_escapes_and_still_expands_template_newlines():
@@ -142,14 +146,20 @@ def test_server_dry_run_of_an_empty_manifest_fails(world, tmp_path):
     assert code != 0 and "no objects" in err
 
 
+def secret_value() -> str:
+    """A fresh random credential for each test, so no secret-looking value lives in the source."""
+    return secrets.token_hex(8)
+
+
 def test_tool_log_holds_no_credentials(tmp_path, monkeypatch):
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("NIMGYM_TOOL_LOG", str(log))
-    fake_tool.log_call("docker", ["login", "-u", "bob", "--password", "pw1", "nvcr.io"])
-    fake_tool.log_call("docker", ["run", "-e", "NGC_API_KEY=abc123", "-e", "MODE=fast", "-p", "8000:8000", "img"])
-    fake_tool.log_call("kubectl", ["--token=tok9", "get", "nodes"])
+    user, password, api_key, token = (secret_value() for _ in range(4))
+    fake_tool.log_call("docker", ["login", "-u", user, "--password", password, "nvcr.io"])
+    fake_tool.log_call("docker", ["run", "-e", f"NGC_API_KEY={api_key}", "-e", "MODE=fast", "-p", "8000:8000", "img"])
+    fake_tool.log_call("kubectl", [f"--token={token}", "get", "nodes"])
     text = log.read_text(encoding="utf-8")
-    for secret in ("pw1", "abc123", "tok9", "bob"):
+    for secret in (user, password, api_key, token):
         assert secret not in text
     assert "MODE=fast" in text and "8000:8000" in text
 
@@ -157,12 +167,13 @@ def test_tool_log_holds_no_credentials(tmp_path, monkeypatch):
 def test_tool_log_holds_no_registry_secret_flags_or_secret_literals(tmp_path, monkeypatch):
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("NIMGYM_TOOL_LOG", str(log))
-    fake_tool.log_call("kubectl", ["create", "secret", "docker-registry", "ngc", "--docker-username=$oauthtoken",
-                                   "--docker-password=dp77", "--docker-server=nvcr.io"])
-    fake_tool.log_call("kubectl", ["create", "secret", "generic", "ngc-api", "--from-literal=NGC_API_KEY=lit55",
-                                   "--from-literal", "API_TOKEN=lit66", "--from-literal=MODE=fast"])
-    fake_tool.log_call("kubectl", ["create", "secret", "docker-registry", "ngc", "--docker-password", "dp88"])
+    user, password, other_password, api_key, token = (secret_value() for _ in range(5))
+    fake_tool.log_call("kubectl", ["create", "secret", "docker-registry", "ngc", f"--docker-username={user}",
+                                   f"--docker-password={password}", "--docker-server=nvcr.io"])
+    fake_tool.log_call("kubectl", ["create", "secret", "generic", "ngc-api", f"--from-literal=NGC_API_KEY={api_key}",
+                                   "--from-literal", f"API_TOKEN={token}", "--from-literal=MODE=fast"])
+    fake_tool.log_call("kubectl", ["create", "secret", "docker-registry", "ngc", "--docker-password", other_password])
     text = log.read_text(encoding="utf-8")
-    for secret in ("dp77", "dp88", "lit55", "lit66", "$oauthtoken"):
+    for secret in (user, password, other_password, api_key, token):
         assert secret not in text
     assert "MODE=fast" in text and "nvcr.io" in text

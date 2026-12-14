@@ -695,14 +695,14 @@ def split_image_ref(ref: str) -> tuple[str, str]:
 
 
 def image_matches(ref: str, references: list[str], patterns: list[str]) -> bool:
-    """`docker images REPOSITORY[:TAG]` and `-f reference=PATTERN`: both must accept the image."""
+    """`docker images REPOSITORY[:TAG]` and `-f reference=PATTERN`: the argument and one of the patterns must accept the image (repeated reference filters are alternatives)."""
     repository, tag = split_image_ref(ref)
     for reference in references:
         wanted_repository, wanted_tag = split_image_ref(reference) if ":" in reference.rsplit("/", 1)[-1] else (reference, None)
         if repository != wanted_repository or (wanted_tag is not None and tag != wanted_tag):
             return False
-    return all(fnmatch.fnmatchcase(f"{repository}:{tag}", pattern) or fnmatch.fnmatchcase(repository, pattern)
-               for pattern in patterns)
+    return not patterns or any(fnmatch.fnmatchcase(f"{repository}:{tag}", pattern) or fnmatch.fnmatchcase(repository, pattern)
+                               for pattern in patterns)
 
 
 def docker_images(world: dict[str, Any], rest: list[str], fmt: str | None) -> Answer:
