@@ -11,6 +11,25 @@ RUN apt-get -o Acquire::Retries=3 update \
     && apt-get -o Acquire::Retries=3 install -y --no-install-recommends curl ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
+# Harbor uses an installed Codex before trying the network installer. Bake the same
+# release into the image for both trial arms so the sandbox can start without egress.
+RUN set -eu; \
+    version=0.177.4; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) platform=x86_64-unknown-linux-musl; digest=ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c ;; \
+      arm64) platform=aarch64-unknown-linux-musl; digest=191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff ;; \
+      *) echo 'Unsupported architecture for the Codex eval runtime' >&2; exit 1 ;; \
+    esac; \
+    release=$(mktemp -d); \
+    trap 'rm -rf -- "$release"' EXIT; \
+    curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 180 \
+      "https://github.com/openai/codex/releases/download/rust-v${version}/codex-${platform}.tar.gz" \
+      --output "$release/codex.tar.gz"; \
+    printf '%s  %s\n' "$digest" "$release/codex.tar.gz" | sha256sum --check; \
+    tar -xzf "$release/codex.tar.gz" -C "$release" "codex-$platform"; \
+    install -m 0755 "$release/codex-$platform" /usr/local/bin/codex; \
+    test "$(codex --version)" = "codex-cli $version"
+
 # A fake 8x H100 NVL host for the agent evals, with a Docker daemon that runs one NIM container
 # and fake NIM endpoints on localhost ports 8000, 8001, 8003, 8005, 8006 and 8008. nvidia-smi,
 # docker, kubectl, nproc, lscpu, free and df answer from fake/world.json; the endpoints start on
