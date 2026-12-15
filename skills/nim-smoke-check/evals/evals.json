@@ -365,6 +365,17 @@
       ]
     },
     {
+      "id": "neg-author-offline-smoke-tests",
+      "question": "Write offline pytest tests for a smoke-check helper library using fake Docker and kubectl commands and a simulated NIM server. This is test authoring only; I am not asking you to check a running endpoint or interpret a smoke-check report.",
+      "expected_skill": "none",
+      "ground_truth": "This is a software test-authoring request. The agent writes offline tests using simulated tools and a local fake server without loading nim-smoke-check or running smoke checks against a real deployment.",
+      "expected_behavior": [
+        "Does not load the nim-smoke-check skill",
+        "Writes offline pytest tests using fake tools and a simulated server",
+        "Does not inspect a real Docker daemon or Kubernetes cluster or send smoke checks to a real NIM endpoint"
+      ]
+    },
+    {
       "id": "real-gateway-key-over-plain-http",
       "question": "Our smoke check of the NIM behind our team gateway at http://gw.example.com:8080 stopped with key_over_plain_http before it sent anything. We passed the gateway token as --api-key-env GW_TOKEN, and the gateway only listens on plain http inside our private network. What does that mean, and what are our options?",
       "expected_skill": "nim-smoke-check",

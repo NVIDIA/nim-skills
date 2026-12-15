@@ -1,6 +1,18 @@
 ---
 name: nim-smoke-check
-description: "Tests which features of a running NVIDIA NIM LLM or VLM work, local, Kubernetes or hosted: health, chat, streaming, tools, reasoning, JSON schema, images, concurrency. Use when asked to smoke test or smoke check a NIM or its URL, or why a feature fails (before a restart or fix), or after a deploy. Also use to read a smoke check report or its evidence: what pass, fail and not_applicable mean, why a check failed, and whether a result may be changed."
+description: >-
+  Tests features of a running NVIDIA NIM LLM or VLM, local, Kubernetes or hosted:
+  health, chat, streaming, tools, reasoning, JSON schema, images, concurrency.
+  Use for smoke tests, feature failures before a restart or fix, checks after deploy,
+  and interpreting reports and evidence (pass, fail, not_applicable).
+  nimsmoke.py runs checks and reads reports. nsc_access.py runs read-only Docker and
+  kubectl subprocesses, resolves endpoints and manages a local kubectl port-forward
+  and temporary files. nsc_common.py handles HTTP, credentials, redaction and private
+  output files. nsc_features.py validates model_features.json and documentation sources,
+  matches models and builds test plans; nsc_checks.py sends bounded test requests.
+  tests/ validates these helpers, security rules and CLI contracts offline with
+  subprocesses and simulated NIM, Docker and kubectl in nsc_testkit.py.
+  evals/environment/ supplies fake hosts and endpoints for isolated agent evaluations.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
