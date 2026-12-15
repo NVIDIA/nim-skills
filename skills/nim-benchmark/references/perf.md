@@ -126,7 +126,8 @@ Python installation for the keyed profile.
 | `handoff_not_verified` | 3 | the deploy run did not pass its checks; finish nim-deploy's verify step first |
 | `handoff_mismatch` | 3 | `--endpoint` or `--model` disagrees with the `--from` file; ask the user which one they mean |
 | `handoff_endpoint_required` | 2 | `--from` with `--api-key-env` requires the trusted URL for that key in `--endpoint` |
-| `handoff_unreachable_from_pod` | 3 | a deployment on this machine (a port-forward, or a local Docker NIM on `localhost`) cannot be reached from a client pod; use `--client docker` or `local`, or drop `--from` and give the in-cluster Service URL |
+| `handoff_unreachable_from_pod` | 3 | a deployment on this machine (a port-forward, or a local Docker NIM on `localhost`) cannot be reached from a client pod; use `--client local`, or drop `--from` and give the in-cluster Service URL |
+| `docker_endpoint_unreachable` | 3 | Docker bridge networking cannot reach a host loopback address; use `--client local`, give a reachable endpoint, or ask the user to authorize `--allow-host-network` before planning |
 | `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable |
 | `not_approved` | 5 | run `--dry-run` again, show the plan, use the plan id the user approves |
 | `baseline_mismatch` | 5 | run the baseline again with this setup, or report without a verdict |

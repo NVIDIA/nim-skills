@@ -287,7 +287,8 @@ def client_argv(plan: dict[str, Any], line: str, out: Path, name: str) -> list[s
         return ["sh", "-c", f"cd {shlex.quote(str(out.resolve()))} && {line}"]
     if target == "kubernetes":
         return ["kubectl", "exec", "-n", plan["namespace"], plan["pod"], "--", "sh", "-c", line]
-    argv = ["docker", "run", "--rm", "--name", name, "--network", "host"]
+    argv = ["docker", "run", "--rm", "--name", name]
+    argv += ["--network", plan.get("docker_network", "bridge")]
     argv += ["-v", f"{out.resolve()}:/out", "-e", "HF_TOKEN"]
     pip = "pip"
     if plan["key_env"]:

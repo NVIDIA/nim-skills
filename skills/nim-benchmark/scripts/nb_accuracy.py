@@ -108,7 +108,8 @@ def build_plan(
 
 def gym_argv(plan: dict[str, Any], name: str, set_dir: Path, container: str) -> list[str]:
     """The docker command that runs one test set. The key is a reference, never a value."""
-    argv = ["docker", "run", "--rm", "--name", container, "--network", "host"]
+    argv = ["docker", "run", "--rm", "--name", container]
+    argv += ["--network", plan.get("docker_network", "bridge")]
     argv += ["-v", f"{set_dir.resolve()}:/out", "-e", "HF_TOKEN"]
     for variable in (plan["key_env"], plan.get("judge_key_env")):
         if variable:

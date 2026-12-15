@@ -140,7 +140,7 @@ def test_default_limits_run_every_item_except_mmlu_pro() -> None:
 def test_gym_command_is_exact_and_holds_no_secret(tmp_path: Path) -> None:
     plan = make_plan(key_env="MY_KEY")
     argv = nb_accuracy.gym_argv(plan, "mmlu_pro", tmp_path, "nm")
-    assert argv[:5] == ["docker", "run", "--rm", "--name", "nm"]
+    assert argv[:7] == ["docker", "run", "--rm", "--name", "nm", "--network", "bridge"]
     tail = argv[argv.index(IMAGE) :]
     assert tail[:4] == [IMAGE, "eval", "run", "--benchmark"]
     joined = " ".join(tail)

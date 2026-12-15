@@ -42,6 +42,11 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 7. This skill only measures. Never deploy, tune or change a NIM with it. Never let a model judge its own answers: the judge for vision sets is another model (`self_judging`).
 8. Pin what you run: AIPerf 0.13.0, and the NeMo Gym image by digest, never a tag like `latest`.
 
+Docker clients use bridge networking. For a host-only endpoint such as a loopback port-forward,
+use `--client local` in performance mode or an endpoint reachable from Docker. If the user
+explicitly authorizes sharing the host network, add `--allow-host-network` to the dry run. Show
+the network mode in the plan before asking for approval.
+
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`. Scripts print one JSON object; follow its `next` and each `errors[].fix`. Run them from any folder; `--out` names the run folder.
 
 ## When not to use

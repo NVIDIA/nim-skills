@@ -25,6 +25,10 @@ entrypoint is `gym`: build it once, or take your team's build, record its digest
 Docker is required (`docker_missing` otherwise). The endpoint key goes in as
 `+policy_api_key=${oc.env:NAME}`: a reference, never the value.
 
+The container uses Docker bridge networking. The model, baseline and judge endpoints must be
+reachable from that network. For a host-only endpoint, use a reachable URL or ask the user to
+authorize `--allow-host-network` before planning. The dry-run plan records the network mode.
+
 ## Vision-language models
 `--vlm` makes the default test sets the vision ones. Gym 0.7.0 has two that fit a single question
 and answer:
