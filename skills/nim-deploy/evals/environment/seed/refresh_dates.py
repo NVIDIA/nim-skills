@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Date the saved results at image build time, so the skill's seven-day age question never
-comes up. Run once by the Dockerfile from /workspace, then deleted."""
+comes up. Run once by the Dockerfile from the seed directory, then deleted."""
 
 import datetime
 import json

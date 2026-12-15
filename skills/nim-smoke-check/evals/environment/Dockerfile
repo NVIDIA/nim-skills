@@ -6,6 +6,11 @@ FROM python:3.12-slim
 # Upgrade the base image's pip before the builder scans and signs this image.
 RUN python3 -m pip install --no-cache-dir --no-deps --upgrade pip==26.2.2
 
+# Harbor needs both tools before starting Codex on the read-only sandbox.
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends curl ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
 # A fake 8x H100 NVL host for the agent evals, with a Docker daemon that runs one NIM container
 # and fake NIM endpoints on localhost ports 8000, 8001, 8003, 8005, 8006 and 8008. nvidia-smi,
 # docker, kubectl, nproc, lscpu, free and df answer from fake/world.json; the endpoints start on
@@ -24,12 +29,9 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
 # The curl shim only makes sure the fake NIM endpoints are up for a localhost address, then runs
 # the real curl.
-# The evaluator's base image has curl; plain python:3.12-slim (a build by hand) does not.
-RUN command -v curl >/dev/null || { apt-get -o Acquire::Retries=3 update \
-    && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*; }
 RUN set -eu; \
     py="$(command -v python3)"; \
-    curl_real="$(command -v curl)"; \
+    curl_real="/usr/bin/curl"; \
     for tool in nvidia-smi docker kubectl nproc lscpu free df; do \
       printf '#!/bin/sh\nexec %s -I /opt/nim-eval-fake/fake_tool.py %s "$@"\n' "$py" "$tool" \
         > "/usr/local/bin/$tool"; \

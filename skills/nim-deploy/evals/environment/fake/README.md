@@ -25,7 +25,9 @@ What the agent sees (world `nim-deploy-eval-host`, `world.json`, the single sour
 ## The project folder (`/workspace`, the working directory)
 
 `NIM_DEPLOY_HOME=/workspace/.nim-deploy` is set in the image, so runs are found wherever the agent
-starts. Seeds live in `../seed/workspace/` and are copied by the Dockerfile.
+starts. Seeds live in `../seed/workspace/`. The image stores a copy outside
+`/workspace` and seeds the workspace once at Bash startup, because Harbor mounts
+an empty volume there. The copy runs as the current user with private permissions.
 
 | Path | What | Used by |
 |---|---|---|

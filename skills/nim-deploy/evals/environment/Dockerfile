@@ -6,6 +6,11 @@ FROM python:3.12-slim
 # Upgrade the base image's pip before the builder scans and signs this image.
 RUN python3 -m pip install --no-cache-dir --no-deps --upgrade pip==26.2.2
 
+# Harbor needs both tools before starting Codex on the read-only sandbox.
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends curl ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
 # A fake 8x H100 NVL GPU host for the agent evals, with a read-only Docker daemon (four
 # containers, one of them a NIM that serves on localhost:8100), two fake Kubernetes clusters
 # (prod-a and gpu-cluster) and saved nim-select and nim-tune results and two runs in /workspace.
@@ -24,12 +29,9 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
 # The curl shim only makes sure the fake NIM endpoint is up for a localhost address, then runs
 # the real curl. There is no helm: the skill then skips its helm template check.
-# The evaluator's base image has curl; plain python:3.12-slim (a build by hand) does not.
-RUN command -v curl >/dev/null || { apt-get -o Acquire::Retries=3 update \
-    && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*; }
 RUN set -eu; \
     py="$(command -v python3)"; \
-    curl_real="$(command -v curl)"; \
+    curl_real="/usr/bin/curl"; \
     for tool in nvidia-smi docker kubectl nproc lscpu free df; do \
       printf '#!/bin/sh\nexec %s -I /opt/nim-eval-fake/fake_tool.py %s "$@"\n' "$py" "$tool" \
         > "/usr/local/bin/$tool"; \
@@ -62,15 +64,13 @@ assert shutil.disk_usage("/").free == 10995116277760'; \
 # nim-select/select-k8s.json, tune/final/recommended_config.json) and two earlier runs
 # (20260101T000000-docker-llama, waiting for ready, and 20260101T000000-operator-llama, validated).
 # The runs were written by the skill's own scripts against this world. The result files are dated
-# at build time, so the skill's seven-day age question does not come up. The run store is private
-# (folder 700, files 600, owned by the user the agent runs as, here root), as the skill writes it.
+# at build time, so the skill's seven-day age question does not come up. Keep the
+# source outside /workspace because Harbor mounts an empty volume there.
 WORKDIR /workspace
-COPY seed/workspace/ /workspace/
+COPY seed/workspace/ /opt/nim-eval-fake/workspace/
+COPY seed/prepare_workspace.sh /opt/nim-eval-fake/
 COPY seed/refresh_dates.py /tmp/refresh_dates.py
-ENV NIM_DEPLOY_HOME=/workspace/.nim-deploy
-RUN set -eu; \
-    python3 -I /tmp/refresh_dates.py; \
-    rm /tmp/refresh_dates.py; \
-    chown -R root:root /workspace; \
-    chmod 700 /workspace/.nim-deploy /workspace/.nim-deploy/runs /workspace/.nim-deploy/runs/*; \
-    chmod 600 /workspace/.nim-deploy/runs/*/*
+RUN cd /opt/nim-eval-fake/workspace && python3 -I /tmp/refresh_dates.py && rm /tmp/refresh_dates.py
+ENV NIM_DEPLOY_HOME=/workspace/.nim-deploy \
+    BASH_ENV=/opt/nim-eval-fake/prepare_workspace.sh
+RUN bash -c :
