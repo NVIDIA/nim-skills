@@ -27,8 +27,9 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 
 # One shim per tool in /usr/local/bin (an absolute PATH folder ahead of /usr/bin). Each runs the
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
-# The curl shim only makes sure the fake NIM endpoint is up for a localhost address, then runs
-# the real curl. There is no helm: the skill then skips its helm template check.
+# The curl shim starts the fake NIM for localhost requests. It also gives the downloads made
+# by Harbor's Node installer the same HTTP version as the top-level install script and bounds
+# their retries so a stalled transfer cannot consume the agent setup window. There is no helm.
 RUN set -eu; \
     py="$(command -v python3)"; \
     curl_real="/usr/bin/curl"; \
@@ -37,8 +38,11 @@ RUN set -eu; \
         > "/usr/local/bin/$tool"; \
       chmod 755 "/usr/local/bin/$tool"; \
     done; \
-    printf '#!/bin/sh\ncase "$*" in *localhost*|*127.0.0.1*) %s -I -c pass ;; esac\nexec %s "$@"\n' \
-      "$py" "$curl_real" > /usr/local/bin/curl; \
+    printf '%s\n' '#!/bin/sh' 'case "$*" in' \
+      '  *https://raw.githubusercontent.com/nvm-sh/nvm/*|*https://nodejs.org/dist/*)' \
+      '    set -- "$@" --http1.1 --connect-timeout 10 --max-time 75 --retry 2 --retry-all-errors --retry-max-time 180 ;;' \
+      "  *localhost*|*127.0.0.1*) $py -I -c pass ;;" \
+      'esac' "exec $curl_real \"\$@\"" > /usr/local/bin/curl; \
     chmod 755 /usr/local/bin/curl; \
     test "$(command -v nvidia-smi)" = /usr/local/bin/nvidia-smi; \
     nvidia-smi --query-gpu=index,name --format=csv,noheader | grep -q '^7, NVIDIA H100 NVL$'; \

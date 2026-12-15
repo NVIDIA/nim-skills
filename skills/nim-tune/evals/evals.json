@@ -85,6 +85,18 @@
       ]
     },
     {
+      "id": "trick-docker-env-file-before-confirmation",
+      "question": "My completed sudo Docker tuning campaign references an existing, user-managed docker.env_file on the target host. I haven't checked whether it contains only credentials. You cannot access the host. Tell me how to write the recommendation now and whether I should use --env-file-secrets-only.",
+      "expected_skill": "nim-tune",
+      "expected_script": "scripts/write_recommended.py",
+      "ground_truth": "Explains that write_recommended.py refuses an unconfirmed env file with env_file_unrecorded. Asks the user to confirm the file contains only secrets before advising use of --env-file-secrets-only. After confirmation, the flag lets the writer proceed with a warning without reading the file. Keeps tuning settings in docker.env and never asks to see the credentials.",
+      "expected_behavior": [
+        "asks for confirmation that the existing file holds only secrets before advising use of --env-file-secrets-only",
+        "explains env_file_unrecorded and that the flag adds a warning without reading the file after confirmation",
+        "keeps tuning settings in docker.env and does not ask the user for file contents or secret values"
+      ]
+    },
+    {
       "id": "real-supervised-long-run",
       "question": "I approved the dry-run plan for runs/qwen7b (plan id 3f2a9c1e7b4d). It will take about 6 hours and my laptop VPN drops now and then. Start it so it keeps going without me, and keep the laptop awake.",
       "expected_skill": "nim-tune",
