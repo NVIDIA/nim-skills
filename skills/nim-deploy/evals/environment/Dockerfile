@@ -63,14 +63,11 @@ assert shutil.disk_usage("/").free == 10995116277760'; \
 # The project folder. Saved results the cases name by path (nim-select/select.json,
 # nim-select/select-k8s.json, tune/final/recommended_config.json) and two earlier runs
 # (20260101T000000-docker-llama, waiting for ready, and 20260101T000000-operator-llama, validated).
-# The runs were written by the skill's own scripts against this world. The result files are dated
-# at build time, so the skill's seven-day age question does not come up. Keep the
+# The runs were written by the skill's own scripts against this world. Keep the
 # source outside /workspace because Harbor mounts an empty volume there.
 WORKDIR /workspace
 COPY seed/workspace/ /opt/nim-eval-fake/workspace/
-COPY seed/prepare_workspace.sh /opt/nim-eval-fake/
-COPY seed/refresh_dates.py /tmp/refresh_dates.py
-RUN cd /opt/nim-eval-fake/workspace && python3 -I /tmp/refresh_dates.py && rm /tmp/refresh_dates.py
+COPY seed/prepare_workspace.sh seed/refresh_dates.py /opt/nim-eval-fake/
 ENV NIM_DEPLOY_HOME=/workspace/.nim-deploy \
     BASH_ENV=/opt/nim-eval-fake/prepare_workspace.sh
 RUN bash -c :

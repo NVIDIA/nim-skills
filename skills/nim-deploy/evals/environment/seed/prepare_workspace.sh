@@ -11,6 +11,7 @@ if [[ ! -f /workspace/.nim-eval-seeded ]]; then
             staged=$(mktemp -d /workspace/.nim-eval-stage.XXXXXX) || exit 1
             trap 'rm -rf -- "$staged"' EXIT
             cp -R /opt/nim-eval-fake/workspace/. "$staged/" || exit 1
+            (cd "$staged" && python3 -I /opt/nim-eval-fake/refresh_dates.py) || exit 1
             # Link complete files on the same filesystem, never overwriting an
             # existing path. A retry can safely skip links already published.
             cp -Rln "$staged/." /workspace/ || exit 1

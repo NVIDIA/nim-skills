@@ -44,7 +44,7 @@ the artifact hashes in `state.json` recomputed (`tests/` checks them). `select-k
 real `nimselect.py inspect --target k8s` plus `fit` output on the `gpu-cluster` nodes, with a
 profile that needs 88 GB per GPU so only the second group fits. `select.json` is a real
 host-select result with its GPU ids moved to an idle GPU. The Dockerfile dates the three result
-files at build time (`../seed/refresh_dates.py`) so the skill's seven-day age question does not come up.
+files when seeding each fresh workspace (`../seed/refresh_dates.py`) so the skill's seven-day age question does not come up.
 
 ## Files
 

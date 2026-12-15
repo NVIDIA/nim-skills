@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Date the saved results at image build time, so the skill's seven-day age question never
-comes up. Run once by the Dockerfile from the seed directory, then deleted."""
+"""Date the staged results when preparing a fresh eval workspace."""
 
 import datetime
 import json
