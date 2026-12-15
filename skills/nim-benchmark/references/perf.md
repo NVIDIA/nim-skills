@@ -65,7 +65,7 @@ make a repeated image look fast.
 ## Where AIPerf runs
 | `--client` | what it does | needs |
 |---|---|---|
-| `docker` (default) | `docker run` of `--client-image` (default `python:3.12-slim`) with AIPerf 0.13.0 installed at start, on the host network, results in the run folder | Docker on this host; the endpoint reachable from it |
+| `docker` (default) | `docker run` of `--client-image` (default `python:3.12-slim`) with AIPerf 0.13.0 installed at start, on the Docker bridge network, results in the run folder | Docker on this host and an endpoint reachable from its bridge network. Ask before using `--allow-host-network` |
 | `local` | runs `aiperf` on this host | `pip install aiperf==0.13.0` |
 | `kubernetes` | `kubectl exec` into the pod you name with `--namespace` and `--pod`; AIPerf writes under `/tmp/nim-benchmark/<run folder hash>/` in the pod, so the baseline endpoint has its own folder; the script reads the export back | a running pod that has `aiperf` (and so `python3`); it never creates or deletes a pod |
 

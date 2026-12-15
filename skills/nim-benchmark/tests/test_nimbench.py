@@ -163,15 +163,16 @@ def test_host_network_requires_opt_in_and_its_own_approval(tmp_path, capsys, mak
 
 def test_malformed_ipv6_endpoint_returns_a_sanitized_plan_error(tmp_path):
     out = tmp_path / "run"
+    password = token_hex(12)
     finished = subprocess.run(
         [sys.executable, str(SCRIPTS / "nimbench.py"), *perf_args(
-            out, "--endpoint", "http://user:test-password@[", "--dry-run",
+            out, "--endpoint", f"http://user:{password}@[", "--dry-run",
         )],
         capture_output=True, text=True, check=False, timeout=10,
     )
     assert finished.returncode == 3
     assert json.loads(finished.stdout)["errors"][0]["code"] == "endpoint_unreachable"
-    assert "test-password" not in finished.stdout + finished.stderr
+    assert password not in finished.stdout + finished.stderr
     assert not out.exists()
 
 

@@ -151,6 +151,12 @@ def test_gym_command_is_exact_and_holds_no_secret(tmp_path: Path) -> None:
     assert argv[argv.index("-e", argv.index("HF_TOKEN") + 1) + 1] == "MY_KEY"
 
 
+@pytest.mark.parametrize("mode", ["bridge", "host"])
+def test_gym_uses_the_planned_docker_network(tmp_path: Path, mode: str) -> None:
+    argv = nb_accuracy.gym_argv(make_plan(docker_network=mode), "gsm8k", tmp_path, "nm")
+    assert argv[5:7] == ["--network", mode]
+
+
 def test_an_endpoint_without_a_key_gets_the_documented_placeholder(tmp_path: Path) -> None:
     argv = nb_accuracy.gym_argv(make_plan(), "gsm8k", tmp_path, "nm")
     assert "+policy_api_key=EMPTY" in argv and "--limit" not in argv

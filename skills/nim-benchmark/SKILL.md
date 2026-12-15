@@ -96,8 +96,9 @@ With `--api-key-env`, also give the trusted URL for that key with `--endpoint` b
 The endpoint base URL in the handoff must have no trailing `/v1`, credentials, query string, or fragment.
 Reports show the handoff used at intake. The serving instance can change while its URL and model stay the same.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
-`check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
-`--client docker` (host networking) or `--client local`. A client pod cannot reach it
+`check` runs from this machine by default. For `perf`, use `--client local`. For `accuracy` or
+Docker `perf` against that loopback address, ask the user to authorize sharing the host network
+before including `--allow-host-network` in the dry run. A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
 `--endpoint` and the file's served model name with `--model`. `check` reports the deployment as
 `facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
