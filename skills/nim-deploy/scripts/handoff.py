@@ -789,7 +789,8 @@ def main(argv: list[str] | None = None) -> None:
     except HandoffError as exc:
         error = nd.error(exc.code, exc.message, exc.fix)
         nd.emit(False, "handoff", "ask_user", {}, [error], exc.exit_code)
-    nd.emit(True, "handoff", "done", {"target": plan.target, **plan.record})
+    else:
+        nd.emit(True, "handoff", "done", {"target": plan.target, **plan.record})
 
 
 if __name__ == "__main__":
