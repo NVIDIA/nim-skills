@@ -314,10 +314,17 @@ def pod_digests(
 
 
 def docker_digests(
-    c: dict[str, Any], out: Path, cid: str, replicas: list[str] | None = None
+    c: dict[str, Any], out: Path, cid: str, replicas: list[str] | None = None, *,
+    allow_sudo: bool = False,
 ) -> set[str]:
     """Resolve pullable digests only from the measured containers' immutable image IDs."""
-    target = targets.DockerTarget(c, out, lambda _: None)
+    if c["docker"].get("sudo") and not allow_sudo:
+        fail(
+            "docker_sudo_not_authorized",
+            "the measured image lookup requests Docker sudo",
+            "Ask the user to authorize sudo on the campaign host, then pass --allow-docker-sudo.",
+        )
+    target = targets.DockerTarget(c, out, lambda _: None, allow_sudo=allow_sudo)
     # one image ID can carry digests of several repositories; only the handoff's own counts
     want = repository(str(c["docker"]["image"]))
     per_replica: list[str | None] = []
@@ -507,6 +514,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="docker.env_file holds only secrets (no tuned settings): write the result with a "
         "warning that the file's contents are not recorded",
+    )
+    parser.add_argument(
+        "--allow-docker-sudo",
+        action="store_true",
+        help="authorize the read-only Docker image lookup to use non-interactive sudo",
     )
     parser.add_argument("--created-at", help="ISO 8601 time to record (default: now, UTC)")
     parser.add_argument("--dry-run", action="store_true", help="print the result, write nothing")
@@ -732,7 +744,7 @@ def main(argv: list[str] | None = None) -> None:
             "folder; a digest is pinned only when every measured replica shows it.",
         )
     measured_digests = (
-        docker_digests(c, out, chosen, list(engaged))
+        docker_digests(c, out, chosen, list(engaged), allow_sudo=args.allow_docker_sudo)
         if c["target"] == "docker"
         else pod_digests(out, chosen, image, list(engaged))
     )

@@ -64,6 +64,10 @@ For a result that misses the target, respond in this order:
 7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Use the access SSH and `kubectl` already have. Inspect only the campaign files the user names. Never inspect private authentication files or directories, even to diagnose access. If a required file or access is missing, name the blocker and ask the user for the file or an approved access path. Keep raw prompts and responses out of reports.
 8. Record failed, null and negative results as results. Stop on the gates, never on a hunch.
 
+For Docker, show the host and sudo setting from `facts.docker_access` in the dry-run plan.
+If the campaign requests sudo, ask the user before passing `--allow-docker-sudo`. Use the same
+option when running the approved plan.
+
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
 
 ## Instructions
