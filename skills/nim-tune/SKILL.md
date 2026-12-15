@@ -67,6 +67,9 @@ For a result that misses the target, respond in this order:
 For Docker, show the host and sudo setting from `facts.docker_access` in the dry-run plan.
 If the campaign requests sudo, ask the user before passing `--allow-docker-sudo`. Use the same
 option when running the approved plan.
+With sudo, pass any required credentials through a secrets-only `docker.env_file` and keep tuning
+settings in `docker.env`. When the user confirms the file holds only secrets, pass `--env-file-secrets-only` to
+`write_recommended.py`. The writer records a warning and leaves the file contents unread.
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`; `references/` is under it too. Run commands from the campaign folder `runs/RUN`, which holds `campaign.json` and all results; never from the skill folder. Scripts print one JSON object; follow its `next` and each `errors[].fix`.
 
