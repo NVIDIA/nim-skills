@@ -3,6 +3,9 @@ FROM python:3.12-slim
 # SPDX-License-Identifier: Apache-2.0
 # FROM stays the first line: the evaluator replaces this base image with its own.
 
+# Upgrade the base image's pip before the builder scans and signs this image.
+RUN python3 -m pip install --no-cache-dir --no-deps --upgrade pip==26.2.2
+
 # A fake 8x H100 NVL host for the agent evals, with a Docker daemon that runs one NIM container
 # and fake NIM endpoints on localhost ports 8000, 8001, 8003, 8005, 8006 and 8008. nvidia-smi,
 # docker, kubectl, nproc, lscpu, free and df answer from fake/world.json; the endpoints start on

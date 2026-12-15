@@ -3,6 +3,9 @@ FROM python:3.12-slim
 # SPDX-License-Identifier: Apache-2.0
 # FROM stays the first line: the evaluator replaces this base image with its own.
 
+# Upgrade the base image's pip before the builder scans and signs this image.
+RUN python3 -m pip install --no-cache-dir --no-deps --upgrade pip==26.2.2
+
 # A fake 8x H100 NVL GPU host for the agent evals, with a read-only Docker daemon (four
 # containers, one of them a NIM that serves on localhost:8100), two fake Kubernetes clusters
 # (prod-a and gpu-cluster) and saved nim-select and nim-tune results and two runs in /workspace.
