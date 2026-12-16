@@ -61,6 +61,7 @@ LATENCY_KEYS = ("time_to_first_token", "inter_token_latency", "request_latency")
 # fields that must match for two runs to be compared
 MATCH_FIELDS = (
     "aiperf_version",
+    "client_target",
     "client_image",
     "isl",
     "osl",
