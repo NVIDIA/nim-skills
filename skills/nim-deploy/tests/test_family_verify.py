@@ -429,6 +429,29 @@ def test_smoke_dry_run_from_a_run_stores_nothing(capsys: pytest.CaptureFixture[s
     assert "verify" not in nd.load_state("run1") and nd.load_state("run1")["state"] == "verify"
 
 
+def test_a_verified_family_run_publishes_the_endpoint_file_and_a_dry_run_leaves_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The endpoint file names the url that ready and smoke both checked, so a family smoke saves
+    that url like the chat smoke does; a later dry run sends nothing and leaves the run and the file."""
+    import nimdeploy
+
+    state_for(EMBED, "apply")
+    with fake_nim("embedding") as nim:
+        run(capsys, "ready", "--url", nim.url, "--run", "run1", "--timeout", "5")
+        run(capsys, "smoke", "--url", nim.url, "--run", "run1")
+        assert nd.load_state("run1")["verify"]["smoke"]["url"] == nim.url
+        with pytest.raises(SystemExit):
+            nimdeploy.main(["record", "run1", "--result", "ok"])
+        facts = json.loads(capsys.readouterr().out)["facts"]
+        data = json.loads(Path(facts["endpoint_file"]).read_text())
+        assert data["endpoint"] == nim.url and data["model"] == "org/Fake-Model" and data["result"] == "ok"
+        sent = len(nim.posts())
+        code, _, _ = run(capsys, "smoke", "--url", nim.url, "--run", "run1", "--dry-run")
+        assert code == 0 and len(nim.posts()) == sent
+    assert Path(facts["endpoint_file"]).is_file() and nd.load_state("run1")["state"] == "done"
+
+
 def test_smoke_dry_run_with_a_request_file_shows_key_names_only(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     sentence = "text that stays private"
     request = write_request(tmp_path, {"ligand": sentence})

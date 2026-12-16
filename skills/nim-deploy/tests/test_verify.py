@@ -868,7 +868,7 @@ def test_ambiguous_smoke_recheck_withdraws_earlier_handoff(
         path = Path(record_ok(capsys)["endpoint_file"])
         if pending:
             path = path.rename(path.with_name(nd.PENDING_ENDPOINT_FILE))
-        monkeypatch.setattr(verify, "served_ids", lambda _url: (200, ["a", "b"], ""))
+        monkeypatch.setattr(verify, "served_ids", lambda _url, **_kw: (200, ["a", "b"], ""))
         code, payload = run(capsys, "smoke", "--url", url, "--run", "run1")
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "model_ambiguous")
     assert not path.exists()

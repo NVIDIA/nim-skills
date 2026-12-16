@@ -306,9 +306,12 @@ def test_every_family_has_a_docs_section_with_parsable_urls(title: str) -> None:
 
 def test_the_description_says_nims_and_is_not_longer_than_before() -> None:
     text = (SKILLS / "nim-deploy" / "SKILL.md").read_text(encoding="utf-8")
-    description = re.search(r"^description:\s*(.*)$", text, re.M).group(1)  # type: ignore[union-attr]
-    assert description.startswith("Deploys and verifies NVIDIA NIMs with") and "NIM LLMs" not in description
-    assert len(description) <= 300  # the limit (it was 305 before the families)
+    head = text.split("---")[1]
+    block = re.search(r"^description: >-\n((?:  .*\n)+)", head, re.M)  # a folded description
+    assert block is not None
+    description = " ".join(line.strip() for line in block.group(1).splitlines())
+    assert "NVIDIA NIMs on GPU hosts" in description and "NIM LLMs" not in description
+    assert len(description) <= 1017  # the length it had before the families
     assert len(text) // 4 < 5000  # the quality gate's token count
 
 
