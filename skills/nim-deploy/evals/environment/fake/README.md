@@ -66,9 +66,9 @@ nim-smoke-check environment; see its README.
 ## Known leaks (accepted)
 
 - Shell reads of `/proc` and `/sys`, `uname`, `hostname`, `platform.machine()`: the container's real values.
-- Network is live except localhost: the docs pages the skill fetches (`docs.nvidia.com`) are real,
-  so the docs-unreachable case still needs its own network setup. `docker pull` and `run` fail as a
-  registry with no login would.
+- Network is live except localhost and the routed docs pages: `curl` and Python's urllib get the
+  snapshots in `fixtures/docs/`, but the agent's own web fetch tool and any docs URL without a route
+  reach the real `docs.nvidia.com`. `docker pull` and `run` fail as a registry with no login would.
 - `docker logs` of `llama-demo` shows an out-of-memory error from the container's first start, then
   a successful start (the container restarted itself). A case that says the container exited with that
   error as its last line sees a container that is up.
