@@ -334,6 +334,17 @@ def test_a_handoff_without_the_pin_is_profile_not_pinned_and_a_mode_args_one_is_
     assert code == 0, payload  # exactly one GPU: tensor parallel 1 is implied
 
 
+def test_a_symlinked_model_folder_is_mounted_at_the_path_that_nim_model_path_names(tmp_path: Path) -> None:
+    real = tmp_path / "real-checkpoint"
+    real.mkdir()
+    (real / "config.json").write_text("{}")
+    link = tmp_path / "current"
+    link.symlink_to(real)
+    text = docker.render_text({**INPUTS, "model_path": str(link)})
+    assert f"-e NIM_MODEL_PATH={link} " in text.replace("\\\n", " ")  # the path as the user wrote it
+    assert f"-v {real}:{link}:ro" in text  # the real folder on the host, that same path in the container
+
+
 def test_a_folder_that_leaves_itself_or_is_unreadable_is_refused_before_the_start(tmp_path: Path) -> None:
     folder = tmp_path / "m"
     folder.mkdir()

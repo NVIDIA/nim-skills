@@ -257,8 +257,9 @@ def mounts(inputs: dict[str, Any]) -> list[dict[str, str]]:
     """Every host folder the container mounts, one entry each: {host, container, mode, role}.
 
     The cache entry is first; its `host` is the input string as the user wrote it (`~/...` stays),
-    so the catalog goldens do not change. A model-free local source adds the `model` entry: the
-    REAL path of the folder (links resolved), mounted read-only at the same path. The renderer,
+    so the catalog goldens do not change. A model-free local source adds the `model` entry: its
+    `host` is the REAL path of the folder (links resolved) and its `container` is the path as the
+    user wrote it, the one NIM_MODEL_PATH names, mounted read-only. The renderer,
     the validation, the listing step and the approval summary all read this one function."""
     found = [
         {

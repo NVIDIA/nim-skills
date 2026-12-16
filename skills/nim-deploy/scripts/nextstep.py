@@ -315,8 +315,8 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
             if attempts.get("wait_ready", 0) < nd.visit_cap(state, "wait_ready"):  # a model-free run waits in chunks
                 return "wait_ready", script(f"verify.py ready --url {base} --run {run}")
             if previously_checked and ready.get("ready") is True:
-                smoke_model = (checks.get("smoke") or {}).get("model") or model
-                smoke_flag = f" --model {shlex.quote(str(smoke_model))}" if smoke_model else ""
+                smoke_model = (checks.get("smoke") or {}).get("model")
+                smoke_flag = f" --model {shlex.quote(str(smoke_model))}" if smoke_model else model_flag
                 return "verify", script(f"verify.py smoke --url {base}{smoke_flag} --run {run}")
             return "ask_user", ""
     return table.get(current, ("done", ""))
