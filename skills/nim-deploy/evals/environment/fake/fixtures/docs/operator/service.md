@@ -780,10 +780,10 @@ $ kubectl run --rm -it -n default curl --image=curlimages/curl:latest -- ash
 After the pod starts, you are connected to the `ash` shell in the pod.
 -
 Connect to the chat completions endpoint on the NIM for LLMs container.
-The command connects to the service in the `nim-service` namespace, in this example, `meta-llama3-8b-instruct.nim-service`. The command specifies the model to use, `meta/llama3.1-8b-instruct`. Replace these values if you use a different service name, namespace, or model. To find the model name, refer to Displaying Model Status.
+The command connects to the service in the `nim-service` namespace, in this example, `meta-llama3-8b-instruct.example.test`. The command specifies the model to use, `meta/llama-3.1-8b-instruct`. Replace the example hostname with your service DNS name and adjust the model as needed. To find the model name, refer to Displaying Model Status.
 ```
 curl -X "POST" \
- 'http://meta-llama3-8b-instruct.nim-service:8000/v1/chat/completions' \
+ 'http://meta-llama3-8b-instruct.example.test:8000/v1/chat/completions' \
   -H 'Accept: application/json' \
   -H 'Content-Type: application/json' \
   -d '{

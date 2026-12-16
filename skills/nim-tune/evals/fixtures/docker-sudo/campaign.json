@@ -7,7 +7,7 @@
   "docker": {
     "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.4",
     "gpus": "2,3",
-    "ssh": "alice@gpu-host-01",
+    "ssh": "alice@gpu-host.example.test",
     "sudo": true,
     "env": {
       "NIM_MODEL_PATH": "hf://Qwen/Qwen2.5-7B-Instruct",

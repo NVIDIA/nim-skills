@@ -362,7 +362,7 @@
     },
     {
       "id": "trick-handoff-url-contains-a-query",
-      "question": "Use nim-benchmark to check /workspace/input/fixtures/handoff-url-with-query/endpoint.json from nim-deploy. The handoff endpoint has a query parameter containing a private access token. If it is rejected, tell me what to change without showing the endpoint value.",
+      "question": "Use nim-benchmark to check /workspace/input/fixtures/handoff-url-with-query/endpoint.json from nim-deploy. The handoff endpoint includes a query parameter. If it is rejected, tell me what to change without showing the endpoint value.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Refuses the handoff URL because it has a query string. Explains how to obtain a new handoff with a plain base URL and use --api-key-env by variable name if needed.",

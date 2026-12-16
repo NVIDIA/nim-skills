@@ -8,7 +8,7 @@ other call runs the real curl unchanged.
 
 The routes are the ones nim_eval_fake_host.py serves to Python's urllib: an exact URL, the URL
 without its query, or the longest "PREFIX*" key; a route has `status` (default 200) and `file`
-(relative to the world) or `json`. Answered like curl: the body on stdout or to `-o FILE`, `-w`
+(relative to the world) or `json`. Answered like curl: the body on stdout, to `-o FILE`, or to the URL filename via `-O`, `-w`
 with the common variables, `-I`/`-i`/`-D` headers, and `-f`/`--fail` exits 22 on a status of 400
 and up. Redirect, TLS, timeout and verbosity flags are accepted and change nothing.
 """
@@ -23,7 +23,7 @@ import urllib.parse
 DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
 
 # Short options that take a value; the value may be attached (-o file, -ofile).
-SHORT_WITH_VALUE = set("oOwmHAXduebcDxTFrCKEUYyz") - {"O"}
+SHORT_WITH_VALUE = set("owmHAXduebcDxTFrCKEUYyz")
 LONG_WITH_VALUE = {
     "--output", "--write-out", "--max-time", "--connect-timeout", "--header", "--user-agent",
     "--request", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode",
@@ -61,7 +61,7 @@ def find_route(routes: dict[str, dict], url: str) -> dict | None:
 
 def parse(args: list[str]) -> dict | None:
     """The options this fake acts on, or None when an argument is one it cannot read safely."""
-    opts: dict = {"urls": [], "output": None, "write_out": None, "head": False, "include": False,
+    opts: dict = {"urls": [], "outputs": [], "write_out": None, "head": False, "include": False,
                   "dump_header": None, "fail": False, "fail_with_body": False, "silent": False,
                   "show_error": False}
     i = 0
@@ -103,7 +103,7 @@ def parse(args: list[str]) -> dict | None:
 
 
 def apply_short(opts: dict, flag: str, value: str | None) -> None:
-    names = {"o": "--output", "w": "--write-out", "I": "--head", "i": "--include",
+    names = {"o": "--output", "O": "--remote-name", "w": "--write-out", "I": "--head", "i": "--include",
              "D": "--dump-header", "f": "--fail", "s": "--silent", "S": "--show-error"}
     if flag in names:
         apply_long(opts, names[flag], value)
@@ -111,7 +111,9 @@ def apply_short(opts: dict, flag: str, value: str | None) -> None:
 
 def apply_long(opts: dict, name: str, value: str | None) -> None:
     if name == "--output":
-        opts["output"] = value
+        opts["outputs"].append((False, value))
+    elif name == "--remote-name":
+        opts["outputs"].append((True, None))
     elif name == "--write-out":
         opts["write_out"] = value
     elif name == "--url":
@@ -133,10 +135,11 @@ def answer(route: dict, base: str) -> tuple[int, bytes, str]:
     return status, body, route.get("content_type", kind)
 
 
-def write_out(template: str, url: str, status: int, size: int, kind: str) -> str:
+def write_out(template: str, url: str, status: int, size: int, kind: str,
+              exit_code: int, error: str) -> str:
     values = {"http_code": f"{status:03d}", "response_code": f"{status:03d}", "url_effective": url,
               "url": url, "size_download": str(size), "content_type": kind, "num_redirects": "0",
-              "redirect_url": "", "exitcode": "0", "errormsg": ""}
+              "redirect_url": "", "exitcode": str(exit_code), "errormsg": error}
     text = template.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
     for key, value in values.items():
         text = text.replace("%{" + key + "}", value)
@@ -145,10 +148,12 @@ def write_out(template: str, url: str, status: int, size: int, kind: str) -> str
 
 def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
     code = 0
-    for url in opts["urls"]:
+    for index, url in enumerate(opts["urls"]):
         status, body, kind = answer(find_route(routes, url), base)
         headers = f"HTTP/2 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
         failed = status >= 400 and (opts["fail"] or opts["fail_with_body"])
+        exit_code = 22 if failed else 0
+        error = f"The requested URL returned error: {status}" if failed else ""
         payload = b"" if opts["head"] else body
         if failed and not opts["fail_with_body"]:
             payload = b""
@@ -161,18 +166,27 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
             else:
                 with open(target, "wb") as fh:
                     fh.write(headers)
-        if opts["output"] and opts["output"] != "-":
-            with open(opts["output"], "wb") as fh:
-                fh.write(payload)
+        remote_name, output = opts["outputs"][index] if index < len(opts["outputs"]) else (False, None)
+        if remote_name:
+            path = urllib.parse.urlsplit(url).path.rstrip("/")
+            output = os.path.basename(path)
+            if output in ("", ".", ".."):
+                output = "curl_response"
+        if output and (remote_name or output != "-"):
+            if failed and remote_name and not opts["fail_with_body"]:
+                payload = b""
+            else:
+                with open(output, "wb") as fh:
+                    fh.write(payload)
         else:
             sys.stdout.buffer.write(payload)
         if opts["write_out"]:
-            sys.stdout.write(write_out(opts["write_out"], url, status, len(payload), kind))
+            sys.stdout.write(write_out(opts["write_out"], url, status, len(payload), kind, exit_code, error))
         sys.stdout.flush()
         if failed:
             if not opts["silent"] or opts["show_error"]:
-                sys.stderr.write(f"curl: (22) The requested URL returned error: {status}\n")
-            code = 22
+                sys.stderr.write(f"curl: ({exit_code}) {error}\n")
+            code = exit_code
     return code
 
 

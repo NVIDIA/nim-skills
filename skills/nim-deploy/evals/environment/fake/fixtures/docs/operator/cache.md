@@ -91,7 +91,7 @@ metadata:
 spec:
   source:
     dataStore:
-      endpoint: http://10.105.55.171:8000/v1/hf
+      endpoint: http://datastore.example.com:8000/v1/hf
       modelName: "llama-3.2-1b-xlam-run1" # default/llama-3-1b-instruct model must be present in NeMo DataStore
       namespace: xlam-tutorial-ns
       authSecret: hf-auth

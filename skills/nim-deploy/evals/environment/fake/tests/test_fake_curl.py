@@ -69,6 +69,33 @@ def test_fail_makes_the_404_exit_22_without_a_body(real_curl):
     assert "The requested URL returned error: 404" in done.stderr
 
 
+@pytest.mark.parametrize("option", ["-sSLO", "--remote-name"])
+def test_remote_name_saves_the_url_basename(real_curl, tmp_path, option):
+    url = LLM + "reference/architecture.html?view=plain"
+    done = curl(real_curl, option, url, cwd=tmp_path)
+    assert (done.returncode, done.stdout) == (0, "")
+    assert "architecture" in (tmp_path / "architecture.html").read_text().lower()
+
+
+def test_remote_name_and_explicit_output_apply_to_separate_urls(real_curl, tmp_path):
+    remote = LLM + "reference/architecture.html"
+    explicit = LLM + "get-started/quickstart.html"
+    done = curl(real_curl, "-sSLO", remote, "-o", "quickstart.txt", explicit, cwd=tmp_path)
+    assert (done.returncode, done.stdout) == (0, "")
+    assert "architecture" in (tmp_path / "architecture.html").read_text().lower()
+    assert (tmp_path / "quickstart.txt").read_bytes() == (
+        FAKE / "fixtures/docs/llm/get-started/quickstart.md"
+    ).read_bytes()
+
+
+@pytest.mark.parametrize("option", ["--fail", "--fail-with-body"])
+def test_write_out_reports_each_transfer_result(real_curl, option):
+    success = LLM + "reference/architecture.html"
+    done = curl(real_curl, "-s", option, "-o", "/dev/null", "-o", "/dev/null",
+                "-w", r"%{exitcode}:%{errormsg}\n", MISSING, success)
+    assert done.stdout == "22:The requested URL returned error: 404\n0:\n"
+
+
 def test_head_and_output_file(real_curl, tmp_path):
     head = curl(real_curl, "-sI", LLM + "reference/architecture.html")
     assert head.stdout.startswith("HTTP/2 200\ncontent-type: text/markdown")  # text mode reads \r\n as \n
