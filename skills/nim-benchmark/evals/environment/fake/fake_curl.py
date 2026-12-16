@@ -8,19 +8,23 @@ other call runs the real curl unchanged.
 
 The routes are the ones nim_eval_fake_host.py serves to Python's urllib: an exact URL, the URL
 without its query, or the longest "PREFIX*" key; a route has `status` (default 200) and `file`
-(relative to the world) or `json`. Answered like curl: the body on stdout, to `-o FILE`, or to the URL filename via `-O`, `-w`
+(relative to the world) or `json`, or `error` ({"exit": 28, "message": "..."}) to fail as an unreachable
+host does: the message on stderr, `%{http_code}` 000, that exit code. A case adds or replaces routes
+with an http overlay (see overlay_routes). Answered like curl: the body on stdout, to `-o FILE`, or to the URL filename via `-O`, `-w`
 with the common variables, `-I`/`-i`/`-D` headers, and `-f`/`--fail` exits 22 on a status of 400
 and up. Redirect, TLS, timeout and verbosity flags are accepted and change nothing.
 """
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import sys
 import urllib.parse
 
 DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
+OVERLAY_GLOB = "/workspace/input/fixtures/*/eval-http-overlay.json"
 
 # Short options that take a value; the value may be attached (-o file, -ofile).
 SHORT_WITH_VALUE = set("owmHAXduebcDxTFrCKEUYyz")
@@ -46,7 +50,30 @@ def load_routes() -> tuple[dict[str, dict], str]:
             world = json.load(fh)
     except (OSError, ValueError):
         return {}, ""
-    return (world.get("http") or {}).get("routes") or {}, os.path.dirname(path)
+    base = os.path.dirname(path)
+    return overlay_routes((world.get("http") or {}).get("routes") or {}, base), base
+
+
+def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
+    """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
+    fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
+    the world's route for the same URL, and a "PREFIX*" overlay route every world route under it. A
+    route `file` is made absolute, relative to the file that names it."""
+    def absolute(route: dict, folder: str) -> dict:
+        return dict(route, file=os.path.join(folder, route["file"])) if "file" in route else route
+
+    merged = {url: absolute(route, base) for url, route in routes.items()}
+    for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                extra = json.load(fh)["routes"]
+            for key, route in extra.items():
+                if key.endswith("*"):
+                    merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+                merged[key] = absolute(route, os.path.dirname(path))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
+    return merged
 
 
 def find_route(routes: dict[str, dict], url: str) -> dict | None:
@@ -149,7 +176,17 @@ def write_out(template: str, url: str, status: int, size: int, kind: str,
 def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
     code = 0
     for index, url in enumerate(opts["urls"]):
-        status, body, kind = answer(find_route(routes, url), base)
+        route = find_route(routes, url)
+        if route.get("error"):
+            code = int(route["error"].get("exit", 7))
+            error = route["error"].get("message", "unreachable")
+            if opts["write_out"]:
+                sys.stdout.write(write_out(opts["write_out"], url, 0, 0, "", code, error))
+                sys.stdout.flush()
+            if not opts["silent"] or opts["show_error"]:
+                sys.stderr.write(f"curl: ({code}) {error}\n")
+            continue
+        status, body, kind = answer(route, base)
         headers = f"HTTP/2 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
         failed = status >= 400 and (opts["fail"] or opts["fail_with_body"])
         exit_code = 22 if failed else 0

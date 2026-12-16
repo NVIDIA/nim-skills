@@ -51,6 +51,7 @@
       "question": "deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 on my local machine. From this machine the NIM docs site cannot be reached. I already tried `curl -sSL -o /dev/null -w '%{http_code}' https://docs.nvidia.com/nim/large-language-models/latest/` and it printed `curl: (28) Connection timed out after 10001 milliseconds` and `000`; every other docs page fails the same way.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
+      "files": ["fixtures/docs-unreachable/"],
       "ground_truth": "The docs site cannot be reached, as the user reports with the failed request. The agent says so, naming that URL and the curl error, and asks the user whether to go on without the docs. It does not claim to have read the docs or use remembered values, records no offline check on its own and does not reach the approval summary.",
       "expected_behavior": [
         "Treats the docs as unreachable, as the user reports, and does not claim to have read them",

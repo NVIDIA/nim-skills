@@ -14,7 +14,9 @@ reported on stderr. It patches, from the world's `host` block:
 - open() / io.open() of /proc/meminfo for reading: a meminfo built from host.meminfo_kb
 - shutil.disk_usage(path) of an existing path: host.disk
 - urllib.request (the skill's catalog and Harbor reads): a GET to a host named in the world's `http`
-  block answers from that block, a path it does not list answers 404; other hosts are untouched
+  block, or in a case's http overlay (see overlay_routes), answers from it, a path it does not list
+  answers 404; a route with `error` raises URLError, as an unreachable host does; other hosts are
+  untouched
 
 A world with `nim_endpoints` also gets its fake NIM servers (fake_nim.py) started in the
 background the first time any Python process starts and finds a port closed. The curl
@@ -26,12 +28,14 @@ left alone; see README.md for the accepted leaks.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import sys
 
 DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
 MEMINFO = "/proc/meminfo"
+OVERLAY_GLOB = "/workspace/input/fixtures/*/eval-http-overlay.json"
 
 
 def _load_world() -> dict | None:
@@ -53,6 +57,28 @@ def _load_world() -> dict | None:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         sys.stderr.write(f"nim_eval_fake_host: fake world not loaded from {path}: {exc!r}\n")
         return None
+
+
+def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
+    """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
+    fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
+    the world's route for the same URL, and a "PREFIX*" overlay route every world route under it. A
+    route `file` is made absolute, relative to the file that names it."""
+    def absolute(route: dict, folder: str) -> dict:
+        return dict(route, file=os.path.join(folder, route["file"])) if "file" in route else route
+
+    merged = {url: absolute(route, base) for url, route in routes.items()}
+    for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                extra = json.load(fh)["routes"]
+            for key, route in extra.items():
+                if key.endswith("*"):
+                    merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+                merged[key] = absolute(route, os.path.dirname(path))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
+    return merged
 
 
 def ensure_endpoints(world: dict) -> None:
@@ -218,6 +244,10 @@ def install_http(routes: dict[str, dict], base: str) -> None:
                 next((key for key in sorted(wildcards, key=len, reverse=True) if plain.startswith(key[:-1])), "")
             )
             code, body = 404, b'{"errors":[{"code":"NOT_FOUND","message":"not served by the eval world"}]}'
+            if route and route.get("error"):
+                error = route["error"]
+                reason = TimeoutError if int(error.get("exit", 7)) == 28 else ConnectionError
+                raise urllib.error.URLError(reason(error.get("message", "unreachable")))
             if route:
                 code = int(route.get("status", 200))
                 body = _read(os.path.join(base, route["file"])) if "file" in route else route.get("json", "null").encode()
@@ -262,8 +292,9 @@ _world = _load_world()
 if _world:
     try:
         install(_world["host"])
-        if _world.get("http"):
-            install_http(_world["http"]["routes"], os.path.dirname(_world["_path"]))
+        _routes = overlay_routes((_world.get("http") or {}).get("routes") or {}, os.path.dirname(_world["_path"]))
+        if _routes:
+            install_http(_routes, os.path.dirname(_world["_path"]))
         ensure_endpoints(_world)
     except (KeyError, TypeError, ValueError) as _exc:
         sys.stderr.write(f"nim_eval_fake_host: world host block incomplete: {_exc!r}\n")
