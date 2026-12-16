@@ -412,7 +412,8 @@ def docker_version(world: dict[str, Any]) -> dict[str, Any]:
 
 def go_template(template: str, value: Any) -> tuple[str | None, str]:
     """Render the part of Go's text/template that `--format` usually needs: `{{json .}}`,
-    `{{json .A.B}}` and `{{.A.B}}`. Returns (text, error)."""
+    `{{json .A.B}}`, `{{.A.B}}` and `{{index .A.B "key"}}` (a map key, such as an image label; a
+    missing key prints nothing, as Go's zero value). Returns (text, error)."""
 
     def lookup(path: str) -> Any:
         node = value
@@ -425,6 +426,11 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
         json_form = re.fullmatch(r"json\s+(\.[\w.]*)", inner)
         if json_form:
             return json.dumps(lookup(json_form.group(1)), separators=(",", ":"))
+        index_form = re.fullmatch(r'index\s+(\.[\w.]*)\s+"([^"]*)"', inner)
+        if index_form:
+            node = lookup(index_form.group(1))
+            found = node.get(index_form.group(2)) if isinstance(node, dict) else None
+            return "" if found is None else str(found)
         if re.fullmatch(r"\.[\w.]*", inner):
             node = lookup(inner)
             if node is None:
