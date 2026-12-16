@@ -128,9 +128,21 @@ Both targets use the same campaign runner: `"target": "nim-operator"` (default) 
 
 ### Measured baseline overload
 
-Use the recorded evidence from `compare_aiperf.py`. The exception applies when the untuned NIM never met the target, its first failing load is listed in `facts.overloaded`, and the candidate was measured within the target at that same load. For a configured load, every required baseline repeat must have recorded request failures. An SLA search point can end at its first request failure as described in [campaign results](references/campaign.md#running-on-a-shared-cluster).
+Check the output of `compare_aiperf.py`. Use this exception only when all three conditions hold.
 
-At a configured load, a mix of repeats with request failures and counted repeats that missed the target leaves the comparison provisional. A missing baseline run also leaves a gap unless the comparison has already recorded an overload at an SLA search point. Repeat the gaps before promoting any candidate. A complete set of counted runs that missed the target without request failures is a measured target miss and uses the ordinary promotion rule.
+1. The untuned NIM never met the target.
+2. `facts.overloaded` lists the untuned NIM at its first failing load.
+3. The candidate met the target at that same load.
+
+| Baseline evidence | What to do |
+|---|---|
+| Every required repeat at a configured load failed requests | Use the recorded overload to check the three conditions above |
+| A configured load has both request failures and counted repeats | Keep the recommendation provisional. Use `provisional_reasons` to see what to measure again before promoting a candidate |
+| A required repeat is missing | Measure the missing repeat before making a decision |
+| All required repeats counted but missed the latency target | Use the ordinary promotion rule |
+| An SLA search point ended at its first request failure | Use the overload only if the comparator recorded it in `facts.overloaded` |
+
+See [campaign results](references/campaign.md#running-on-a-shared-cluster) for the measurement rules.
 
 ## What run_campaign does
 - The untuned NIM first and alone; if it is not measured the campaign stops. Only fully measured candidates are compared. A rerun refuses (`resume_mismatch`) if a candidate or the workload changed since its results were measured.
