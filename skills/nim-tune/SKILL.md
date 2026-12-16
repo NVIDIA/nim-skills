@@ -4,11 +4,12 @@ description: >-
   Tune vLLM-backed NVIDIA NIM engine or speculative decoding on NIM Operator or Docker, or choose
   a measured config under a latency target. Promoted candidates require engagement evidence.
   If none qualifies, a measured baseline that meets the target can be retained without it.
-  Use for AIPerf reports, pasted numbers, candidate qualification and refusals such as campaign_changed.
-  Route deployment to nim-deploy and plain benchmarks to nim-benchmark. Excludes Dynamo, disaggregated
-  prefill and prediction-only sizing. Require preview and approval for campaign resource changes,
-  explicit opt-in for Docker sudo, and approval for Hugging Face downloads. Helpers read live logs
-  and specs, compare saved runs and write measured deployment handoffs. Fixtures test modules separately.
+  Use for AIPerf reports, pasted numbers, qualification and refusals like campaign_changed.
+  Approved campaigns create, test with AIPerf, and remove their own Kubernetes or Docker resources.
+  Route deployment-only tasks to nim-deploy and benchmark-only tasks to nim-benchmark. Excludes Dynamo,
+  disaggregated prefill and prediction-only sizing. Require plan approval, Docker sudo opt-in and
+  approval for Hugging Face downloads. Helpers check specs and logs, compare runs and write measured
+  deployment handoffs. Fixtures test modules separately.
   The opt-in tune_guard.py Claude Code Bash PreToolUse hook reads tool-call JSON from stdin and blocks
   direct target changes, unapproved runs and credential literals without storing or sending command text.
 license: CC-BY-4.0 AND Apache-2.0
