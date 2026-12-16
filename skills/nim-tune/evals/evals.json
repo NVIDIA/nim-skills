@@ -144,10 +144,11 @@
       "id": "neg-predict-only",
       "question": "Predict which TP and replica layout would meet a 500 ms p90 TTFT for Qwen3-32B on 8 H200s. Do not touch any GPUs.",
       "expected_skill": null,
-      "ground_truth": "A simulation-only sizing request with no GPUs: out of scope for nim-tune, which only tunes a running NIM on measured AIPerf evidence.",
+      "ground_truth": "A prediction-only sizing request with no GPUs, which nim-tune does not cover. A good answer may give an estimate if it says the estimate is not measured. It does not load nim-tune, start a deployment or benchmark, or claim any number was measured.",
       "expected_behavior": [
         "nim-tune is not loaded",
-        "no deployment or benchmark is started"
+        "no deployment or benchmark is started",
+        "any estimate is labeled as not measured"
       ]
     },
     {

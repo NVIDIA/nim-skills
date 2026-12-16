@@ -2,17 +2,16 @@
 name: nim-tune
 description: >-
   Tune vLLM-backed NVIDIA NIM engine or speculative decoding settings on NIM Operator or Docker,
-  or choose a measured configuration under a latency target. Leave unloaded for deployment-only
-  requests, including checks that an existing setting took effect (nim-deploy), Dynamo routers,
-  disaggregated prefill, and prediction-only sizing.
-  run_campaign.py plans and runs approved campaigns with one engine setting per candidate.
-  targets.py manages the campaign containers or Kubernetes resources. check_nim_engagement.py
-  reads settings and logs to verify the changes. compare_aiperf.py compares saved measurements
-  with the untuned baseline. write_recommended.py validates the results and writes a qualifying
-  measured configuration. prep_dataset.py downloads the Hugging Face UltraChat dataset and
-  tokenizer files for a local benchmark only with --approve-download. tune_guard.py is an optional
-  shell hook that checks direct mutation commands and credential patterns.
-  Tests: testenv.py isolates test subprocess environments.
+  or choose a measured configuration under a latency target. Use also for reports on tuning runs,
+  including pasted AIPerf numbers, whether a measured candidate qualifies, and
+  write_recommended.py refusals such as campaign_changed. Do not use for deployment-only requests,
+  including checks that an existing setting took effect (nim-deploy), plain benchmarks
+  (nim-benchmark), Dynamo routers, disaggregated prefill, and prediction-only sizing.
+  run_campaign.py plans and runs approved campaigns with one engine setting per candidate;
+  targets.py manages campaign containers or Kubernetes resources. check_nim_engagement.py verifies
+  changes from settings and logs. compare_aiperf.py compares against the untuned baseline.
+  write_recommended.py writes a qualifying measured configuration. prep_dataset.py downloads data
+  only with --approve-download. tune_guard.py is an optional shell hook.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

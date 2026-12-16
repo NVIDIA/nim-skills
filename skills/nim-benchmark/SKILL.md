@@ -1,18 +1,17 @@
 ---
 name: nim-benchmark
 description: >-
-  Measure a running text or vision-language NIM for speed with AIPerf or accuracy with
-  NeMo Gym, with an optional baseline and an approved plan ID. Use when asked to benchmark
-  a NIM, measure latency or throughput, or check accuracy. nimbench.py checks endpoints,
-  checks approvals, runs measurements and saves reports. --from checks a verified
-  nim-deploy endpoint.json, its URL and pod reachability. nb_perf.py runs AIPerf locally,
-  in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym.
-  nb_common.py probes model APIs and client tools, hashes plans and masks credentials.
-  nb_stats.py computes ranges and verdicts. nimbench.py imports nb_compare.py to compare
-  saved runs and format reports. When run directly, nb_compare.py requires --metrics and
-  emits the metric names as JSON. The optional bench_guard.py hook checks shell commands
-  for direct benchmark tool use and credential values. Offline tests use mocks, fake
-  subprocesses, local endpoint fixtures and saved JSON.
+  Measure a running text or vision-language NIM for speed with AIPerf or accuracy with NeMo Gym,
+  with an optional baseline and an approved plan ID. Use when asked to benchmark, load test, or
+  measure latency, throughput or accuracy, including a request to run aiperf directly, and to
+  read, compare or repair saved benchmark runs, plans, baselines or verdicts. Do not use for
+  tuning campaigns or tuning reports (nim-tune) or for deploying (nim-deploy). nimbench.py checks
+  endpoints and approvals, runs measurements and saves reports; --from checks a verified
+  nim-deploy endpoint.json. nb_perf.py runs AIPerf locally, in Docker or from a Kubernetes client
+  pod; nb_accuracy.py runs and scores NeMo Gym. nb_common.py probes model APIs, hashes plans and
+  masks credentials. nb_stats.py computes ranges and verdicts. nb_compare.py compares saved runs.
+  The optional bench_guard.py hook checks shell commands for direct benchmark tool use and
+  credential values.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
