@@ -43,7 +43,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 8. Never put a secret value in a command, file or run: pass names only. The guard hook (`references/hook.md`) blocks the must-never rules.
 9. A Kubernetes run from nim-select must carry placement for the selected GPU: the `node_selector` (or `node_hostnames`) that nim-select worked out from this cluster's nodes, any label key, unless the user explicitly answers the placement question with `placement=none` as described in `references/handoff.md`. Missing placement stays blocked by default; never a label you guess from a PCI id or a GPU name. Validation and approve both run `kubectl get nodes -l SELECTOR` on the run's own context: it must match at least one node and only the selected GPU's nodes. Show the `placement` block of the approval summary. If its `verification` is `unverified` (the nodes could not be listed), ask the user to explicitly confirm the labels in that summary, then use their approval token with `--confirm-placement` to record that confirmation; `confirm_handoff=yes` is not that confirmation. A skipped placement check cannot authorize approval. `node_hostnames` contains actual `kubernetes.io/hostname` label values, which may differ from node names. A selector enforces GPU placement; it does not confirm model fit or free capacity.
 
-`SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"` with the real folder; `references/` is under it too. Stay in the project root. For a new run, start with `scripts/nimdeploy.py new --target TARGET` and either `--from FILE` or `--set image=IMAGE`, as shown in the intake rows. For a known run, start with `scripts/nimdeploy.py status RUN`. Scripts print one JSON object; follow its `next`, `facts.next_command` and each `errors[].fix`.
+`SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"` with the real folder; `references/` is under it too. Stay in the project root. For a new run, start with `scripts/nimdeploy.py new --target TARGET` and either `--from FILE` or `--set image=IMAGE`. For a known run, start with `scripts/nimdeploy.py status RUN`. Scripts print one JSON object; follow its `next`, `facts.next_command` and each `errors[].fix`.
 
 ## When not to use
 - A question about NIM architecture, ports, profiles or env vars with nothing to deploy: answer it directly.
@@ -56,20 +56,20 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | name | required | how to get | ask if missing |
 |---|---|---|---|
 | target | yes | the user. "Local machine", "this machine" or "docker" means `docker`: do not ask. Else `helm` (nim-llm chart), or `nim-operator` (NIMCache + NIMService) | "Where should it run: this machine with Docker, Kubernetes with Helm, or Kubernetes with the NIM Operator?" |
-| image | yes | the user, with an explicit tag. A Hugging Face id or folder and no image: ask nim-select `model-free` for it, or ask "vLLM or SGLang model-free NIM?" and take the newest plain tag from nim-select `resolve`; never invent one | "Which image and tag?" |
-| model | only a model-free image or the nim CLI runner | Model-free image (name contains `model-free`): the source as `model_path` (`hf://org/model` or an absolute folder; `references/model-free.md`). A regular NIM image already contains its model: never ask, and never pull the image to look (the model-free listing step is the one exception); the scripts read its port metadata themselves, read-only | "Which model should it serve (for example hf://org/model)?" |
+| image | yes | the user, with an explicit tag. A Hugging Face id or folder and no image: ask nim-select `model-free` for it, or ask "vLLM or SGLang model-free NIM?" and take the newest plain tag from nim-select `resolve` | "Which image and tag?" |
+| model | only a model-free image or the nim CLI runner | Model-free image (name contains `model-free`): the source as `model_path` (`hf://org/model` or an absolute folder; `references/model-free.md`). A regular NIM image already contains its model: never ask, and never pull the image to look (the model-free listing step is the one exception) | "Which model should it serve (for example hf://org/model)?" |
 | name | yes | docker default: the image name without registry path, tag and digest (`llama-3.1-8b-instruct`). Kubernetes: the user | k8s only: "What should it be called?" |
 | container_port | docker | not asked: the scripts read the image metadata (read-only, no pull) and record where the port came from as `port_source`; an override variable or the docs-check can set it. Several ports in the image: ask which | "The image exposes several ports (list): which one is the API?" |
 | port | docker | default: the container port (the host port) | no: default |
 | gpus | yes | docker default `all` (model-free image: no default; ask which GPUs and which profile). Kubernetes: the user, a count | k8s only: "How many GPUs?" |
 | context, namespace | k8s targets | the user. `kubectl config get-contexts` lists choices; never pick one | "Which kube context and namespace?" |
 | ngc_secret | k8s targets | the user: name of the Secret that holds `NGC_API_KEY` | "What is the name of the NGC key Secret?" |
-| pass_hf_token | a gated or private Hugging Face model | the user says so: `yes`; the user exports `HF_TOKEN` themselves | "Is the Hugging Face model gated or private?" |
+| pass_hf_token, hf_token_secret | a gated or private Hugging Face model | the user says so. docker: `pass_hf_token=yes`; the user exports `HF_TOKEN` themselves. k8s targets: `hf_token_secret`, the name of the Secret that holds `HF_TOKEN`; never `pass_hf_token` | "Is the Hugging Face model gated or private?" |
 | token | approve | the user's reply to the summary | "Reply with the token to approve." |
 
 Docker defaults are recorded with source `default` and listed in `facts.defaulted`. If the user says "from the image", "default" or "you pick" for name, model or port, use the defaults and do not ask again. Show `port_source` and `run_basis` too: the port is evidence from the image, else the docs, else the documented default flagged "not verified".
 
-Other optional inputs are listed in `--help` of the renderer and in the references. Secret values are never inputs; the user exports `NGC_API_KEY` or `HF_TOKEN` themselves.
+Other optional inputs are listed in `--help` of the renderer and in the references. Secret values are never inputs; on Docker the user exports `NGC_API_KEY` or `HF_TOKEN` themselves.
 
 ## Steps
 | step | command | on success | on failure |
@@ -90,7 +90,7 @@ Other optional inputs are listed in `--help` of the renderer and in the referenc
 
 Before you ask the user to approve, check each item: render succeeded; `docs-check` is recorded for this image (or the user said yes to `--offline`); `validate.py` returned `facts.token`; you ran `approval-summary` and showed the token and every item listed in the approve step. Every run that has not been stopped or refused reaches this point, including after a user-approved `--offline` docs check (the summary then says DOCS NOT CHECKED): never stop at render or validate output. A guard denial, a declined docs check, a `run_approved` refusal of `docs-check` (the run is already approved: start a new run) or the 3-visit stop still ends the run and takes priority over this checkpoint. Other exit 5 results do not end it: `token_mismatch` means show the summary again, `secret_input` means ask for a Secret name, and a `run_approved` refusal of `set` follows the recovery in the next paragraph. Then stop and wait for the token.
 
-`status` is the resume point after context loss. A `set` that changes an input after render returns the run to render (render, validate, approve again). `set` is refused after approval (exit 5): start a new run, or go diagnose, render, validate, approve again.
+A `set` that changes an input after render returns the run to render (render, validate, approve again). `set` is refused after approval (exit 5): start a new run, or go diagnose, render, validate, approve again.
 
 ## On failure
 1. Read `errors[].code`, `message` and `fix`. Exit codes: 2 bad input, 3 precondition failed, 4 external tool or endpoint failed, 5 refused.
