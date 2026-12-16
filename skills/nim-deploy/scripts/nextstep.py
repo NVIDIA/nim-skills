@@ -306,13 +306,13 @@ def next_step(state: dict[str, Any]) -> tuple[str, str]:
         endpoint_file = nd.run_dir(run) / nd.ENDPOINT_FILE
         if not endpoint_file.is_file():
             attempts = state.get("attempts", {})
-            if any(attempts.get(step, 0) >= nd.MAX_VISITS for step in ("verify", "record", "done")):
+            if any(attempts.get(step, 0) >= nd.visit_cap(state, step) for step in ("verify", "record", "done")):
                 return "ask_user", ""
             checks = state.get("verify") or {}
             ready = checks.get("ready") or {}
             previously_checked = ready.get("url")
             base = shlex.quote(previously_checked or endpoint_url(state))
-            if attempts.get("wait_ready", 0) < nd.MAX_VISITS:
+            if attempts.get("wait_ready", 0) < nd.visit_cap(state, "wait_ready"):  # a model-free run waits in chunks
                 return "wait_ready", script(f"verify.py ready --url {base} --run {run}")
             if previously_checked and ready.get("ready") is True:
                 smoke_model = (checks.get("smoke") or {}).get("model") or model

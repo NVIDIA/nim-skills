@@ -584,9 +584,11 @@ def test_diagnose_to_wait_ready_on_a_catalog_run() -> None:
     assert "wait_ready" in nd.EDGES["diagnose"]
     state = make_run({**DOCKER_VALUES}, target="docker", state="diagnose")
     state["attempts"] = {"wait_ready": 2}
+    nd.save_state(state)  # a transition re-reads the saved run
     nd.transition(state, "wait_ready")
     assert state["state"] == "wait_ready" and state["attempts"]["wait_ready"] == 3
     state["state"] = "diagnose"
+    nd.save_state(state)
     with pytest.raises(ValueError, match="already had 3 visit"):
         nd.transition(state, "wait_ready")
     assert nd.visit_cap(state, "wait_ready") == 3
@@ -595,9 +597,11 @@ def test_diagnose_to_wait_ready_on_a_catalog_run() -> None:
 def test_a_model_free_run_may_wait_many_chunks() -> None:
     state = make_run({"image": FREE, "model_path": "hf://o/m", "gpus": "1"}, target="docker", state="diagnose")
     state["attempts"] = {"wait_ready": 29}
+    nd.save_state(state)  # a transition re-reads the saved run
     nd.transition(state, "wait_ready")
     assert state["attempts"]["wait_ready"] == 30
     state["state"] = "diagnose"
+    nd.save_state(state)
     with pytest.raises(ValueError):
         nd.transition(state, "wait_ready")
 

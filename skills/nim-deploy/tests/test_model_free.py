@@ -326,6 +326,8 @@ def test_a_handoff_without_the_pin_is_profile_not_pinned_and_a_mode_args_one_is_
     nd.save_state(state)
     code, payload = check(capsys)
     assert payload["errors"][0]["code"] == "profile_not_pinned"
+    state = nd.load_state("run1")  # a failed validate sent the run back to render: change the saved copy
+    state["state"] = "validate"
     state["handoff"]["profile"]["mode"] = "args"
     nd.save_state(state)
     code, payload = check(capsys)
