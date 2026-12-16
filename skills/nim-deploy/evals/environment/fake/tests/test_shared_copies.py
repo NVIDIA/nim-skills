@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The fake host is one tool kept in three skills (each skill folder must stand alone, and the eval
+"""The fake host is one tool kept in four skills (each skill folder must stand alone, and the eval
 image is built from that folder only). Edit it in one skill, copy it to the others, and this test
 shows any copy left behind. A skill installed on its own has no siblings, so the test skips."""
 
@@ -11,8 +11,8 @@ import pytest
 
 FAKE = Path(__file__).resolve().parents[1]
 SKILLS = FAKE.parents[3]
-SIBLINGS = ("nim-select", "nim-deploy", "nim-smoke-check")
-SHARED = ("fake_tool.py", "nim_eval_fake_host.py", "nim_eval_fake_host.pth", "fake_nim.py", "tests/test_shared_copies.py")
+SIBLINGS = ("nim-select", "nim-deploy", "nim-smoke-check", "nim-benchmark")
+SHARED = ("fake_tool.py", "nim_eval_fake_host.py", "nim_eval_fake_host.pth", "fake_nim.py", "fake_curl.py", "tests/test_shared_copies.py")
 
 
 @pytest.mark.parametrize("name", SHARED)
