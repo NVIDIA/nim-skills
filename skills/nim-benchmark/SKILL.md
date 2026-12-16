@@ -78,7 +78,9 @@ the network mode in the plan before asking for approval.
 | plan perf | `scripts/nimbench.py perf --endpoint URL --model NAME --tokenizer TOK --out runs/RUN --dry-run`; for a VLM add `--images-per-request N` | approve | fix each `errors[].fix` |
 | plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
 | approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs and how many runs; wait for yes | run | stop |
-| run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | report | On failure below |
+| run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | validate results | A client may still be running: confirm stop. Other failures: On failure below |
+| confirm stop | If a timed-out client may still be running, show the errors and ask the user before stopping the identified client | Resume only after the user confirms it stopped | Stop here. Start no more sets, baseline, comparison, or retry |
+| validate results | Use only the repeats and test sets the script counted after export or score validation. Keep incomplete loads and failed sets out of verdicts | report | Report valid results and list what is incomplete |
 | compare | `scripts/nimbench.py compare runs/RUN --baseline runs/OLD` for two finished folders | report | `baseline_mismatch`: rule 6 |
 | report | Read `runs/RUN/report.md`; show the numbers, the ranges and each verdict | done | On failure below |
 
@@ -91,9 +93,11 @@ After nim-deploy, give `--from FILE` (its `facts.endpoint_file`) in place of `--
 a nim-deploy `endpoint.json` (`bad_handoff`) from a verified run (`handoff_not_verified`), and a
 flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means.
 With `--api-key-env`, also give the trusted URL for that key with `--endpoint` before any probe
-(`handoff_endpoint_required`). Get that URL from the user or a trusted configuration.
+(`handoff_endpoint_required`). Get that URL from the user or an endpoint mapping they already
+approved for that key. If the mapping is missing or unclear, ask the user before a probe.
 The endpoint base URL in the handoff must have no trailing `/v1`, credentials, query string, or fragment.
-Reports show the handoff used at intake. The serving instance can change while its URL and model stay the same.
+Reports show the handoff used at intake. That identifies the deployment recorded at intake.
+It cannot prove the same instance served every request.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
 `check` runs from this machine by default. For `perf`, use `--client local`. For `accuracy` or
 Docker `perf` against that loopback address, ask the user to authorize sharing the host network
@@ -137,13 +141,13 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 ## On failure
 1. Read `errors[].code`, `message` and `fix`, or the saved log named in the fix.
 2. Look the code up in `references/perf.md` or `references/accuracy.md`.
-3. Retry once with the fix. The same plan id resumes an accuracy run and skips finished sets.
+3. If a client may still be running, follow the confirm-stop step before retrying. Otherwise, retry once with the fix. The same plan id resumes an accuracy run and skips finished sets.
 4. Still failing: stop. Show the user the error and what you tried.
 
 ## Done means
 - `report.md` exists, and every score in it has a 95% range.
 - A speed result has 3 counted repeats per load, or the load is listed as incomplete.
-- Each verdict is `pass`, `fail`, `better`, `worse`, `same` or `within_noise`, or the report says why there is none.
+- Each verdict is `pass`, `fail`, `inconclusive`, `better`, `worse`, `same` or `within_noise`, or the report says why there is none.
 - Nothing the run started is left running.
 
 ## Common mistakes
