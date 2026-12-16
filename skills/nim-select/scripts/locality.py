@@ -115,8 +115,8 @@ def is_china_lang(lang: str | None) -> bool:
 def google_reachable(url: str | None = None, budget: float = PROBE_BUDGET) -> bool:
     """True when `url` (default PROBE_URL) answers HTTP 204 within `budget` seconds (a proxy
     page, a block page, a redirect or a timeout is False). One anonymous GET, never redirected
-    (generate_204 sends no redirect: one is a proxy or a portal answering); it sends no data
-    about the user."""
+    (generate_204 sends no redirect: one is a proxy or a portal answering). It sends standard
+    networking information and a User-Agent header, without credentials or user-supplied text."""
     target = url or PROBE_URL
 
     def probe() -> bool:

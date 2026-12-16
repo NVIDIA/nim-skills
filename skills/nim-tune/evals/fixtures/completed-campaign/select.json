@@ -1,0 +1,1 @@
+{"facts":{"handoff":{"model":"org/m","image":"nvcr.io/nim/x:1","model_profile":"vllm-h200-bf16-tp4-pp1"}}}

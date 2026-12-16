@@ -56,6 +56,18 @@ Approved forms come from `facts.next_command` and `facts.then_command` of `nimde
   --kube-context CTX`;
 - for the docker target, the forms the run's runner declares (`runners/__init__.py`).
 
+## Retired runner migration
+
+New Docker approvals record the names of the tools they gate. Before switching the hook on a
+host with live custom runs, confirm the deployment owner's approved teardown process. For old
+approvals, set `NIM_DEPLOY_RETIRED_RUNNER_PROGRAMS` to a comma-separated list of the old
+executable names in the new hook's environment. In that environment, run
+`python3 "<SKILL_DIR>/scripts/guard.py" --check 'legacy-cli --version'` and confirm the decision
+is `deny` with rule `retired-runner-program`. Check the wrappers used on that host too, for example
+`python3 "<SKILL_DIR>/scripts/guard.py" --check 'ionice legacy-cli --version'`. These checks
+parse commands without executing them. The hook applies this rule even after an old approval
+expires. Keep the retired executable inaccessible to the agent at the host level during migration.
+
 ## Try it
 `python3 "<SKILL_DIR>/scripts/guard.py" --check 'kubectl delete namespace prod'` prints
 the decision as JSON. The denial text ends with a `Fix:` line.

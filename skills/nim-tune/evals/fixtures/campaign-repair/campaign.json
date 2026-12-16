@@ -1,0 +1,37 @@
+{
+  "name": "t1",
+  "context": "ctx",
+  "namespace": "ns",
+  "gpu_budget": 4,
+  "base_manifest": "base.json",
+  "client_manifest": "client.json",
+  "name_prefix": "nimtune-me",
+  "baseline": "before",
+  "workload": {
+    "model": "m",
+    "tokenizer": "org/m",
+    "concurrency": [
+      8
+    ],
+    "repeats": 3
+  },
+  "candidates": [
+    {
+      "id": "before",
+      "gpus": 1
+    },
+    {
+      "id": "seqs64",
+      "gpus": 4,
+      "args": [
+        "--max-num-seqs",
+        "64"
+      ]
+    }
+  ],
+  "gpu_name": "NVIDIA H200",
+  "sla": {
+    "metric": "ttft_p99",
+    "max_ms": 200
+  }
+}
