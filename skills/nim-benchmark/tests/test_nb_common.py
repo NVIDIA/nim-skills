@@ -438,6 +438,8 @@ def test_approved_plan_ok() -> None:
     assert not nb_common.approved_plan_ok({**plan, "plan_id": pid}, "")
     assert not nb_common.approved_plan_ok({**plan, "loads": [2], "plan_id": pid}, pid)
     assert not nb_common.approved_plan_ok({**plan, "plan_id": pid}, "0" * 12)
+    # the deployment hash that --from adds after the id is made is no part of the plan
+    assert nb_common.approved_plan_ok({**plan, "plan_id": pid, "deployment": "0" * 64}, pid)
     # the baseline side of one approved plan
     spec = {"kind": "endpoint", "endpoint": "http://b:8000", "model": "n", "key_env": None}
     approved = {**plan, "baseline": spec}

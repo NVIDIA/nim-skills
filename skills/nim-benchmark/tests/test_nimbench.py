@@ -1403,6 +1403,30 @@ def test_a_native_accuracy_run_end_to_end_against_a_baseline(
     assert (tmp_path / "r" / "accuracy" / "embed_retrieval" / "gates.json").exists()
 
 
+def test_a_native_accuracy_run_from_a_deploy_file_keeps_its_scores_on_that_deployment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--from` adds the deployment to the run plan after the plan id is made, so the id check of a
+    native suite must not count it, and the scores and the summary carry it: without it the scores
+    would not be this deployment's and the baseline would get no verdict."""
+    monkeypatch.setattr(nb_common, "check_endpoint", REAL_CHECK_ENDPOINT)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with FakeNim("embedding", model=EMBED_MODEL, embed="random") as cand, FakeNim("embedding", model=EMBED_MODEL) as base:
+        path = deploy_file(tmp_path, endpoint=cand.url, model=EMBED_MODEL)
+        argv = ["accuracy", "--from", str(path), "--family", "embedding", "--sets", "embed_retrieval", "--baseline", base.url + "/v1", "--out", str(tmp_path / "r")]
+        code, planned = run([*argv, "--dry-run"], capsys)
+        assert code == 0 and not planned["errors"] and cand.posts == 0 and base.posts == 0
+        code, done = run([*argv, "--approved", planned["facts"]["plan_id"]], capsys)
+    assert code == 0, done["errors"]
+    verdict = done["facts"]["verdicts"]["accuracy"]["sets"]["embed_retrieval"]
+    assert verdict["verdict"] == "fail" and verdict["margin"] == 5.0
+    summary = json.loads((tmp_path / "r" / "accuracy" / "summary.json").read_text())
+    scores = json.loads((tmp_path / "r" / "accuracy" / "embed_retrieval" / "scores.json").read_text())
+    assert summary["deployment"] and summary["deployment"] == scores["deployment"]
+    assert summary["sets"]["embed_retrieval"]["deployment"] == summary["deployment"]
+    assert "Accuracy handoff: nim-deploy run 20261130T100000-docker-qwen7b" in (tmp_path / "r" / "report.md").read_text()
+
+
 def test_a_wrong_approved_id_sends_no_native_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1429,19 +1453,22 @@ def all_flags() -> set[str]:
 def test_skill_names_every_flag_the_steps_use() -> None:
     text = (SKILL_DIR / "SKILL.md").read_text()
     flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", text))
-    known = all_flags() | {"--api-key"}  # `--api-key` appears only as what the script refuses
+    # `--api-key` appears only as what the script refuses; `--metrics` is the flag of the helper
+    # nb_compare.py, which the description names
+    known = all_flags() | {"--api-key", "--metrics"}
     assert flags <= known, sorted(flags - known)
     # and the new flags the steps rely on are all there
     assert {"--family", "--shape", "--batch-size", "--passages", "--gpus", "--items", "--floor"} <= all_flags()
 
 
-def test_description_is_at_most_300_characters() -> None:
+def test_description_names_every_family_and_fits_the_skill_limit() -> None:
     head = (SKILL_DIR / "SKILL.md").read_text().split("---")[1]
-    description = re.search(r"^description:\s*(.*)$", head, re.M)
-    assert description is not None
-    assert len(description.group(1).strip().strip('"')) <= 300
+    block = re.search(r"^description: >-\n((?:  .*\n)+)", head, re.M)  # a folded description
+    assert block is not None
+    description = " ".join(line.strip() for line in block.group(1).splitlines())
+    assert len(description) <= 1024  # the limit of the skill format
     for family in ("embedding", "reranking", "BioNeMo"):
-        assert family.lower() in description.group(1).lower()
+        assert family.lower() in description.lower()
 
 
 def deploy_file(folder: Path, **changes: Any) -> Path:

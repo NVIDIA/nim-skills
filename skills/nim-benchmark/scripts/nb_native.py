@@ -217,6 +217,8 @@ def record(
         "gates": list(run.gates.values()),
     }
     summary["chance_statement"] = nb_suites.chance_sentence(summary["low"], chance, summary["high"])
+    if plan.get("deployment"):  # scores measured on a nim-deploy deployment (--from) say which
+        summary["deployment"] = plan["deployment"]
     summary.update(extra or {})
     return summary
 

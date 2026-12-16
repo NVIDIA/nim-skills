@@ -145,10 +145,12 @@ def approved_plan_ok(plan: dict[str, Any], approved: str | None) -> bool:
     approved id, fails. The baseline side of one approved plan points at another endpoint: it
     carries `candidate` (exactly the endpoint, model and key variable the id was made with, and
     nothing else), and its own endpoint, model and key variable must be the baseline named in the plan.
+    `deployment` (the hash of the nim-deploy file given with --from) is added after the id is made
+    and is not part of it: it only says which deployment the numbers belong to.
     """
     if not approved or not isinstance(plan, dict):
         return False
-    core = {k: v for k, v in plan.items() if k not in ("plan_id", "candidate")}
+    core = {k: v for k, v in plan.items() if k not in ("plan_id", "candidate", "deployment")}
     if "candidate" in plan:
         spec = plan.get("baseline")
         if not isinstance(spec, dict) or spec.get("kind") != "endpoint":
