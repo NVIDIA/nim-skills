@@ -78,11 +78,23 @@ def parse_pairs(state: str, pairs: list[str]) -> dict[str, str]:
 RENDERED_STATES = ("validate", "approve")  # files exist and `set` is still allowed
 
 
-def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "user") -> None:
+def check_model_inputs(state: dict[str, Any]) -> None:
+    """A model-free run: the source grammar, the engine argument and env tables, duplicates."""
+    try:
+        nd_contract.check_inputs(nd.run_inputs(state), state["target"])
+    except nd.ModelInputError as exc:
+        refuse(state["state"], exc.code, str(exc), exc.fix)
+
+
+def accept_inputs(
+    state: dict[str, Any], values: dict[str, Any], source: str = "user", check: bool = True
+) -> None:
     """Store inputs; refuse secret-looking values (exit 5) before anything is saved.
 
     Values from result files (source select or tune) were checked by handoff.py and may be lists
-    (extra_args) or a mapping (env)."""
+    (extra_args) or a mapping (env). With check=False the caller runs check_model_inputs once
+    every input that belongs together is stored (a tuned argument that needs the user's
+    confirm_remote_code must not be judged before that value is in)."""
     secret = sorted(key for key, value in values.items() if nd.looks_secret(key, value))
     if secret:
         message = f"input(s) {', '.join(secret)} look like secret values; they are not stored"
@@ -157,11 +169,8 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
     state["backend"] = nd.input_value(state, "backend")
     checked = ("image", "model_free", "model_path", "extra_args", "env", "served_model_name",
                "model_profile", "confirm_remote_code")  # fmt: skip
-    if any(key in checked or key.startswith("env.") for key in values):
-        try:  # a model-free run: the source grammar, the engine argument and env tables, duplicates
-            nd_contract.check_inputs(nd.run_inputs(state), state["target"])
-        except nd.ModelInputError as exc:
-            refuse(state["state"], exc.code, str(exc), exc.fix)
+    if check and any(key in checked or key.startswith("env.") for key in values):
+        check_model_inputs(state)
     if state["target"] == "docker" and ("runner" in values or not state.get("runner")):
         # saved once, so a later NIM_DEPLOY_RUNNER cannot swap the runner of an existing run
         state["runner"] = runners.name_of({"inputs": state.get("inputs", {})})
@@ -281,8 +290,14 @@ def cmd_new(args: argparse.Namespace) -> None:
         state["handoff"] = plan.record
         for source in ("select", "tune"):  # tune after select: its digest pin wins
             chosen = {k: e["value"] for k, e in plan.values.items() if e["source"] == source}
-            accept_inputs(state, chosen, source)
-    accept_inputs(state, {**({"model": args.model} if args.model else {}), **values})
+            accept_inputs(state, chosen, source, check=False)  # checked once, below
+    accept_inputs(
+        state, {**({"model": args.model} if args.model else {}), **values}, check=not plan
+    )
+    if plan:
+        # the files' values and the user's together, as handoff.build judged them: a tuned
+        # --trust-remote-code is allowed by the user's confirm_remote_code, which is stored last
+        check_model_inputs(state)
     apply_defaults(state)
     nd.transition(state, "plan")
     enter_render_when_ready(state)
