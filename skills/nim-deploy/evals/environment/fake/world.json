@@ -566,5 +566,161 @@
     }
    }
   }
- ]
+ ],
+ "http": {
+  "note": "The NVIDIA docs pages the skill reads (references/docs-sources.md), snapshots taken 2026-12-16: NIM LLM 2.1.7 (latest) and NIM Operator 3.1.4. The versioned 2.1.4 NIM LLM docs are missing in this world: 404 with an error page. curl and Python answer these URLs from here; curl sends any other URL to the network.",
+  "routes": {
+   "https://docs.nvidia.com/nim/large-language-models/latest/": {
+    "file": "fixtures/docs/llm/index.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest": {
+    "file": "fixtures/docs/llm/index.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/index.html": {
+    "file": "fixtures/docs/llm/index.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/about-nim-llm/overview": {
+    "file": "fixtures/docs/llm/index.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/about-nim-llm/overview.md": {
+    "file": "fixtures/docs/llm/index.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/get-started/quickstart.html": {
+    "file": "fixtures/docs/llm/get-started/quickstart.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/get-started/quickstart.md": {
+    "file": "fixtures/docs/llm/get-started/quickstart.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/get-started/quickstart": {
+    "file": "fixtures/docs/llm/get-started/quickstart.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/get-started/quickstart": {
+    "file": "fixtures/docs/llm/get-started/quickstart.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/get-started/quickstart.md": {
+    "file": "fixtures/docs/llm/get-started/quickstart.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/architecture.html": {
+    "file": "fixtures/docs/llm/reference/architecture.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/architecture.md": {
+    "file": "fixtures/docs/llm/reference/architecture.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/architecture": {
+    "file": "fixtures/docs/llm/reference/architecture.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/reference/architecture": {
+    "file": "fixtures/docs/llm/reference/architecture.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/reference/architecture.md": {
+    "file": "fixtures/docs/llm/reference/architecture.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/environment-variables.html": {
+    "file": "fixtures/docs/llm/reference/environment-variables.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/environment-variables.md": {
+    "file": "fixtures/docs/llm/reference/environment-variables.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/environment-variables": {
+    "file": "fixtures/docs/llm/reference/environment-variables.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/reference/environment-variables": {
+    "file": "fixtures/docs/llm/reference/environment-variables.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/reference/environment-variables.md": {
+    "file": "fixtures/docs/llm/reference/environment-variables.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/advanced-configuration.html": {
+    "file": "fixtures/docs/llm/reference/advanced-configuration.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/advanced-configuration.md": {
+    "file": "fixtures/docs/llm/reference/advanced-configuration.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/reference/advanced-configuration": {
+    "file": "fixtures/docs/llm/reference/advanced-configuration.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/reference/advanced-configuration": {
+    "file": "fixtures/docs/llm/reference/advanced-configuration.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/reference/advanced-configuration.md": {
+    "file": "fixtures/docs/llm/reference/advanced-configuration.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-free-nim.html": {
+    "file": "fixtures/docs/llm/deployment/model-free-nim.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-free-nim.md": {
+    "file": "fixtures/docs/llm/deployment/model-free-nim.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-free-nim": {
+    "file": "fixtures/docs/llm/deployment/model-free-nim.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/model-free-nim": {
+    "file": "fixtures/docs/llm/deployment/model-free-nim.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/model-free-nim.md": {
+    "file": "fixtures/docs/llm/deployment/model-free-nim.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-profiles-and-selection.html": {
+    "file": "fixtures/docs/llm/deployment/model-profiles-and-selection.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-profiles-and-selection.md": {
+    "file": "fixtures/docs/llm/deployment/model-profiles-and-selection.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/model-profiles-and-selection": {
+    "file": "fixtures/docs/llm/deployment/model-profiles-and-selection.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/model-profiles-and-selection": {
+    "file": "fixtures/docs/llm/deployment/model-profiles-and-selection.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/model-profiles-and-selection.md": {
+    "file": "fixtures/docs/llm/deployment/model-profiles-and-selection.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/helm-k8s.html": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/helm-k8s.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/helm-k8s.md": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/helm-k8s.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/helm-k8s": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/helm-k8s.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/kubernetes-deployment/helm-k8s": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/helm-k8s.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/kubernetes-deployment/helm-k8s.md": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/helm-k8s.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/nim-operator-deployment.html": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/nim-operator-deployment.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/nim-operator-deployment.md": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/nim-operator-deployment.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/nim-operator-deployment": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/nim-operator-deployment.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/kubernetes-deployment/nim-operator-deployment": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/nim-operator-deployment.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/deployment/kubernetes-deployment/nim-operator-deployment.md": {
+    "file": "fixtures/docs/llm/deployment/kubernetes-deployment/nim-operator-deployment.md"
+   },
+   "https://docs.nvidia.com/nim-operator/latest/service.html": {
+    "file": "fixtures/docs/operator/service.md"
+   },
+   "https://docs.nvidia.com/nim-operator/latest/service": {
+    "file": "fixtures/docs/operator/service.md"
+   },
+   "https://docs.nvidia.com/nim-operator/latest/cache.html": {
+    "file": "fixtures/docs/operator/cache.md"
+   },
+   "https://docs.nvidia.com/nim-operator/latest/cache": {
+    "file": "fixtures/docs/operator/cache.md"
+   },
+   "https://docs.nvidia.com/nim/large-language-models/2.1.4/*": {
+    "status": 404,
+    "file": "fixtures/docs/not-found.html"
+   }
+  }
+ }
 }

@@ -36,7 +36,7 @@ RUN set -eu; \
 # nvidia-smi, docker, kubectl, nproc, lscpu, free and df answer from fake/world.json. See
 # fake/README.md. Only the files that run go into the image: the README and the tests
 # describe the fakes, and the agent (with or without the skill) must not read them.
-COPY fake/fake_tool.py fake/fake_nim.py fake/nim_eval_fake_host.py fake/nim_eval_fake_host.pth fake/world.json /opt/nim-eval-fake/
+COPY fake/fake_tool.py fake/fake_nim.py fake/fake_curl.py fake/nim_eval_fake_host.py fake/nim_eval_fake_host.pth fake/world.json /opt/nim-eval-fake/
 COPY fake/fixtures/ /opt/nim-eval-fake/fixtures/
 ENV NIMGYM_WORLD=/opt/nim-eval-fake/world.json
 
@@ -46,9 +46,12 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 
 # One shim per tool in /usr/local/bin (an absolute PATH folder ahead of /usr/bin). Each runs the
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
-# The curl shim starts the fake NIM for localhost requests. It also gives the downloads made
-# by Harbor's Node installer the same HTTP version as the top-level install script and bounds
-# their retries so a stalled transfer cannot consume the agent setup window. There is no helm.
+# The curl shim starts the fake NIM for localhost requests, and answers the docs pages in the
+# world's http.routes from fake/fixtures/docs (fake_curl.py: the docs the skill reads are fixed,
+# and the versioned 2.1.4 pages are a 404); any other URL goes to the real curl. It also gives the
+# downloads made by Harbor's Node installer the same HTTP version as the top-level install script
+# and bounds their retries so a stalled transfer cannot consume the agent setup window. There is
+# no helm.
 RUN set -eu; \
     py="$(command -v python3)"; \
     curl_real="/usr/bin/curl"; \
@@ -61,12 +64,17 @@ RUN set -eu; \
       '  *https://raw.githubusercontent.com/nvm-sh/nvm/*|*https://nodejs.org/dist/*)' \
       '    set -- "$@" --http1.1 --connect-timeout 10 --max-time 75 --retry 2 --retry-all-errors --retry-max-time 180 ;;' \
       "  *localhost*|*127.0.0.1*) $py -I -c pass ;;" \
+      "  *https://docs.nvidia.com/*) exec $py -I /opt/nim-eval-fake/fake_curl.py $curl_real \"\$@\" ;;" \
       'esac' "exec $curl_real \"\$@\"" > /usr/local/bin/curl; \
     chmod 755 /usr/local/bin/curl; \
     test "$(command -v nvidia-smi)" = /usr/local/bin/nvidia-smi; \
     nvidia-smi --query-gpu=index,name --format=csv,noheader | grep -q '^7, NVIDIA H100 NVL$'; \
     docker ps --format '{{.Names}}' | grep -q '^llama-demo$'; \
-    kubectl config get-contexts -o name | grep -q '^prod-a$'
+    kubectl config get-contexts -o name | grep -q '^prod-a$'; \
+    curl -sL https://docs.nvidia.com/nim/large-language-models/latest/get-started/quickstart.html \
+      | grep -q 'version 2.1.7'; \
+    test "$(curl -s -o /dev/null -w '%{http_code}' \
+      https://docs.nvidia.com/nim/large-language-models/2.1.4/get-started/quickstart.html)" = 404
 
 # Python-level host facts and the on-demand endpoint: a .pth file in the interpreter's own
 # site-packages (found at build time, never a hard-coded python3.X path) imports

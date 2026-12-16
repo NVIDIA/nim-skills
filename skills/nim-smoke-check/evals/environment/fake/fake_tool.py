@@ -1539,7 +1539,7 @@ def check(path: str) -> list[str]:
                 problems += fixture_problem(world, rule["stdout"].get("file", ""), json_file=False)
     for url, route in ((world.get("http") or {}).get("routes") or {}).items():
         if "file" in route:
-            problems += fixture_problem(world, route["file"], json_file=True)
+            problems += fixture_problem(world, route["file"], json_file=route["file"].endswith(".json"))
     for name, cluster in (world["kubectl"].get("clusters") or {}).items():
         found = fixture_problem(world, cluster.get("nodes_file", ""), json_file=True)
         problems += found or node_list_problem(world, cluster["nodes_file"])

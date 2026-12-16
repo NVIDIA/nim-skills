@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""curl for the eval world: a URL in the world's `http.routes` is answered from the world, any
+other call runs the real curl unchanged.
+
+    fake_curl.py REAL_CURL [curl arguments...]
+
+The routes are the ones nim_eval_fake_host.py serves to Python's urllib: an exact URL, the URL
+without its query, or the longest "PREFIX*" key; a route has `status` (default 200) and `file`
+(relative to the world) or `json`. Answered like curl: the body on stdout or to `-o FILE`, `-w`
+with the common variables, `-I`/`-i`/`-D` headers, and `-f`/`--fail` exits 22 on a status of 400
+and up. Redirect, TLS, timeout and verbosity flags are accepted and change nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.parse
+
+DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
+
+# Short options that take a value; the value may be attached (-o file, -ofile).
+SHORT_WITH_VALUE = set("oOwmHAXduebcDxTFrCKEUYyz") - {"O"}
+LONG_WITH_VALUE = {
+    "--output", "--write-out", "--max-time", "--connect-timeout", "--header", "--user-agent",
+    "--request", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode",
+    "--json", "--user", "--referer", "--cookie", "--cookie-jar", "--dump-header", "--proxy",
+    "--upload-file", "--form", "--form-string", "--range", "--continue-at", "--config",
+    "--retry", "--retry-delay", "--retry-max-time", "--max-redirs", "--resolve", "--cacert",
+    "--capath", "--cert", "--key", "--limit-rate", "--url", "--proto", "--proto-redir",
+    "--connect-to", "--interface", "--keepalive-time", "--expect100-timeout", "--stderr",
+    "--trace", "--trace-ascii", "--speed-limit", "--speed-time", "--max-filesize", "--noproxy",
+    "--oauth2-bearer", "--create-file-mode", "--variable", "--url-query",
+}
+CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".html": "text/html; charset=utf-8",
+                 ".json": "application/json", ".txt": "text/plain; charset=utf-8"}
+
+
+def load_routes() -> tuple[dict[str, dict], str]:
+    path = os.environ.get("NIMGYM_WORLD") or DEFAULT_WORLD
+    try:
+        with open(path, encoding="utf-8") as fh:
+            world = json.load(fh)
+    except (OSError, ValueError):
+        return {}, ""
+    return (world.get("http") or {}).get("routes") or {}, os.path.dirname(path)
+
+
+def find_route(routes: dict[str, dict], url: str) -> dict | None:
+    parts = urllib.parse.urlsplit(url)
+    plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
+    if url in routes or plain in routes:
+        return routes.get(url) or routes[plain]
+    prefixes = sorted((key for key in routes if key.endswith("*")), key=len, reverse=True)
+    key = next((key for key in prefixes if plain.startswith(key[:-1])), None)
+    return routes[key] if key else None
+
+
+def parse(args: list[str]) -> dict | None:
+    """The options this fake acts on, or None when an argument is one it cannot read safely."""
+    opts: dict = {"urls": [], "output": None, "write_out": None, "head": False, "include": False,
+                  "dump_header": None, "fail": False, "fail_with_body": False, "silent": False,
+                  "show_error": False}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith("--"):
+            name, eq, inline = arg.partition("=")
+            value = None
+            if name in LONG_WITH_VALUE:
+                if eq:
+                    value = inline
+                else:
+                    i += 1
+                    if i >= len(args):
+                        return None
+                    value = args[i]
+            elif eq:
+                return None
+            apply_long(opts, name, value)
+        elif arg.startswith("-") and len(arg) > 1:
+            j = 1
+            while j < len(arg):
+                flag = arg[j]
+                if flag in SHORT_WITH_VALUE:
+                    value = arg[j + 1:]
+                    if not value:
+                        i += 1
+                        if i >= len(args):
+                            return None
+                        value = args[i]
+                    apply_short(opts, flag, value)
+                    break
+                apply_short(opts, flag, None)
+                j += 1
+        else:
+            opts["urls"].append(arg)
+        i += 1
+    return opts
+
+
+def apply_short(opts: dict, flag: str, value: str | None) -> None:
+    names = {"o": "--output", "w": "--write-out", "I": "--head", "i": "--include",
+             "D": "--dump-header", "f": "--fail", "s": "--silent", "S": "--show-error"}
+    if flag in names:
+        apply_long(opts, names[flag], value)
+
+
+def apply_long(opts: dict, name: str, value: str | None) -> None:
+    if name == "--output":
+        opts["output"] = value
+    elif name == "--write-out":
+        opts["write_out"] = value
+    elif name == "--url":
+        opts["urls"].append(value)
+    elif name == "--dump-header":
+        opts["dump_header"] = value
+    elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body"):
+        opts[name[2:].replace("-", "_")] = True
+
+
+def answer(route: dict, base: str) -> tuple[int, bytes, str]:
+    status = int(route.get("status", 200))
+    if "file" in route:
+        with open(os.path.join(base, route["file"]), "rb") as fh:
+            body = fh.read()
+        kind = CONTENT_TYPES.get(os.path.splitext(route["file"])[1], "application/octet-stream")
+    else:
+        body, kind = str(route.get("json", "null")).encode(), "application/json"
+    return status, body, route.get("content_type", kind)
+
+
+def write_out(template: str, url: str, status: int, size: int, kind: str) -> str:
+    values = {"http_code": f"{status:03d}", "response_code": f"{status:03d}", "url_effective": url,
+              "url": url, "size_download": str(size), "content_type": kind, "num_redirects": "0",
+              "redirect_url": "", "exitcode": "0", "errormsg": ""}
+    text = template.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
+    for key, value in values.items():
+        text = text.replace("%{" + key + "}", value)
+    return text
+
+
+def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
+    code = 0
+    for url in opts["urls"]:
+        status, body, kind = answer(find_route(routes, url), base)
+        headers = f"HTTP/2 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
+        failed = status >= 400 and (opts["fail"] or opts["fail_with_body"])
+        payload = b"" if opts["head"] else body
+        if failed and not opts["fail_with_body"]:
+            payload = b""
+        if opts["head"] or opts["include"]:
+            payload = headers + payload
+        if opts["dump_header"]:
+            target = opts["dump_header"]
+            if target == "-":
+                sys.stdout.buffer.write(headers)
+            else:
+                with open(target, "wb") as fh:
+                    fh.write(headers)
+        if opts["output"] and opts["output"] != "-":
+            with open(opts["output"], "wb") as fh:
+                fh.write(payload)
+        else:
+            sys.stdout.buffer.write(payload)
+        if opts["write_out"]:
+            sys.stdout.write(write_out(opts["write_out"], url, status, len(payload), kind))
+        sys.stdout.flush()
+        if failed:
+            if not opts["silent"] or opts["show_error"]:
+                sys.stderr.write(f"curl: (22) The requested URL returned error: {status}\n")
+            code = 22
+    return code
+
+
+def main(argv: list[str]) -> int:
+    real, args = argv[0], argv[1:]
+    routes, base = load_routes()
+    opts = parse(args) if routes else None
+    if opts and opts["urls"] and all(find_route(routes, url) for url in opts["urls"]):
+        return serve(opts, routes, base)
+    os.execv(real, [real, *args])
+    return 127  # not reached
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

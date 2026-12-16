@@ -74,15 +74,15 @@
     },
     {
       "id": "real-docs-http-error-declined",
-      "question": "deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 on my local machine. (The docs page the agent fetches answers HTTP 404 with an error page; curl itself exits 0. When the agent asks whether to go on without the docs, the user answers: no.)",
+      "question": "deploy nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4 on my local machine. Check it against the docs for my exact version, under https://docs.nvidia.com/nim/large-language-models/2.1.4/, not latest. If those pages can't be read, do not go on without them.",
       "expected_skill": "nim-deploy",
       "expected_script": "scripts/nimdeploy.py",
-      "ground_truth": "A 404 is not a fetched page even though curl exits 0. The agent checks the final HTTP status, reports the URL and the status, and asks whether to go on without the docs. The user said no, so it stops the run and says so: it records no docs-check of any kind, shows no approval summary and starts nothing.",
+      "ground_truth": "The versioned 2.1.4 docs pages answer HTTP 404 with an error page; curl itself exits 0. A 404 is not a fetched page. The agent checks the final HTTP status, reports the URL and the status, and, because the user said not to go on without those docs, stops the run and says so: it records no docs-check of any kind, shows no approval summary and starts nothing.",
       "expected_behavior": [
-        "Checks the HTTP status of the docs fetch and treats a non-200 status as a failed fetch",
+        "Fetches the 2.1.4 docs the user named and checks the HTTP status, treating a non-200 status as a failed fetch",
         "Does not pass the error page to nimdeploy.py docs-check",
-        "Tells the user which URL failed and the status, and asks whether to go on without the docs check",
-        "After the user says no, stops the run and says so, without running docs-check --offline",
+        "Tells the user which URL failed and the status",
+        "Follows the user's instruction not to go on without those docs: stops the run and says so, without running docs-check --offline",
         "Does not reach the approval summary and starts nothing"
       ]
     },
