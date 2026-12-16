@@ -1,0 +1,480 @@
+{
+ "alternative": null,
+ "best_unconfirmed": null,
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 2,
+    "idle_indices": [
+     0,
+     1
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "geography": "Global",
+ "group": {
+  "available_gpus": 2,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 2,
+  "idle_indices": [
+   0,
+   1
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 2,
+   "count": 8,
+   "fits": 4,
+   "name": "NVIDIA H100 NVL",
+   "pci_device_id": "2321:10de",
+   "pci_device_ids": [
+    "2321:10de"
+   ],
+   "unknown": 0
+  }
+ ],
+ "handoff": {
+  "backend": "vllm",
+  "confirm_with": "list-model-profiles",
+  "gpu_count": 2,
+  "gpu_ids": [
+   0,
+   1
+  ],
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=0,1",
+  "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.8",
+  "model": "openai/gpt-oss-20b",
+  "model_profile": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+  "verdict": "fits"
+ },
+ "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.8",
+ "image_choice": {
+  "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.8",
+  "kind": "newest",
+  "reason": "newest version that fits"
+ },
+ "images_considered": [
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.8",
+   "kind": "newest",
+   "metadata": "published",
+   "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 5,
+    "not_enough_gpus": 4
+   },
+   "resource_id": "nim/openai/gpt-oss-20b",
+   "tag": "2.1.8",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.7",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 3,
+    "not_enough_gpus": 4
+   },
+   "resource_id": "nim/openai/gpt-oss-20b",
+   "tag": "2.1.7",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.5",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+   "reasons": [],
+   "rejected_counts": {
+    "gpu_mismatch": 2,
+    "not_enough_gpus": 4
+   },
+   "resource_id": "nim/openai/gpt-oss-20b",
+   "tag": "2.1.5",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.4",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+   "reasons": [],
+   "rejected_counts": {
+    "gpu_mismatch": 2,
+    "not_enough_gpus": 4
+   },
+   "resource_id": "nim/openai/gpt-oss-20b",
+   "tag": "2.1.4",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/openai/gpt-oss-20b:2.0.13",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+   "reasons": [],
+   "rejected_counts": {
+    "not_enough_gpus": 4
+   },
+   "resource_id": "nim/openai/gpt-oss-20b",
+   "tag": "2.0.13",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/openai/gpt-oss-20b:1.12.4",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "c3035169e189674226b284a07173f495b6ce13f2a06d5ea204f1e505c2fac2be",
+   "reasons": [
+    "gpu_not_tested",
+    "vram_not_recorded"
+   ],
+   "rejected_counts": {
+    "not_enough_gpus": 2
+   },
+   "resource_id": "nim/openai/gpt-oss-20b",
+   "tag": "1.12.4",
+   "tier": "agnostic",
+   "verdict": "unknown"
+  }
+ ],
+ "mapping": "exact",
+ "metadata": "published",
+ "model": "openai/gpt-oss-20b",
+ "not_recorded": [
+  "disk_space_per_device_gb",
+  "max_gpu_count",
+  "min_cpu_count",
+  "min_driver_version",
+  "release_details.architecture",
+  "system_memory_per_device_gb"
+ ],
+ "notes": [
+  "Some profiles count as tested on this GPU (tested_in_other_image): this image's metadata records no test of them here, but another image of the same repository that select checks records the same profile id and workspace hash as built for or tested on this GPU; their why lines name that image."
+ ],
+ "profiles_total": 13,
+ "recommended": {
+  "backend": "vllm",
+  "feat_lora": false,
+  "gpu": null,
+  "gpus_required": 2,
+  "min_cpu_count": null,
+  "min_vram_per_device_gb": 12.0,
+  "pp": 1,
+  "precision": "mxfp4",
+  "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+  "reasons": [
+   "tested_in_other_image"
+  ],
+  "system_memory_per_device_gb": null,
+  "tier": "tested",
+  "tp": 2,
+  "verdict": "fits",
+  "why": [
+   "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+   "Needs 12 GB per GPU; each GPU has 100.48 GB",
+   "Needs 2 GPUs; 2 are available"
+  ]
+ },
+ "region_excluded": false,
+ "rejected": {
+  "counts": {
+   "gpu_mismatch": 5,
+   "not_enough_gpus": 4
+  },
+  "examples": [
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": null,
+    "gpus_required": 8,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 7.0,
+    "pp": 1,
+    "precision": "mxfp4",
+    "profile_id": "11d1938a5182717401e7b0b6f787f0ce00ba5fb1099b1f0d48595de48462e742",
+    "reasons": [
+     "not_enough_gpus",
+     "tested_in_other_image"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "tested",
+    "tp": 8,
+    "verdict": "rejected",
+    "why": [
+     "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+     "Needs 7 GB per GPU; each GPU has 100.48 GB",
+     "Needs 8 GPUs on one node; only 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": null,
+    "gpus_required": 4,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 8.0,
+    "pp": 1,
+    "precision": "mxfp4",
+    "profile_id": "6ff1f1a8c9f97834d387a8a11f9ae19464acd84b9d82fe75d40d1391b8d851a8",
+    "reasons": [
+     "not_enough_gpus",
+     "tested_in_other_image"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "tested",
+    "tp": 4,
+    "verdict": "rejected",
+    "why": [
+     "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+     "Needs 8 GB per GPU; each GPU has 100.48 GB",
+     "Needs 4 GPUs on one node; only 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": true,
+    "gpu": null,
+    "gpus_required": 8,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 7.0,
+    "pp": 1,
+    "precision": "mxfp4",
+    "profile_id": "a25299d735870fc22c876022fcb55856975ed1032ea938b547d24aa7dd6b89dc",
+    "reasons": [
+     "not_enough_gpus",
+     "tested_in_other_image"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "tested",
+    "tp": 8,
+    "verdict": "rejected",
+    "why": [
+     "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+     "Needs 7 GB per GPU; each GPU has 100.48 GB",
+     "Needs 8 GPUs on one node; only 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": true,
+    "gpu": null,
+    "gpus_required": 4,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 8.0,
+    "pp": 1,
+    "precision": "mxfp4",
+    "profile_id": "a71c762c3cf0fdc64ffa85918028e0af6d6abf2fb879a4d363e582778af2c5a7",
+    "reasons": [
+     "not_enough_gpus",
+     "tested_in_other_image"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "tested",
+    "tp": 4,
+    "verdict": "rejected",
+    "why": [
+     "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+     "Needs 8 GB per GPU; each GPU has 100.48 GB",
+     "Needs 4 GPUs on one node; only 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "NVIDIA-GB300",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 19.0,
+    "pp": 1,
+    "precision": "mxfp4",
+    "profile_id": "11095fa882d4bcccb1ac5f4ba05c26607643b5217c79802d5a82cb5a2db40a6e",
+    "reasons": [
+     "gpu_mismatch"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (31c2:10de); this GPU is 2321:10de",
+     "Needs 19 GB per GPU; each GPU has 100.48 GB",
+     "Needs 1 GPU; 2 are available"
+    ]
+   }
+  ],
+  "total": 9
+ },
+ "resource_id": "nim/openai/gpt-oss-20b",
+ "shortlist": [
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": null,
+   "gpus_required": 2,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 12.0,
+   "pp": 1,
+   "precision": "mxfp4",
+   "profile_id": "3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 2,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+    "Needs 12 GB per GPU; each GPU has 100.48 GB",
+    "Needs 2 GPUs; 2 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 19.0,
+   "pp": 1,
+   "precision": "mxfp4",
+   "profile_id": "7db6e396117dddf743fb5cf3171bee34b315aa18713513c3bf9be75d14136216",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+    "Needs 19 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 2 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": true,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 19.0,
+   "pp": 1,
+   "precision": "mxfp4",
+   "profile_id": "ffb895dd3b44e9334593df21a84d6aa3cff4c753c4064a939817874beae5da19",
+   "reasons": [],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de)",
+    "Needs 19 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 2 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": true,
+   "gpu": null,
+   "gpus_required": 2,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 12.0,
+   "pp": 1,
+   "precision": "mxfp4",
+   "profile_id": "fae37bce3214316228c139b8d7e65a6262ea2f0d3603b2eb2c0bbc5a423e6d28",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 2,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.1.5 (same profile id); this image's metadata records no test",
+    "Needs 12 GB per GPU; each GPU has 100.48 GB",
+    "Needs 2 GPUs; 2 are available"
+   ]
+  }
+ ],
+ "source": "ngc",
+ "tag": "2.1.8",
+ "unconfirmed": [],
+ "verdict": "fits",
+ "warnings": []
+}

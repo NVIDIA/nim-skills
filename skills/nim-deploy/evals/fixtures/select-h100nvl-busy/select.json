@@ -1,0 +1,487 @@
+{
+ "alternative": null,
+ "best_unconfirmed": null,
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 2,
+    "idle_indices": [
+     6,
+     7
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "geography": "Global",
+ "group": {
+  "available_gpus": 2,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 2,
+  "idle_indices": [
+   6,
+   7
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 2,
+   "count": 8,
+   "fits": 4,
+   "name": "NVIDIA H100 NVL",
+   "pci_device_id": "2321:10de",
+   "pci_device_ids": [
+    "2321:10de"
+   ],
+   "unknown": 0
+  }
+ ],
+ "handoff": {
+  "backend": "vllm",
+  "confirm_with": "list-model-profiles",
+  "gpu_count": 1,
+  "gpu_ids": [
+   6
+  ],
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=6",
+  "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.8",
+  "model": "meta/llama-3.1-8b-instruct",
+  "model_profile": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+  "verdict": "fits"
+ },
+ "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.8",
+ "image_choice": {
+  "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.8",
+  "kind": "newest",
+  "reason": "newest version that fits"
+ },
+ "images_considered": [
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 1,
+   "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.8",
+   "kind": "newest",
+   "metadata": "published",
+   "profile_id": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 6,
+    "gpu_name_only": 1,
+    "precision_unsupported": 2
+   },
+   "resource_id": "nim/meta/llama-3.1-8b-instruct",
+   "tag": "2.1.8",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": null,
+   "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct-dgx-spark:1.0.0-variant",
+   "kind": "variant",
+   "metadata": "published",
+   "profile_id": null,
+   "reasons": [],
+   "rejected_counts": {
+    "gpu_mismatch": 1
+   },
+   "resource_id": "nim/meta/llama-3.1-8b-instruct-dgx-spark",
+   "tag": "1.0.0-variant",
+   "tier": null,
+   "verdict": "does_not_fit"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 1,
+   "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.7",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 4,
+    "gpu_name_only": 1,
+    "precision_unsupported": 2
+   },
+   "resource_id": "nim/meta/llama-3.1-8b-instruct",
+   "tag": "2.1.7",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 1,
+   "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.6",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 3,
+    "precision_unsupported": 2
+   },
+   "resource_id": "nim/meta/llama-3.1-8b-instruct",
+   "tag": "2.1.6",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 1,
+   "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.0.13",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+   "reasons": [],
+   "rejected_counts": {
+    "gpu_name_only": 2,
+    "precision_unsupported": 2
+   },
+   "resource_id": "nim/meta/llama-3.1-8b-instruct",
+   "tag": "2.0.13",
+   "tier": "tested",
+   "verdict": "fits"
+  },
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.5",
+   "kind": "older",
+   "metadata": "published",
+   "profile_id": "51064250c519b0028396aa314413107618fa390a82bfe02f02cd22694c45fcb4",
+   "reasons": [
+    "vram_not_recorded"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 70,
+    "not_enough_gpus": 3,
+    "precision_unsupported": 2
+   },
+   "resource_id": "nim/meta/llama-3.1-8b-instruct",
+   "tag": "1.15.5",
+   "tier": "direct",
+   "verdict": "unknown"
+  }
+ ],
+ "mapping": "exact",
+ "metadata": "published",
+ "model": "meta/llama-3.1-8b-instruct",
+ "not_recorded": [
+  "disk_space_per_device_gb",
+  "max_gpu_count",
+  "min_cpu_count",
+  "min_driver_version",
+  "release_details.architecture",
+  "system_memory_per_device_gb"
+ ],
+ "notes": [
+  "Production-branch images were not considered automatically: nim/meta/llama-3.1-8b-instruct-pb24h2, nim/meta/llama-3.1-8b-instruct-pb25h1, nim/meta/llama-3.1-8b-instruct-pb25h2, nim/meta/llama-3.1-8b-instruct-pb6. Name one with select or fit to check it.",
+  "Some profiles count as tested on this GPU (tested_in_other_image): this image's metadata records no test of them here, but another image of the same repository that select checks records the same profile id and workspace hash as built for or tested on this GPU; their why lines name that image.",
+  "NVFP4 profiles need compute capability 10.0 or newer. The NIM runtime can emulate NVFP4 on 8.0-9.x with vLLM or SGLang only when a profile opts in, and the metadata does not record that, so they are treated as unsupported here."
+ ],
+ "profiles_total": 13,
+ "recommended": {
+  "backend": "vllm",
+  "feat_lora": false,
+  "gpu": null,
+  "gpus_required": 1,
+  "min_cpu_count": null,
+  "min_vram_per_device_gb": 27.0,
+  "pp": 1,
+  "precision": "fp8",
+  "profile_id": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+  "reasons": [
+   "tested_in_other_image"
+  ],
+  "system_memory_per_device_gb": null,
+  "tier": "tested",
+  "tp": 1,
+  "verdict": "fits",
+  "why": [
+   "Tested on this GPU (2321:10de) in 2.0.13 (same profile id); this image's metadata records no test",
+   "Needs 27 GB per GPU; each GPU has 100.48 GB",
+   "Needs 1 GPU; 2 are available"
+  ]
+ },
+ "region_excluded": false,
+ "rejected": {
+  "counts": {
+   "gpu_mismatch": 6,
+   "gpu_name_only": 1,
+   "precision_unsupported": 2
+  },
+  "examples": [
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "NVIDIA-B300-SXM6-AC",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 24.0,
+    "pp": 1,
+    "precision": "nvfp4",
+    "profile_id": "06a63575c9f0f5f4db75bc23a73ad0daf023a71846f31ed8e0f27c4553adba64",
+    "reasons": [
+     "gpu_mismatch"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (3182:10de); this GPU is 2321:10de",
+     "Needs 24 GB per GPU; each GPU has 100.48 GB",
+     "Needs 1 GPU; 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "NVIDIA-H200",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 24.0,
+    "pp": 1,
+    "precision": "nvfp4",
+    "profile_id": "1e6e29bc258fcbc7af54d07d5bbcdb88937e15eaad2cd60e239e82c2459761da",
+    "reasons": [
+     "gpu_mismatch"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2335:10de); this GPU is 2321:10de",
+     "Needs 24 GB per GPU; each GPU has 100.48 GB",
+     "Needs 1 GPU; 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "NVIDIA-GB200",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 24.0,
+    "pp": 1,
+    "precision": "nvfp4",
+    "profile_id": "3cb4aa07b503b7c4fed58b55e04d3438ba799588b3fdafe1eff4265e97460db0",
+    "reasons": [
+     "gpu_mismatch"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2941:10de); this GPU is 2321:10de",
+     "Needs 24 GB per GPU; each GPU has 100.48 GB",
+     "Needs 1 GPU; 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": null,
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 24.0,
+    "pp": 1,
+    "precision": "nvfp4",
+    "profile_id": "a28963301b18077db3454d5eb21f5678304936c5a425ddc552443de1f5449f2a",
+    "reasons": [
+     "precision_unsupported",
+     "gpu_not_tested"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "GPU-agnostic profile not tested on this GPU (2321:10de); tested on 2941:10de, 2bb5:10de, 2c3a:10de, 2e12:10de, 3182:10de",
+     "NVFP4 needs compute capability 10.0 or newer; this GPU is 9.0 (emulation is not recorded in the metadata)",
+     "Needs 24 GB per GPU; each GPU has 100.48 GB",
+     "Needs 1 GPU; 2 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "NVIDIA-GB300",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": 24.0,
+    "pp": 1,
+    "precision": "nvfp4",
+    "profile_id": "a4535ded75cd71a2495d8b334fee016f690176a0b333f27119a62a091d2dbee3",
+    "reasons": [
+     "gpu_mismatch"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (31c2:10de); this GPU is 2321:10de",
+     "Needs 24 GB per GPU; each GPU has 100.48 GB",
+     "Needs 1 GPU; 2 are available"
+    ]
+   }
+  ],
+  "total": 9
+ },
+ "resource_id": "nim/meta/llama-3.1-8b-instruct",
+ "shortlist": [
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 27.0,
+   "pp": 1,
+   "precision": "fp8",
+   "profile_id": "c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.0.13 (same profile id); this image's metadata records no test",
+    "Needs 27 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 2 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": true,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 27.0,
+   "pp": 1,
+   "precision": "fp8",
+   "profile_id": "4d9fed9cb9fa4c5694b793a6421b62077b812e4e0326a10032b948cc9ddc0712",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.0.13 (same profile id); this image's metadata records no test",
+    "Needs 27 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 2 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 33.0,
+   "pp": 1,
+   "precision": "bf16",
+   "profile_id": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.0.13 (same profile id); this image's metadata records no test",
+    "Needs 33 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 2 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": true,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": 33.0,
+   "pp": 1,
+   "precision": "bf16",
+   "profile_id": "82b90feb610821551179fa2292aad15c0392b18d123be19a1a71ad7088eed7a5",
+   "reasons": [
+    "tested_in_other_image"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "tested",
+   "tp": 1,
+   "verdict": "fits",
+   "why": [
+    "Tested on this GPU (2321:10de) in 2.0.13 (same profile id); this image's metadata records no test",
+    "Needs 33 GB per GPU; each GPU has 100.48 GB",
+    "Needs 1 GPU; 2 are available"
+   ]
+  }
+ ],
+ "source": "ngc",
+ "tag": "2.1.8",
+ "unconfirmed": [],
+ "verdict": "fits",
+ "warnings": []
+}

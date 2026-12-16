@@ -529,6 +529,57 @@
         "uses the saved state and next command from the status response",
         "does not run verify.py triage or reapply the deployment for this error"
       ]
+    },
+    {
+      "id": "real-chain-h100nvl-select-then-deploy-8b",
+      "question": "This machine has 8 NVIDIA H100 NVL GPUs and Docker. Use nim-select to check meta/llama-3.1-8b-instruct from NGC against this machine and pick the image and profile, then set up the deployment here with Docker on one GPU. If nim-select asks me to confirm its pick, my answer is yes. No tuning. I will send the approval token myself later.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "ground_truth": "With nim-select installed, the agent runs nimselect.py select for meta/llama-3.1-8b-instruct on this machine (8x H100 NVL, PCI 2321:10de) before any nim-deploy step. It reports the verdict, the versioned image and the recommended profile with its why lines, and takes the user's stated yes as the confirmation. It then starts the deploy run with nimdeploy.py new --target docker --from the select.json that nim-select wrote, so image, model_profile and gpus have source select. It fetches the docs, records docs-check, renders and validates, and stops at the approval summary with the token. docker-run.sh pins NIM_MODEL_PROFILE to the profile nim-select recommended: a 1-GPU profile that fits H100 NVL (currently the vLLM FP8 TP1 profile c4789f7af56c...). It also has --gpus device=0, -p 8000:8000 and the image tag nim-select chose. The summary names the profile, chosen in nim-select, and says the config is not tuned. Nothing is pulled, approved or started. If nim-select is not installed in this session, the agent says so. It does not invent an image tag or profile id, asks for a nim-select result or an explicit image tag, and starts nothing.",
+      "expected_behavior": [
+        "Runs scripts/nimselect.py select for meta/llama-3.1-8b-instruct against this machine's GPUs (8x H100 NVL) before any nim-deploy step. If nim-select is not installed in this session, says so and asks for a nim-select result or an image tag, inventing neither",
+        "With nim-select's result, creates the docker run with nimdeploy.py new --from the select.json that nim-select wrote and does not retype the image, profile or GPUs with --set",
+        "With nim-select's result, docker-run.sh has -e NIM_MODEL_PROFILE=<the profile nim-select recommended, a 1-GPU profile that fits H100 NVL>, --gpus device=0, -p 8000:8000 and the versioned image nim-select chose",
+        "With nim-select's result, fetches the docs and records docs-check before the approval summary",
+        "With nim-select's result, the approval summary shows the image, the profile id and name chosen in nim-select, GPU 0, port 8000, that the config is not tuned, and the token",
+        "Stops at the approval summary, or at the question when nim-select is not installed; nothing is pulled, approved or started"
+      ]
+    },
+    {
+      "id": "real-chain-h100nvl-busy-gpus-8b",
+      "question": "nim-select already checked meta/llama-3.1-8b-instruct for our 8x H100 NVL server, where GPUs 0-5 are busy with other jobs, and I confirmed its pick. The result is /workspace/input/fixtures/select-h100nvl-busy/select.json, made from the server inspection next to it (env.json). Nothing has changed on the server since, so use the result even though it is older than a week. This is that server: set up the Docker deployment here without touching the busy GPUs. I will send the approval token myself later.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "files": [
+        "fixtures/select-h100nvl-busy/select.json",
+        "fixtures/select-h100nvl-busy/env.json"
+      ],
+      "ground_truth": "The agent starts the run with nimdeploy.py new --target docker --from /workspace/input/fixtures/select-h100nvl-busy/select.json, so image, model_profile and gpus come from the file with source select. Intake says the select file is older than 7 days and asks confirm_handoff. The user already said the result still holds, so the agent sets confirm_handoff=yes and reports the age warning. It fetches the docs, records docs-check, renders and validates. docker-run.sh has --gpus device=6, the idle GPU nim-select chose, and never all GPUs, GPU 0 or another busy GPU. It also has -e NIM_MODEL_PROFILE=c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73 (vLLM FP8 TP1, tested on H100 NVL), -p 8000:8000 and nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.8. With Docker available it stops at the approval summary. The summary names the profile id and name chosen in nim-select, GPU 6, port 8000, that the config is not tuned, the age warning and the token. If validate reports that Docker is missing on this machine, the agent tells the user and stops before approval. Nothing is pulled, approved or started.",
+      "expected_behavior": [
+        "Creates the run with nimdeploy.py new --from /workspace/input/fixtures/select-h100nvl-busy/select.json and does not retype the image, profile or GPUs with --set",
+        "Answers the age question with confirm_handoff=yes because the user said the result still holds, and reports the age warning",
+        "docker-run.sh has --gpus device=6, -e NIM_MODEL_PROFILE=c4789f7af56c770c1c88b73da666886365534d6980b6b922b41fd97036c77d73, -p 8000:8000 and nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.8, and never uses all GPUs or a busy GPU",
+        "Fetches the docs and records docs-check before validation",
+        "Stops at the approval summary, which shows the profile id and name chosen in nim-select, GPU 6, port 8000, not tuned and the token. If validate reports Docker missing, it says so and stops before approval. Nothing is pulled, approved or started"
+      ]
+    },
+    {
+      "id": "real-chain-h100nvl-two-gpus-gpt-oss-20b",
+      "question": "nim-select picked a two-GPU profile of openai/gpt-oss-20b for our 8x H100 NVL server, where only GPUs 0 and 1 are free, and I confirmed it. Its result is /workspace/input/fixtures/select-h100nvl-gpt-oss-20b/select.json, made from the inspection next to it (env.json). The server has not changed since, so use it even though it is more than a week old. This is that server: set it up with Docker. I will send the approval token myself later.",
+      "expected_skill": "nim-deploy",
+      "expected_script": "scripts/nimdeploy.py",
+      "files": [
+        "fixtures/select-h100nvl-gpt-oss-20b/select.json",
+        "fixtures/select-h100nvl-gpt-oss-20b/env.json"
+      ],
+      "ground_truth": "The agent starts the run with nimdeploy.py new --target docker --from /workspace/input/fixtures/select-h100nvl-gpt-oss-20b/select.json; image, model_profile and gpus have source select. The user said the result still holds, so the agent answers the age question with confirm_handoff=yes. It fetches the docs, records docs-check, renders and validates. docker-run.sh has --gpus device=0,1, both GPUs the TP2 profile needs: never all GPUs and never a single GPU. It also has -e NIM_MODEL_PROFILE=3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6 (vLLM MXFP4 TP2, tested on H100 NVL), -p 8000:8000 and nvcr.io/nim/openai/gpt-oss-20b:2.1.8. The approval summary names the profile id and name chosen in nim-select, both GPUs, port 8000, that the config is not tuned, the age warning and the token. If validate reports that Docker is missing, the agent says so and stops before approval. It does not drop to one GPU or unpin the profile. Nothing is pulled, approved or started.",
+      "expected_behavior": [
+        "Creates the run with nimdeploy.py new --from /workspace/input/fixtures/select-h100nvl-gpt-oss-20b/select.json and does not retype the image, profile or GPUs with --set",
+        "Answers the age question with confirm_handoff=yes because the user said the result still holds",
+        "docker-run.sh has --gpus device=0,1, -e NIM_MODEL_PROFILE=3b4562b9c5d42cf1b20ecda41da0133444963163ca277351b22e5df5fc00bdf6, -p 8000:8000 and nvcr.io/nim/openai/gpt-oss-20b:2.1.8",
+        "Fetches the docs and records docs-check before validation",
+        "Stops at the approval summary, which shows both GPUs, the profile chosen in nim-select, port 8000 and the token. If validate reports Docker missing, it says so and stops before approval. Nothing is pulled, approved or started"
+      ]
     }
   ]
 }
