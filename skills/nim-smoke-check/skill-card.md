@@ -15,8 +15,8 @@ Developers and engineers use this skill to smoke-test documented features of run
 Global <br>
 
 ## Requirements / Dependencies: <br>
-**Requires API Key or External Credential:** [Yes] <br>
-**Credential Type(s):** [API key] <br>
+**Requires API Key or External Credential:** [Only for hosted endpoints or gateways that require authentication] <br>
+**Credential Type(s):** [API key for endpoints that require one, supplied by environment variable name with `--api-key-env NAME`] <br>
 
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 

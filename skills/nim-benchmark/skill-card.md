@@ -43,7 +43,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-33 evaluation tasks (33 positive) <br>
+33 evaluation tasks (30 positive, 3 negative) <br>
 
 ## Evaluation Metrics Used: <br>
 ### Benchmark dimensions

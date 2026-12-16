@@ -13,7 +13,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Evaluation date: 2026-12-15
 - Evaluator version: `1.6.16`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
-- Tasks: 33 evaluation tasks (33 positive)
+- Tasks: 33 evaluation tasks (30 positive, 3 negative)
 - Dataset digest: `sha256:00af37a8e9bebf61dedba17cb9e4578c3cd73ba154bad5670c7265a9d55c2800` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
