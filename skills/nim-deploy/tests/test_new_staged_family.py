@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -64,17 +65,21 @@ def spy_on_the_judgements(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, di
     """Record (name, inputs of the run at that moment) each time `new` judges the run, then judge."""
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    def spy(name: str) -> None:
-        real = getattr(nimdeploy, name)
-
+    def spy(name: str, real: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
         def wrapper(state: dict[str, Any]) -> None:
             calls.append((name, copy.deepcopy(nd.run_inputs(state))))
             real(state)
 
-        monkeypatch.setattr(nimdeploy, name, wrapper)
+        return wrapper
 
-    spy("check_model_inputs")
-    spy("refuse_unsupported_family")
+    monkeypatch.setattr(
+        nimdeploy, "check_model_inputs", spy("check_model_inputs", nimdeploy.check_model_inputs)
+    )
+    monkeypatch.setattr(
+        nimdeploy,
+        "refuse_unsupported_family",
+        spy("refuse_unsupported_family", nimdeploy.refuse_unsupported_family),
+    )
     return calls
 
 
