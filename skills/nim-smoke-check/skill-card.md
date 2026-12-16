@@ -15,8 +15,8 @@ Developers and engineers use this skill to smoke-test documented features of run
 Global <br>
 
 ## Requirements / Dependencies: <br>
-**Requires API Key or External Credential:** [Yes] <br>
-**Credential Type(s):** [API key] <br>
+**Requires API Key or External Credential:** [An endpoint API key is required only for endpoints that require authentication. Kubernetes access uses existing cluster credentials.] <br>
+**Credential Type(s):** [Endpoint API key via `--api-key-env NAME` when required, and existing Kubernetes credentials for cluster access] <br>
 
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 

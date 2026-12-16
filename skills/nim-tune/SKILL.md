@@ -2,7 +2,9 @@
 name: nim-tune
 description: >-
   Tune vLLM-backed NVIDIA NIM engine or speculative decoding on NIM Operator or Docker, or choose
-  a measured config under a latency target. Use for AIPerf tuning reports (including pasted numbers),
+  a measured config under a latency target. Promoted candidates require engagement evidence.
+  If none qualifies, a measured baseline that meets the target can be retained without it.
+  Use for AIPerf tuning reports (including pasted numbers),
   candidate qualification and recommendation refusals like campaign_changed. Deployment-only checks
   go to nim-deploy and plain benchmarks to nim-benchmark. Excludes Dynamo routers, disaggregated
   prefill and prediction-only sizing. Preview campaigns and require plan approval to create or remove
@@ -55,7 +57,9 @@ For a result that misses the target, respond in this order:
 
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client. If there is no baseline, offer to measure it first.
-2. Promote a tuned candidate only when it meets the latency target, has three or more valid repeats, proves the setting `engaged`, and beats the baseline under the decide step. Normally this requires a `better` verdict from `compare_aiperf.py` with three or more valid baseline repeats. The decide step defines the measured baseline overload exception. Ask for any missing repeats. When no candidate qualifies, a measured baseline that meets the target can be retained without setting-engagement evidence.
+2. A configuration handoff can report either of these outcomes:
+   - **Tuned candidate promoted.** The candidate meets the latency target, has three or more valid repeats, proves the setting `engaged`, and beats the baseline under the decide step. Normally this requires a `better` verdict from `compare_aiperf.py` with three or more valid baseline repeats. See the measured baseline overload rule for the exception. Ask for any missing repeats.
+   - **Measured baseline retained.** When no candidate qualifies, retain the measured baseline only if it meets the latency target. Setting-engagement evidence is required only for promoted candidates.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.

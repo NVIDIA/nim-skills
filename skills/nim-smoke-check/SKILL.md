@@ -3,6 +3,8 @@ name: nim-smoke-check
 description: >-
   Tests features of a running NVIDIA NIM LLM or VLM, local, Kubernetes or hosted:
   health, chat, streaming, tools, reasoning, JSON schema, images, concurrency.
+  An endpoint API key is required only for endpoints that require authentication.
+  Pass the key's environment variable name with --api-key-env.
   Use for smoke tests, feature failures before a restart or fix, checks after deploy,
   and interpreting reports and evidence (pass, fail, not_applicable).
   nimsmoke.py runs checks and reads reports. nsc_access.py runs read-only Docker and

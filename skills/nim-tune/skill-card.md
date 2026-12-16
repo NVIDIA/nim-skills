@@ -37,7 +37,7 @@ Mitigation: Review and scan skill before deployment. <br>
 **Output Type(s):** [Analysis, Files, Configuration instructions] <br>
 **Output Format:** [Markdown reports and JSON configuration files] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Writes final/before_after.md, final/known_limitations.md, and, when qualification succeeds, final/recommended_config.json and final/recommended_config.md. Configuration handoffs require measured evidence, latency-target compliance, repeat and engagement gates, and applicable accuracy checks; raw prompts, responses, and credential literals must not appear in reports.] <br>
+**Other Properties Related to Output:** [Writes final/before_after.md, final/known_limitations.md, and, when qualification succeeds, final/recommended_config.json and final/recommended_config.md. Configuration handoffs require measured evidence and latency-target compliance. Promoted candidates must also pass repeat and engagement gates and applicable accuracy checks. If no candidate qualifies, a measured baseline that meets the latency target can be retained without setting-engagement evidence. Reports omit raw prompts, responses, and credential literals.] <br>
 
 ## Evaluation Agents Used: <br>
 - Codex (`openai/openai/gpt-6.1-sol`) <br>
