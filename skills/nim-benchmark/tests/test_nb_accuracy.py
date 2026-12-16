@@ -210,6 +210,13 @@ def test_check_results_refuses_bad_output(
     assert got == kind and word in why
 
 
+def test_check_results_rejects_uneven_repeats_even_when_total_matches() -> None:
+    rows = [rollout(0, 1.0, repeat) for repeat in range(3)] + [rollout(1, 1.0)]
+    assert nb_accuracy.check_results(rows, aggregate(2, 4), None, 2) == (
+        "tool_failed", "not every task has 2 rollouts",
+    )
+
+
 @pytest.mark.parametrize("reward", [None, True, "invalid", float("nan"), float("inf"), -0.1, 1.1])
 def test_check_results_rejects_invalid_rewards(reward: object) -> None:
     row = rollout(0, 1.0)

@@ -20,6 +20,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -223,6 +224,9 @@ def check_results(
         return "tool_failed", f"{len(rewards)} tasks ran, more than the limit {limit}"
     if len(rows) != len(rewards) * repeats:
         return "tool_failed", f"{len(rows)} rollouts for {len(rewards)} tasks x {repeats} repeats"
+    counts = Counter(int(row["_ng_task_index"]) for row in rows)
+    if any(count != repeats for count in counts.values()):
+        return "tool_failed", f"not every task has {repeats} rollouts"
     rollout_count = metrics.get("rollout_count", len(rows))
     if type(rollout_count) not in (int, float) or rollout_count != len(rows):
         return "tool_failed", "rollout_count does not match the rollout lines"
