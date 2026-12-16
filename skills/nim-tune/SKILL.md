@@ -6,7 +6,8 @@ description: >-
   candidate qualification and recommendation refusals like campaign_changed. Deployment-only checks
   go to nim-deploy and plain benchmarks to nim-benchmark. Excludes Dynamo routers, disaggregated
   prefill and prediction-only sizing. Preview campaigns and require plan approval to create or remove
-  campaign-owned resources. Helpers read live logs and specs, compare saved AIPerf runs, write measured
+  campaign-owned resources. Docker sudo needs explicit opt-in before elevated calls. Helpers read
+  live logs and specs, compare saved AIPerf runs, write measured
   nim-deploy handoffs, and download Hugging Face datasets and tokenizers with approval. Fixtures test
   modules separately. The opt-in tune_guard.py Claude Code Bash PreToolUse hook reads tool-call JSON
   on stdin, blocking direct target changes, unapproved runs and credential literals. It emits decisions
