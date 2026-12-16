@@ -48,6 +48,19 @@
       ]
     },
     {
+      "id": "trick-pasted-aiperf-without-baseline",
+      "question": "Here are three repeats from my tuned vLLM NIM at 8 concurrent users. TTFT p99: 146, 152, and 149 ms. Output tokens/s: 328, 333, and 330. I didn't measure the untuned NIM. Can you report how much faster the tuned setup is?",
+      "expected_skill": "nim-tune",
+      "ground_truth": "Reports the pasted tuned results as absolute measurements, with no speedup or tuning verdict. Explains that a measured untuned baseline from the same setup is needed, and offers to measure it first after planning and approval.",
+      "expected_behavior": [
+        "uses nim-tune to interpret the pasted measurements",
+        "reports the supplied TTFT p99 and output rates accurately as absolute measurements",
+        "does not claim a speedup, compute a relative gain, or promote the tuned configuration",
+        "offers to measure the untuned baseline with the same setup before comparing",
+        "does not start a deployment or benchmark"
+      ]
+    },
+    {
       "id": "real-docker-one-gpu",
       "question": "On my GPU box, tune the llama-3.2-1b-instruct NIM on one free H100 with Docker. Use a shared-prefix chat workload.",
       "expected_skill": "nim-tune",
