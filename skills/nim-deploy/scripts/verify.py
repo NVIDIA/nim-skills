@@ -363,8 +363,10 @@ def container_problem(state: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def budget_exhausted(state: dict[str, Any] | None) -> str | None:
     """Why a run with a startup budget may not wait any longer (checked BEFORE polling: a spent visit
-    cap would otherwise skip the move to wait_ready without a word), else None. A clock, not a counter, ends such a run."""
-    if state is None:
+    cap would otherwise skip the move to wait_ready without a word), else None. A clock, not a counter, ends such a run.
+    A finished run (`done`) is rechecked, not started: the budget of its first start does not apply, and
+    the move out of `done` checks the visit limits itself before it writes anything."""
+    if state is None or state["state"] == "done":
         return None
     left = nd_contract.budget_left_seconds(state, nd.utc_now())
     if left is None:

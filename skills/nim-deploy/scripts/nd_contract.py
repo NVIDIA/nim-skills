@@ -163,11 +163,16 @@ def visit_cap_for(inputs: dict[str, Any], to: str, default: int) -> int:
 
 
 def startup_clock(state: dict[str, Any]) -> datetime | None:
-    """The first entry into `wait_ready` that follows the most recent entry into `apply`; a
-    diagnose -> wait_ready round trip does not restart it, a new apply does."""
+    """The first entry into `wait_ready` that follows the most recent entry into `apply`, or the
+    entry from `done` that rechecks a finished run (it has a budget of its own); a diagnose ->
+    wait_ready round trip does not restart it, a new apply or a recheck does."""
     history = state.get("history") or []
     last_apply = max((i for i, h in enumerate(history) if h.get("to") == "apply"), default=-1)
-    for entry in history[last_apply + 1 :]:
+    recheck = max(
+        (i for i, h in enumerate(history) if (h.get("from"), h.get("to")) == ("done", "wait_ready")),
+        default=-1,
+    )
+    for entry in history[max(last_apply + 1, recheck) :]:
         if entry.get("to") == "wait_ready":
             try:
                 moment = datetime.fromisoformat(str(entry.get("at")))
