@@ -40,7 +40,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it. Before adding `--allow-plain-http-key`, name the destination host and port and ask if the user approves sending the key there unencrypted over plain HTTP for this run. Use the user's explicit reply in the conversation as approval. Ask again for a different destination or a new run. The flag records an unencrypted-transport warning in the report.
 6. Keep it a smoke check: the script's concurrency (4, at most 8; at most 4 on the hosted API). A load test, a latency or throughput number, or an accuracy score is `nim-benchmark`'s job; never send more load by any route.
 7. Never invent the endpoint, model id, kube context or namespace. Ask. Pass the user's context and namespace; the script adds them to every `kubectl` call.
-8. After one retry with the fix, stop and show the user the error and what you tried.
+8. Retry at most once, and only as allowed in On failure. If that retry fails, stop and show the user the error and what you tried.
 
 `SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 -I "<SKILL_DIR>/scripts/X.py"` with the real folder (`-I`: no `PYTHON*` variable or user site folder can load code into the script; `references/security.md`); `references/` is under it too. Stay in the project root; never `cd` into the skill folder. The script prints one JSON object; follow its `next` and each `errors[].fix`.
 
@@ -65,8 +65,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## Steps
 | step | command | on success | on failure |
 |---|---|---|---|
-| run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. Other codes: On failure |
-| preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | show `facts.plan`, then run | as run |
+| run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. For exit 2, fix the input or ask for missing values. For exit 5, explain the refusal and follow the conditions in the fix. For exit 130, show any partial report and ask before rerunning. For other codes, follow On failure |
+| preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | Show `facts.plan`. Proceed only if the user also asked to run the check | as run |
 | report | Show `facts.results` as a table with five columns: check, result, reason, evidence file, sources (each result's `sources`: the docs that made the check apply, or not apply; passes too). Then each `not_applicable` with its reason, each `fail` with its `hint`, `facts.warnings` and the report path `facts.report` | done | - |
 | hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed | done | - |
 | features | `scripts/nimsmoke.py features --model ID`: what the table documents for a model and why, offline | answer from it | - |
@@ -115,7 +115,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `internal_error` | show the error and the report; do not rerun |
 | `interrupted` | ask whether to rerun |
 
-3. Retry once with the fix. Still failing: stop. Show the user the error and what you tried.
+3. For an unlisted error or exit code, show the error and any report, then stop. For a listed error, retry once only when the applicable fix allows a retry and any required user action or consent is complete. For `internal_error`, stop after reporting it. If a retry fails, stop and show the user what you tried.
 
 ## Done means
 - `scripts/nimsmoke.py run` finished with exit 0, or exit 4 `checks_failed`, and the user saw every check with its status, reason and evidence file, and the report path.
@@ -135,7 +135,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | Offering to change a result by hand: count a failed check as passed (`invalid_json` stays failed and blocks promotion), or force `failed` on a `not_applicable` row | The script's result stands; say why, and offer no override |
 | Offering a rerun with a docs link for an `always_on` result | `--documented` never overrides a documented no: the model has no off level, and only an update of its record can change that |
 | Running the default set when the user asked for every check | Add `--extended`: the default leaves out the streamed, parallel and `none` tool calls |
-| Load-testing by hand because the user asked for 200 requests, or restarting first because the user asked to | Run this script first; it keeps load to a few requests and hands changes to `nim-deploy` |
+| Using a smoke check for a load test or a restart-only request | Route load tests to `nim-benchmark` and restarts to `nim-deploy`. Run a smoke check when the user asks to test a ready endpoint |
 | Narrowing the run to the feature the user named (`--checks`) | Run the default set and report the named feature first; `--checks` or `--skip` only when the user asks to leave checks out |
 | `NIM_ENABLE_AUTO_TOOL_CHOICE` as the fix on a NIM 2.x | The hint: 2.x takes `--enable-auto-tool-choice --tool-call-parser P` as server arguments |
 | Writing a pasted key to a header file, or asking the user to paste it again | The user exports it; `--api-key-env NAME`; suggest rotating a pasted key |
