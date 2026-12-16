@@ -1,17 +1,16 @@
 ---
 name: nim-tune
 description: >-
-  Tune vLLM-backed NVIDIA NIM engine or speculative decoding settings on NIM Operator or Docker,
-  or choose a measured configuration under a latency target. Use also for reports on tuning runs,
-  including pasted AIPerf numbers, whether a measured candidate qualifies, and
-  write_recommended.py refusals such as campaign_changed. Do not use for deployment-only requests,
-  including checks that an existing setting took effect (nim-deploy), plain benchmarks
-  (nim-benchmark), Dynamo routers, disaggregated prefill, and prediction-only sizing.
-  run_campaign.py plans and runs approved campaigns with one engine setting per candidate;
-  targets.py manages campaign containers or Kubernetes resources. check_nim_engagement.py verifies
-  changes from settings and logs. compare_aiperf.py compares against the untuned baseline.
-  write_recommended.py writes a qualifying measured configuration. prep_dataset.py downloads data
-  only with --approve-download. tune_guard.py is an optional shell hook.
+  Tune vLLM-backed NVIDIA NIM engine or speculative decoding on NIM Operator or Docker.
+  Use for AIPerf tuning reports, measured settings under a latency target, and recommendation
+  refusals such as campaign_changed. Deployment-only checks go to nim-deploy. Plain benchmarks
+  go to nim-benchmark. No Dynamo routers, disaggregated prefill, or prediction-only sizing.
+  Preview campaigns and require plan approval before creating or removing campaign-owned
+  containers or Kubernetes resources. Developer tests isolate subprocesses and verify targets,
+  output scrubbing, and hook decisions with fixtures. The opt-in tune_guard.py Claude Code Bash
+  PreToolUse hook reads tool-call JSON from stdin and blocks direct target changes, unapproved
+  runs, and credential literals in shell commands. It emits a decision without persisting or
+  sending command text.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
