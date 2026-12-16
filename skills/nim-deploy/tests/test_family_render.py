@@ -63,10 +63,10 @@ def render(case: str = "", **change: Any) -> str:
 @pytest.mark.parametrize("case", CASES)
 def test_render_matches_golden(case: str) -> None:
     text = render(case)
-    path = GOLDEN / f"docker-{case}.sh"
+    path = GOLDEN / f"docker-{case}.json"
     if os.environ.get("UPDATE_GOLDEN"):
-        path.write_text(text)
-    assert text == path.read_text()
+        path.write_text(json.dumps(text.splitlines(keepends=True), indent=2) + "\n")
+    assert text == "".join(json.loads(path.read_text()))
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -250,10 +250,10 @@ def test_llm_and_model_free_ports_are_unchanged() -> None:
 
 def test_llm_goldens_are_unchanged() -> None:
     """The model-free and catalog goldens are byte-identical: no plan reaches a catalog LLM or a model-free run."""
-    expected = {p.name for p in GOLDEN.glob("docker-*.sh")} - {f"docker-{case}.sh" for case in CASES}
+    expected = {p.name for p in GOLDEN.glob("docker-*.json")} - {f"docker-{case}.json" for case in CASES}
     assert expected == {
-        "docker-all-gpus.sh", "docker-devices-profile.sh", "docker-model-free-local.sh",
-        "docker-model-free-pinned.sh", "docker-model-free.sh",
+        "docker-all-gpus.json", "docker-devices-profile.json", "docker-model-free-local.json",
+        "docker-model-free-pinned.json", "docker-model-free.json",
     }  # fmt: skip
     # those five are rendered by tests/test_render_docker.py; here the plan is None for each of their images
     for image in ("nvcr.io/nim/meta/llama-3.1-8b-instruct:latest", "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"):

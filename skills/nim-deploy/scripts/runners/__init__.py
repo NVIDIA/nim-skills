@@ -37,9 +37,8 @@ A runner module provides:
     preflight(state, offline) -> tuple[str, list[dict[str, str]]]      (optional)
         Live host checks run by validate.py; returns ("ok" | "failed" | "skipped", errors).
 
-Register a runner in RUNNERS, or at run time with
-NIM_DEPLOY_RUNNERS_EXTRA="name=package.module[,name2=module2]". Pick one with the run input
-`runner` or the environment variable NIM_DEPLOY_RUNNER (default: docker).
+Register packaged runners in RUNNERS. Select one with the run input `runner` or the environment
+variable NIM_DEPLOY_RUNNER (default: docker).
 """
 
 from __future__ import annotations
@@ -60,13 +59,8 @@ DEFAULT_RUNNER = default_runner()
 
 
 def registry() -> dict[str, str]:
-    """RUNNERS plus any `name=module` pairs from NIM_DEPLOY_RUNNERS_EXTRA."""
-    found = dict(RUNNERS)
-    for pair in filter(None, os.environ.get("NIM_DEPLOY_RUNNERS_EXTRA", "").split(",")):
-        name, _, module = pair.partition("=")
-        if name.strip() and module.strip():
-            found[name.strip()] = module.strip()
-    return found
+    """Return the packaged runner names and their modules."""
+    return RUNNERS.copy()
 
 
 def name_for(value: Any) -> str:

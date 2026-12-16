@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import nd_common as nd
@@ -21,7 +24,7 @@ BASE: dict[str, Any] = {
     "run_id": "golden",
     "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8",
     "namespace": "nim-service",
-    "context": "prod-east",
+    "context": "offline-fixture",
     "name": "llama-31-8b",
     "ngc_secret": "ngc-api-secret",
     "gpus": 1,
@@ -193,7 +196,7 @@ def test_helm_command_has_scope_and_values_file_and_no_set() -> None:
     _, command = render_k8s.render_helm({**BASE, "helm_chart_version": "2.1.4"})
     argv = shlex.split(command)
     assert argv[:4] == ["helm", "upgrade", "--install", "llama-31-8b"]
-    assert argv[argv.index("--kube-context") + 1] == "prod-east"
+    assert argv[argv.index("--kube-context") + 1] == "offline-fixture"
     assert argv[argv.index("-n") + 1] == "nim-service"
     assert argv[argv.index("-f") + 1] == "values.yaml"
     assert argv[argv.index("--version") + 1] == "2.1.4"
@@ -287,3 +290,52 @@ def test_helm_renders_the_served_name_env_only_for_a_model_free_run() -> None:
     free_inputs = {**BASE, **MODEL_FREE, "served_model_name": "mine", "model_profile": "vllm-tp1-pp1", "hf_token_secret": "hf"}
     free, _ = render_k8s.render_helm(free_inputs)
     assert {"name": "NIM_SERVED_MODEL_NAME", "value": "mine"} in free["env"]
+
+
+def test_delayed_renderer_cannot_overwrite_a_published_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inputs = {key: value for key, value in BASE.items() if key != "run_id"}
+    make_run(inputs, target="helm", state="render")
+    folder = nd.run_dir("run1")
+    endpoint = folder / nd.ENDPOINT_FILE
+    acquire = nd.nd_state.handoff_lock
+    published = False
+
+    @contextmanager
+    def lock_after_publication(run_id: str) -> Iterator[None]:
+        nonlocal published
+        with acquire(run_id):
+            if not published:
+                published = True
+                latest = nd.load_state(run_id)
+                latest["state"] = "done"
+                latest["record_outcome"] = {"result": "ok"}
+                nd.save_state(latest)
+                endpoint.write_text('{"result":"ok"}')
+            yield
+
+    monkeypatch.setattr(nd.nd_state, "handoff_lock", lock_after_publication)
+    with pytest.raises(SystemExit) as exc:
+        render_k8s.main(["--run", "run1", "--kind", "helm"])
+    payload = json.loads(capsys.readouterr().out)
+    assert (exc.value.code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "wrong_state")
+    assert nd.load_state("run1")["state"] == "done"
+    assert endpoint.is_file() and not (folder / "values.yaml").exists()
+
+
+def test_renderer_returns_json_when_handoff_lock_cannot_be_opened(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = make_run({key: value for key, value in BASE.items() if key != "run_id"}, target="helm")
+
+    def fail_lock(_run_id: str) -> None:
+        raise PermissionError("run lock is unavailable")
+
+    monkeypatch.setattr(nd.nd_state, "handoff_lock", fail_lock)
+    with pytest.raises(SystemExit) as exc:
+        render_k8s.main(["--run", "run1", "--kind", "helm"])
+    payload = json.loads(capsys.readouterr().out)
+    assert exc.value.code == nd.EXIT_PRECONDITION
+    assert [error["code"] for error in payload["errors"]] == ["run_update_failed"]
+    assert nd.load_state("run1") == before

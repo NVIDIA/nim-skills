@@ -1,6 +1,18 @@
 ---
 name: nim-benchmark
-description: Measures a running NIM endpoint (text, vision-language, embedding, reranking or BioNeMo) for speed and for accuracy or quality, against an optional baseline, behind an approved plan id. Use when asked to benchmark a NIM, measure its latency or throughput, or check its accuracy.
+description: >-
+  Measure a running text, vision-language, embedding, reranking or BioNeMo NIM for speed
+  and for accuracy or quality, with an optional baseline and an approved plan ID. Use when
+  asked to benchmark a NIM, measure latency or throughput, or check accuracy. nimbench.py
+  checks endpoints, checks approvals, runs measurements and saves reports. --from checks a
+  verified nim-deploy endpoint.json, its URL and pod reachability. nb_perf.py runs AIPerf
+  locally, in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo
+  Gym. nb_common.py probes model APIs and client tools, hashes plans and masks
+  credentials. nb_stats.py computes ranges and verdicts. nimbench.py imports nb_compare.py
+  to compare saved runs and format reports. When run directly, nb_compare.py requires
+  --metrics and emits the metric names as JSON. The optional bench_guard.py hook checks
+  shell commands for direct benchmark tool use and credential values. Offline tests use
+  mocks, fake subprocesses, local endpoint fixtures and saved JSON.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -37,15 +49,15 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 
 ## When not to use
 - Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
-- Deploying a NIM, or troubleshooting a deployment: `nim-deploy`.
+- Deploying a NIM, or troubleshooting a deployment: `nim-deploy`. Once it records a verified run, take its `endpoint.json` here with `--from`.
 - Changing runtime settings to make a NIM faster: `nim-tune`. It hands accuracy checks to this skill.
 - Predicting latency or a layout on paper, with no running NIM: out of scope; say so.
 
 ## Inputs
 | name | required | how to get | ask if missing |
 |---|---|---|---|
-| endpoint | yes | the user, an OpenAI-compatible URL | "Which endpoint URL serves the NIM?" |
-| model | yes | `/v1/models` of the endpoint | "Which served model name?" |
+| endpoint | yes | the user, an OpenAI-compatible URL; or `--from` the `endpoint.json` nim-deploy wrote | "Which endpoint URL serves the NIM?" |
+| model | yes | `/v1/models` of the endpoint; or the same `--from` file | "Which served model name?" |
 | mode | yes | the user: speed (`perf`), accuracy (`accuracy`) or both | "Speed, accuracy, or both?" |
 | family | yes | the user: `llm` (text), `vlm` (reads images), `embedding`, `reranking` or `bionemo` | "Is it a text, vision-language, embedding, reranking or BioNeMo NIM?" |
 | workload | no | the user, only to override the defaults the plan prints: shape, batch or passages, images, or the BioNeMo NIM name | "Any special workload?" |
@@ -73,6 +85,21 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 If a baseline was given, include `--baseline URL_OR_FOLDER` during both planning and execution. For a URL baseline, keep `--baseline-model NAME` and `--baseline-api-key-env VARIABLE` unchanged: changing them changes the plan id and needs a new approval. These two options have no effect on a folder baseline; omit them when comparing saved runs.
 
 Run `perf` and `accuracy` into the same `--out` for "both": one manifest, one report. Each needs its own approval, because each has its own plan id.
+
+After nim-deploy, give `--from FILE` (its `facts.endpoint_file`) in place of `--endpoint` and
+`--model` in every command below; the plan id is the same as with the two flags. The file must be
+a nim-deploy `endpoint.json` (`bad_handoff`) from a verified run (`handoff_not_verified`), and a
+flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means.
+With `--api-key-env`, also give the trusted URL for that key with `--endpoint` before any probe
+(`handoff_endpoint_required`). Get that URL from the user or a trusted configuration.
+The endpoint base URL in the handoff must have no trailing `/v1`, credentials, query string, or fragment.
+Reports show the handoff used at intake. The serving instance can change while its URL and model stay the same.
+If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
+`check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
+`--client docker` (host networking) or `--client local`. A client pod cannot reach it
+(`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
+`--endpoint` and the file's served model name with `--model`. `check` reports the deployment as
+`facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
 
 For a Kubernetes performance client, add `--client kubernetes --namespace NS --pod POD`
 to both `check` and `perf`. Endpoint and baseline probes run inside that pod, so in-cluster
@@ -102,7 +129,7 @@ Per family only that family's metrics decide. A native suite shows its chance le
 ## Outputs
 | file | holds |
 |---|---|
-| `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids |
+| `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids; after `--from`, each section's `deployment` (the nim-deploy run, image and profile from the handoff at intake) |
 | `perf/cLOAD-rREPEAT/` | the AIPerf export file and console log of one run |
 | `accuracy/SET/` | Gym rollouts, the aggregate metrics file and `scores.json`; vision sets keep no rollouts, because they hold the images; a native suite keeps `scores.json` and `gates.json` only |
 | `baseline/` | the same files for a baseline endpoint run in this session |

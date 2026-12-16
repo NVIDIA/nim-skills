@@ -52,23 +52,47 @@ MAX_BODY = 64 << 20  # an answer larger than this is cut (a BioNeMo prediction c
 MAX_IDS = 50
 
 
-def advance(state: dict[str, Any] | None, *path: str) -> None:
-    """Follow the given states while each edge is legal; stop silently otherwise."""
-    for to in path if state else ():
-        assert state is not None
-        if to not in nd.EDGES.get(state["state"], ()):
-            return
-        try:
-            nd.transition(state, to)
-        except ValueError as exc:
-            nd.log(f"verify: {exc}")
-            return
+def verification_superseded(state: dict[str, Any]) -> NoReturn:
+    nd.emit(
+        False, state["state"], "status",
+        errors=[nd.error(
+            "verification_superseded", "The run changed while verification was in progress",
+            "Check nimdeploy.py status before retrying verification",
+        )], code=nd.EXIT_PRECONDITION,
+    )
 
 
-def remember(state: dict[str, Any] | None, key: str, facts: dict[str, Any]) -> None:
-    if state is not None:
-        state.setdefault("verify", {})[key] = facts
-        nd.save_state(state)
+def run_update_failed(exc: OSError) -> NoReturn:
+    nd.emit(
+        False, "unknown", "status",
+        errors=[nd.error(
+            "run_update_failed", f"cannot update verification state: {exc}",
+            "Restore access to the run folder, then check nimdeploy.py status",
+        )], code=nd.EXIT_PRECONDITION,
+    )
+
+
+def remember(
+    state: dict[str, Any] | None, key: str, facts: dict[str, Any] | None, to: str | None = None
+) -> None:
+    if state is None:
+        return
+    try:
+        saved = nd.update_verification(state, key, facts, to)
+    except OSError as exc:
+        run_update_failed(exc)
+    except nd.VisitLimitError as exc:
+        nimdeploy.refuse(
+            state["state"], "too_many_attempts", str(exc),
+            "Stop retrying and ask the user how to proceed", nd.EXIT_PRECONDITION,
+        )
+    except nd.RecheckUnavailableError as exc:
+        nimdeploy.refuse(
+            state["state"], "recheck_unavailable", str(exc),
+            "Start a new deployment before rechecking", nd.EXIT_PRECONDITION,
+        )
+    if not saved:
+        verification_superseded(state)
 
 
 def finish(
@@ -90,6 +114,20 @@ def finish(
         errors,
         code if code is not None else default,
     )
+
+
+def endpoint_url(value: str) -> str:
+    """Accept a base URL without credentials, query strings, or fragments."""
+    # The messages never repeat the value: it may hold a credential.
+    try:
+        netloc = urllib.parse.urlsplit(value).netloc
+    except ValueError:  # an unclosed IPv6 bracket, or a host that NFKC normalization rejects
+        raise argparse.ArgumentTypeError("could not be parsed as a URL") from None
+    if "@" in netloc:
+        raise argparse.ArgumentTypeError("must not contain user:password@; NIM endpoints take none")
+    if "?" in value or "#" in value:
+        raise argparse.ArgumentTypeError("must not contain a query string or fragment")
+    return value
 
 
 def get_json(
@@ -430,8 +468,8 @@ def container_problem(state: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def budget_exhausted(state: dict[str, Any] | None) -> str | None:
-    """Why a run with a startup budget may not wait any longer (checked BEFORE polling: `advance`
-    swallows the visit-cap error), else None. A clock, not a counter, ends such a run."""
+    """Why a run with a startup budget may not wait any longer (checked BEFORE polling: a spent visit
+    cap would otherwise skip the move to wait_ready without a word), else None. A clock, not a counter, ends such a run."""
     if state is None:
         return None
     left = nd_contract.budget_left_seconds(state, nd.utc_now())
@@ -448,7 +486,7 @@ def budget_exhausted(state: dict[str, Any] | None) -> str | None:
 
 def stop_if_budget_spent(args: argparse.Namespace) -> None:
     """A run with a startup budget whose clock or visit cap is spent asks the user instead of
-    polling (checked BEFORE the first poll: `advance` swallows the visit-cap error)."""
+    polling (checked BEFORE the first poll: a spent visit cap would skip the move to wait_ready)."""
     state = nimdeploy.load_or_fail(args.run) if args.run else None
     spent = budget_exhausted(state)
     if not spent:
@@ -487,14 +525,13 @@ def cmd_ready(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
     family, family_source, inputs = run_family(args, state)
     row = families.spec(family, inputs)
-    advance(state, "wait_ready")
+    remember(state, "ready", None, "wait_ready")
     dead = container_problem(state)  # before the port: an exited container has no port mapping
     if dead:
         container_exited(state, args.url, dead, 0)
     mismatch = port_problem(state)
     if mismatch:
-        remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]})
-        advance(state, "diagnose")
+        remember(state, "ready", {"ready": False, "port_mismatch": mismatch["message"]}, "diagnose")
         finish(state, False, "diagnose", {"ready": False, "url": args.url}, [mismatch])
     base = args.url.rstrip("/")
     auto = args.health_path == "auto"
@@ -538,16 +575,14 @@ def cmd_ready(args: argparse.Namespace) -> None:
                     facts.update(profile_check=check, warnings=profile_warning(check))
                 if check and check["status"] == "mismatch":
                     profile_mismatch(state, facts, check)
-                remember(state, "ready", facts)
-                advance(state, "verify")
+                remember(state, "ready", facts, "verify")
                 finish(state, True, "verify", facts)
             last = nd.clip(f"/v1/models -> {listed or detail}", 300)
         if time.monotonic() + args.interval > deadline:
             break
         time.sleep(args.interval)
     facts = {"ready": False, "polls": polls, "url": base, "last": last, "health_path": health}
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     if state is not None:
         facts.update(nextstep.budget_facts(state))
         if "startup_budget_left_min" in facts and facts["startup_budget_left_min"] > 0:
@@ -577,8 +612,7 @@ def container_exited(
     """End the wait at once: the container stopped. Its own message says neither why nor a guess:
     triage reads the log and decides (a missing and a private repository look the same)."""
     facts = {"ready": False, "polls": polls, "url": url, "container": dead}
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     code = dead["exit_code"]
     message = f"the container exited with code {code}; it will not start by itself"
     if dead["status"] not in ("exited", "dead"):
@@ -600,8 +634,7 @@ def profile_mismatch(
 ) -> NoReturn:
     """The server runs another profile than the pinned one: not done; diagnose and ask."""
     facts["ready"] = False
-    remember(state, "ready", facts)
-    advance(state, "diagnose")
+    remember(state, "ready", facts, "diagnose")
     message = (
         f"the server runs profile {', '.join(check['found'])}, not the pinned {check['expected']} "
         "(chosen in nim-select)"
@@ -616,6 +649,9 @@ def profile_mismatch(
 def cmd_smoke(args: argparse.Namespace) -> None:
     state = nimdeploy.load_or_fail(args.run) if args.run else None
     family, how, inputs = run_family(args, state)
+    if not args.dry_run:  # a dry run sends nothing, so it leaves the run as it is
+        recheck = "verify" if state is not None and state["state"] == "done" else None
+        remember(state, "smoke", None, recheck)
     if family != "llm" or args.request_file or args.dry_run or args.text_only:
         smoke_family(args, state, family, how, inputs)
     base = args.url.rstrip("/")
@@ -636,6 +672,7 @@ def cmd_smoke(args: argparse.Namespace) -> None:
     if status == 200 and choices:
         facts = {
             "model": shown_id(model),
+            "url": base,
             "latency_ms": latency,
             "finish_reason": choices[0].get("finish_reason"),
         }
@@ -651,11 +688,10 @@ def cmd_smoke(args: argparse.Namespace) -> None:
                 f"nimdeploy.py record {state['run_id']} --result ok"
             )
         finish(state, True, "record", facts)
-    facts = {"model": shown_id(model), "latency_ms": latency, "status": status}
+    facts = {"model": shown_id(model), "url": base, "latency_ms": latency, "status": status}
     if warnings:
         facts["warnings"] = warnings
-    remember(state, "smoke", facts)
-    advance(state, "diagnose")
+    remember(state, "smoke", facts, "diagnose")
     message = f"chat completion returned {status}: {detail or payload}"[:300]
     finish(
         state,
@@ -758,8 +794,7 @@ def send_step(
 def smoke_failure(
     state: dict[str, Any] | None, facts: dict[str, Any], code: str, message: str, fix: str
 ) -> NoReturn:
-    remember(state, "smoke", facts)
-    advance(state, "diagnose")
+    remember(state, "smoke", facts, "diagnose")
     finish(state, False, "diagnose", facts, [nd.error(code, message[:300], fix)])
 
 
@@ -808,7 +843,7 @@ def smoke_family(
     if family == "vlm" and request is None:
         smoke_vlm(args, state, row, base, model, steps, guessed, switched)
     facts: dict[str, Any] = {
-        "model": shown_id(model or short), "family": family, "api": row["api"],
+        "model": shown_id(model or short), "url": base, "family": family, "api": row["api"],
         "request_path": steps[0]["path"] if steps else None,
     }  # fmt: skip
     warnings: list[str] = []
@@ -888,7 +923,8 @@ def smoke_vlm(
     token count of the image request is larger than the twin's. When the family was only guessed
     from an image name, an image problem is a warning and the text request decides."""
     facts: dict[str, Any] = {
-        "model": shown_id(model), "family": "vlm", "api": row["api"], "request_path": steps[0]["path"],
+        "model": shown_id(model), "url": base, "family": "vlm", "api": row["api"],
+        "request_path": steps[0]["path"],
     }  # fmt: skip
     warnings: list[str] = list(switched or [])
     answers: dict[str, tuple[bool, dict[str, Any], str, int, str]] = {}
@@ -1012,8 +1048,13 @@ def cmd_triage(args: argparse.Namespace) -> None:
     facts: dict[str, Any] = {"matches": matches, "lines_scanned": len(lines)}
     if not matches:
         facts["tail"] = [nd.scrub(line[:300]) for line in lines[-20:]]
-    remember(state, "triage", {"matches": [match["id"] for match in matches]})
-    advance(state, "diagnose")
+    if state is not None:
+        try:
+            state, recorded = nd.record_triage(state, {"matches": [match["id"] for match in matches]})
+        except OSError as exc:
+            run_update_failed(exc)
+        if not recorded:
+            verification_superseded(state)
     finish(state, True, "ask_user", facts)
 
 
@@ -1025,7 +1066,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     ready = sub.add_parser("ready", help="poll until the endpoint is ready")
-    ready.add_argument("--url", required=True)
+    ready.add_argument("--url", required=True, type=endpoint_url)
     ready.add_argument("--timeout", type=float, default=900)
     ready.add_argument("--interval", type=float, default=5)
     ready.add_argument(
@@ -1037,7 +1078,7 @@ def build_parser() -> argparse.ArgumentParser:
     ready.set_defaults(func=cmd_ready)
     ready.add_argument("--kind", choices=families.FAMILIES, help="NIM family (default: the run's)")
     smoke = sub.add_parser("smoke", help="the request the NIM's family documents")
-    smoke.add_argument("--url", required=True)
+    smoke.add_argument("--url", required=True, type=endpoint_url)
     smoke.add_argument(
         "--model", help="model id (default: the run's model; else the single served id)"
     )

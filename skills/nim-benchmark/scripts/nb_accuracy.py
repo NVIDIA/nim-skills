@@ -318,6 +318,8 @@ def _execute_set(
         "items_hash": items_hash(rows),
         "rewards": [rewards[t] for t in sorted(rewards)],
     }
+    if plan.get("deployment"):
+        summary["deployment"] = plan["deployment"]
     return summary, []
 
 
@@ -331,6 +333,8 @@ def cached_scores(scores: Path, plan: dict[str, Any]) -> dict[str, Any] | None:
         if (
             isinstance(done, dict)
             and done.get("plan_id") == plan.get("plan_id")
+            # Scores measured on another nim-deploy deployment are not this one's.
+            and done.get("deployment") == plan.get("deployment")
             and all(
                 type(done.get(key)) in (int, float) and abs(done[key]) < float("inf")
                 for key in ("items", "score", "low", "high", "truncated_share")

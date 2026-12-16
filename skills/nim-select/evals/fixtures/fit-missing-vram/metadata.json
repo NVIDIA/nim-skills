@@ -1,0 +1,13 @@
+{
+  "profiles": [
+    {
+      "feat_lora": false,
+      "inference_backend": "vllm",
+      "precision": "fp8",
+      "profile_id": "b86caa3119174abb952c5a2eef949985e34ee4feb21c1ccb3e520ddeb6342463",
+      "tensor_parallel_size": 2,
+      "tested_gpu_devices": [],
+      "workspace_hash": "4407bc8b860a5ab4e98beb0a1aabb1eb7ef5409703fa8d4aa2bd088e513723b0"
+    }
+  ]
+}

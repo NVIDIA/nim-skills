@@ -298,11 +298,12 @@ def mounts(inputs: dict[str, Any]) -> list[dict[str, str]]:
     """Every host folder the container mounts, one entry each: {host, container, mode, role}.
 
     The cache entry is first; its `host` is the input string as the user wrote it (`~/...` stays),
-    so the catalog goldens do not change. A model-free local source adds the `model` entry: the
-    REAL path of the folder (links resolved), mounted read-only at the same path. A NeMo
-    Retriever, BioNeMo or other NIM takes the container path and default folder of the cache and
-    the roles `weights`, `output` and the row's own from the family plan (real paths). The
-    renderer, the validation, the listing step and the approval summary all read this function."""
+    so the catalog goldens do not change. A model-free local source adds the `model` entry: its
+    `host` is the REAL path of the folder (links resolved) and its `container` is the path as the
+    user wrote it, the one NIM_MODEL_PATH names, mounted read-only. A NeMo Retriever, BioNeMo or
+    other NIM takes the container path and default folder of the cache and the roles `weights`,
+    `output` and the row's own from the family plan (real paths). The renderer, the validation,
+    the listing step and the approval summary all read this function."""
     plan = families.docker_plan(inputs)
     found = [
         {
