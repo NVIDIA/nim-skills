@@ -79,7 +79,7 @@ the network mode in the plan before asking for approval.
 | plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
 | approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs and how many runs; wait for yes | run | stop |
 | run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | validate results | A client may still be running: confirm stop. Other failures: On failure below |
-| confirm stop | If a timed-out client may still be running, show the errors and ask the user before stopping the identified client | Resume only after the user confirms it stopped | Stop here. Start no more sets, baseline, comparison, or retry |
+| confirm stop | If a timed-out client may still be running, show the errors and ask the user before stopping the identified client | After the user confirms it stopped, follow On failure to retry once with the fix | While the stop is unconfirmed, start no more sets, baseline, comparison, or retry |
 | validate results | Use only the repeats and test sets the script counted after export or score validation. Keep incomplete loads and failed sets out of verdicts | report | Report valid results and list what is incomplete |
 | compare | `scripts/nimbench.py compare runs/RUN --baseline runs/OLD` for two finished folders | report | `baseline_mismatch`: rule 6 |
 | report | Read `runs/RUN/report.md`; show the numbers, the ranges and each verdict | done | On failure below |
@@ -141,8 +141,8 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 ## On failure
 1. Read `errors[].code`, `message` and `fix`, or the saved log named in the fix.
 2. Look the code up in `references/perf.md` or `references/accuracy.md`.
-3. If a client may still be running, follow the confirm-stop step before retrying. Otherwise, retry once with the fix. The same plan id resumes an accuracy run and skips finished sets.
-4. Still failing: stop. Show the user the error and what you tried.
+3. If the script reports that the client may still be running, follow the confirm-stop step. End this attempt and wait for the user to confirm the client stopped before proceeding to step 4.
+4. Retry once with the fix after any required stop confirmation. The same plan id resumes an accuracy run and skips finished sets. If the retry fails, stop and show the user the error and what you tried.
 
 ## Done means
 - `report.md` exists, and every score in it has a 95% range.
