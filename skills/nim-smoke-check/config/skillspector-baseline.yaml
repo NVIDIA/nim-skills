@@ -78,4 +78,52 @@ rules:
     /tmp/other as argv and asserts that run_tool refuses it (refused_command, exit 5) and that the
     fake kubectl never starts. It checks that the script cannot switch to another kubeconfig; no
     file is read.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs*TLS*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is tests/test_nsc_common.py, the unit tests of
+    scripts/nsc_common.py (JSON contract, key masking, URL and TLS checks, request limits, private
+    output files). They run against local fake servers and temporary folders only, and
+    references/security.md documents the request, key and file rules they check.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs*port-forward*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is scripts/nsc_access.py, which works out how to reach the NIM
+    and owns the kubectl port-forward, or its tests in tests/test_nsc_access.py. It starts only
+    kubectl and docker, found on PATH, never through a shell and only with the commands on the
+    allow-list in references/security.md; the tests use a fake kubectl and docker.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs*security compliance*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is tests/test_nsc_security.py, which checks the rules of
+    references/security.md by parsing every script with ast and by runs against local fakes
+    (redirects, key masking, output permissions). It is developer test code: it reads the scripts
+    and never changes them.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs*fake kubectl*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is tests/nsc_testkit.py (the FakeNim server, a fake kubectl and
+    docker, run_cli) or tests/test_nsc_testkit.py, its tests. This is test-only scaffolding: the
+    fakes answer from fixtures on 127.0.0.1 and from a temporary PATH, run_cli starts the skill's
+    own scripts, and the kit's tests start only the kit, small probe scripts and pytest.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs* table*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is tests/test_nsc_features.py, the tests of
+    scripts/nsc_features.py and of the shipped scripts/model_features.json table (matching and
+    test plans). Its one subprocess runs the documented scripts/nsc_features.py --check command of
+    references/model-features.md.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs*path manipulation*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is tests/conftest.py, the pytest setup: it puts scripts/ and
+    tests/ on sys.path, makes sockets fail in the no_network fixture and stops the run when
+    pytest's temporary folder fails the scripts' private-folder check (references/security.md,
+    Tests). It contacts nothing.
 fingerprints: []

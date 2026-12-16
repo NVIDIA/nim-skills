@@ -43,7 +43,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 8. Never put a secret value in a command, file or run: pass names only. The guard hook (`references/hook.md`) blocks the must-never rules.
 9. A Kubernetes run from nim-select must carry placement for the selected GPU: the `node_selector` (or `node_hostnames`) that nim-select worked out from this cluster's nodes, unless the user explicitly answers the placement question with `placement=none` (`references/handoff.md`). Missing placement stays blocked; never a label you guess from a PCI id or a GPU name. Validation and approve both run `kubectl get nodes -l SELECTOR` on the run's own context: it must match at least one node and only the selected GPU's nodes. Show the `placement` block of the approval summary. If its `verification` is `unverified`, ask the user to confirm the labels in that summary, then use their approval token with `--confirm-placement`; `confirm_handoff=yes` is not that confirmation. A skipped placement check cannot authorize approval. A selector enforces GPU placement, not model fit or free capacity.
 
-`SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"` with the real folder; `references/` is under it too. For a new run, start with `scripts/nimdeploy.py new --target TARGET` and either `--from FILE` or `--set image=IMAGE`, as shown in the intake rows. For a known run, start with `scripts/nimdeploy.py status RUN`. Scripts print one JSON object; follow its `next`, `facts.next_command` and each `errors[].fix`.
+`SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"` with the real folder; `references/` is under it too. For a new run, start with `scripts/nimdeploy.py new --target TARGET` and either `--from FILE` or `--set image=IMAGE`. For a known run, start with `scripts/nimdeploy.py status RUN`. Scripts print one JSON object; follow its `next`, `facts.next_command` and each `errors[].fix`.
 
 ## When not to use
 - A question about NIM architecture, ports, profiles or env vars with nothing to deploy: answer it directly.
@@ -56,8 +56,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | name | required | how to get | ask if missing |
 |---|---|---|---|
 | target | yes | the user. "Local machine", "this machine" or "docker" means `docker`: do not ask. Else `helm` (nim-llm chart), or `nim-operator` (NIMCache + NIMService) | "Where should it run: this machine with Docker, Kubernetes with Helm, or Kubernetes with the NIM Operator?" |
-| image | yes | the user, with an explicit tag. A Hugging Face id or folder and no image: ask nim-select `model-free` for it, or ask "vLLM or SGLang model-free NIM?" and take the newest plain tag from nim-select `resolve`; never invent one | "Which image and tag?" |
-| model | only a model-free image or the nim CLI runner | Model-free image (name contains `model-free`): the source as `model_path` (`hf://org/model` or an absolute folder; `references/model-free.md`). A regular NIM image already contains its model (a native embedding or reranking 2.x image asks for `engine_model_name` instead): never ask for `model`, and never pull the image to look (except the model-free listing step); the scripts read its port metadata themselves, read-only | "Which model should it serve (for example hf://org/model)?" |
+| image | yes | the user, with an explicit tag. A Hugging Face id or folder and no image: ask nim-select `model-free` for it, or ask "vLLM or SGLang model-free NIM?" and take the newest plain tag from nim-select `resolve` | "Which image and tag?" |
+| model | only a model-free image or the nim CLI runner | Model-free image (name contains `model-free`): the source as `model_path` (`hf://org/model` or an absolute folder; `references/model-free.md`). A regular NIM image already contains its model (a native embedding or reranking 2.x image asks for `engine_model_name` instead): never ask for `model`, and never pull the image to look (except the model-free listing step) | "Which model should it serve (for example hf://org/model)?" |
 | family | no | the select file, image labels and name; ask only if the summary shows a wrong guess | "Is it embedding, reranking, BioNeMo or vision-language?" |
 | engine_model_name | embedding or reranking NIM 2.x | the select file or the user | "Which model should it serve?" |
 | name | yes | docker default: the image name without registry path, tag and digest (`llama-3.1-8b-instruct`). Kubernetes: the user | k8s only: "What should it be called?" |
@@ -66,7 +66,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | gpus | yes | docker default `all` (model-free image: no default; ask which GPUs and which profile). Kubernetes: the user, a count | k8s only: "How many GPUs?" |
 | context, namespace | k8s targets | the user. `kubectl config get-contexts` lists choices; never pick one | "Which kube context and namespace?" |
 | ngc_secret | k8s targets | the user: name of the Secret that holds `NGC_API_KEY` | "What is the name of the NGC key Secret?" |
-| pass_hf_token | a gated or private Hugging Face model | the user says so: `yes`; the user exports `HF_TOKEN` themselves | "Is the Hugging Face model gated or private?" |
+| pass_hf_token, hf_token_secret | a gated or private Hugging Face model | the user says so. docker: `pass_hf_token=yes`; the user exports `HF_TOKEN` themselves. k8s targets: `hf_token_secret`, the name of the Secret that holds `HF_TOKEN`; never `pass_hf_token` | "Is the Hugging Face model gated or private?" |
 | token | approve | the user's reply to the summary | "Reply with the token to approve." |
 
 Docker defaults are recorded with source `default`, listed in `facts.defaulted`. If the user says "from the image", "default" or "you pick" for name, model or port, use them and do not ask again. Show `port_source` (the image, else the docs, else the documented default flagged "not verified") and `run_basis` too.
@@ -114,7 +114,6 @@ A `set` that changes an input after render returns the run to render (render, va
 | Using the current context or `default` namespace "because it works" | Ask the user for both, every time |
 | `helm ... --set image.tag=...` or editing `values.yaml` | `nimdeploy.py set RUN image=...`, render, new approval |
 | Chaining apply and wait with `&&` | Two calls: apply, then `then_command` |
-| Saying "deployed" after apply | Wait for ready, then smoke |
 | Approving to save the user a step | Show the token and wait for it |
 | Retrying a failed apply straight away | Triage, read the docs, ask, then change an input |
 | Asking for the model, name, port or GPUs of a regular image on Docker (not `engine_model_name`), or offering to fetch registry metadata | Use the defaults and show them in the approval summary |

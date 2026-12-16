@@ -18,7 +18,8 @@ is refused with `model_free_end_of_support`. Docs: `deployment/model-free-nim.ht
 | `model_profile` | the pin: a generated profile NAME such as `vllm-tp1-pp1` (or an id copied from the listing) |
 | `served_model_name` | default: `ORG/NAME` of the source, the folder name for a local folder; shown in the summary |
 | `extra_args` | engine arguments after the image (below) |
-| `pass_hf_token` | `yes` for a gated or private Hugging Face model; the user exports `HF_TOKEN` |
+| `pass_hf_token` | Docker: `yes` for a gated or private Hugging Face model; the user exports `HF_TOKEN` |
+| `hf_token_secret` | Kubernetes: for such a model, the name of the Secret that holds `HF_TOKEN`; never `pass_hf_token` there |
 | `startup_timeout_min` | 1 to 240: the budget for the first start (default 60 remote, 20 local) |
 | `skip_fit_listing` | `yes` only after the user declined the listing check |
 | `confirm_remote_code` | `yes` only with the user's explicit yes (below) |
@@ -137,7 +138,7 @@ percent of each GPU it uses.
 |---|---|
 | catalog NIM | `NGC_API_KEY` |
 | model-free `hf://` or local, Docker | no key (the public image pulls without a login, the Hub is read without one) |
-| model-free `hf://` gated or private | `HF_TOKEN` (`pass_hf_token=yes`; Kubernetes: Secret `hf_token_secret`) |
+| model-free `hf://` gated or private | `HF_TOKEN` (Docker: `pass_hf_token=yes`; Kubernetes: Secret `hf_token_secret`) |
 | model-free `ngc://` | `NGC_API_KEY` |
 | any model-free run on Kubernetes | the pull Secret `ngc_secret` stays |
 

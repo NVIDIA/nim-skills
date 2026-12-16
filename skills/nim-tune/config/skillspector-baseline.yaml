@@ -96,4 +96,13 @@ rules:
       docker.extra_run_args and asserts bad_run_args with exit code 2, as the
       test in test_docker_target.py does. The fixture uses a fake Docker
       executable.
+  - id: TP4
+    path: SKILL.md
+    message: '*Description-behavior mismatch*code also performs*grammar*'
+    reason: >-
+      Reviewed 2026-12-16: The chunk is tests/test_tune_source.py, or scripts/tune_source.py that
+      it tests: the model-source grammar, mount and folder rules, refusal tables and profile-name
+      layout that run_campaign.py checks before it tunes a model-free NIM. These are pure checks
+      that read only file metadata, and references/model-free.md documents the refusals they make;
+      no campaign, container or network call is involved.
 fingerprints: []

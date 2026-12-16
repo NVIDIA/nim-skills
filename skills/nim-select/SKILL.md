@@ -2,18 +2,16 @@
 name: nim-select
 description: >-
   Check NVIDIA NIM fit before pulling, including run-to-check-fit requests and a Hugging Face or
-  local model on a model-free NIM. List compatible models or select an image and profile. Leave unloaded for pull-only, deployment-only
-  (nim-deploy), runtime tuning (nim-tune), or smoke tests.
-  nimselect.py dispatches selection commands. modelfree.py, mf_source.py and mf_estimate.py read a
-  model's files and estimate its GPU fit on a model-free NIM. env_inspect.py reads
-  host or Kubernetes capacity. ngc_api.py, cnd.py and registry_labels.py read catalog, image
-  and profile metadata. fit.py compares profiles with the supplied GPU and host facts. choose.py
-  ranks image versions. listing.py builds model lists and caches NGC replies by default.
-  ns_common.py reads and writes private JSON; result files require --out.
-  locality.py uses timezone, language and Google reachability to suggest a registry, and provides
-  the Cloudflare country lookup the agent calls after consent. Selection does not pull or deploy.
-  Developer tests: tests/ns_testkit.py provides local HTTP fixtures, mocks and subprocesses;
-  tests/test_security.py tests output permissions, redirects and script source checks.
+  local model on a model-free NIM. List compatible models or select an image and profile. Leave
+  unloaded for pull-only, deployment-only (nim-deploy), runtime tuning (nim-tune), or smoke tests.
+  nimselect.py dispatches commands. modelfree.py, mf_source.py and mf_estimate.py read a model's
+  files to estimate GPU fit. env_inspect.py reads host or Kubernetes capacity. ngc_api.py, cnd.py
+  and registry_labels.py read catalog, image and profile metadata. fit.py compares profiles with
+  GPU and host facts. choose.py ranks image versions. listing.py builds model lists and caches NGC
+  replies. ns_common.py reads and writes private JSON. locality.py suggests a registry from
+  timezone, language and Google reachability; its Cloudflare country lookup needs consent. Tests:
+  tests/ns_testkit.py (local HTTP fixtures, mocks, subprocesses) and tests/test_security.py
+  (output permissions, redirects, script source checks).
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA

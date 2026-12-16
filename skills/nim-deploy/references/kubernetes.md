@@ -12,7 +12,7 @@ Operator path NIM Operator 3.0.2 or later. Secrets are created by the user and p
 NAME only:
 - an image pull secret for `nvcr.io` (`pull_secret`, type docker-registry);
 - a generic secret holding `NGC_API_KEY` (`ngc_secret`);
-- optionally a secret holding `HF_TOKEN` (`hf_token_secret`).
+- optionally a secret holding `HF_TOKEN` (`hf_token_secret`; `pass_hf_token` is Docker only, a pod does not read the shell).
 Ask the user for the secret names. Never ask for the key values.
 
 ## Helm chart `nim-llm` (v2.x)
