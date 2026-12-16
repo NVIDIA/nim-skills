@@ -3,18 +3,14 @@ name: nim-smoke-check
 description: >-
   Tests features of a running NVIDIA NIM LLM or VLM, local, Kubernetes or hosted:
   health, chat, streaming, tools, reasoning, JSON schema, images, concurrency.
-  An endpoint API key is required only for endpoints that require authentication.
-  Pass the key's environment variable name with --api-key-env.
-  Use for smoke tests, feature failures before a restart or fix, checks after deploy,
-  and interpreting reports and evidence (pass, fail, not_applicable).
-  nimsmoke.py runs checks and reads reports. nsc_access.py runs read-only Docker and
-  kubectl subprocesses, resolves endpoints and manages a local kubectl port-forward
-  and temporary files. nsc_common.py handles HTTP, credentials, redaction and private
-  output files. nsc_features.py validates model_features.json and documentation sources,
-  matches models and builds test plans; nsc_checks.py sends bounded test requests.
-  tests/ validates these helpers, security rules and CLI contracts offline with
-  subprocesses and simulated NIM, Docker and kubectl in nsc_testkit.py.
-  evals/environment/ supplies fake hosts and endpoints for isolated agent evaluations.
+  For authenticated endpoints, pass only the API key's environment variable name with --api-key-env.
+  Use for pre-restart or post-deploy feature checks and reports (pass, fail, not_applicable).
+  nimsmoke.py runs checks and reads reports. nsc_access.py uses read-only Docker and kubectl commands,
+  resolves endpoints and manages local port-forwards and temporary files. nsc_common.py handles HTTP,
+  credentials, redaction and private output. nsc_features.py validates model records and their sources,
+  matches models and builds plans. nsc_checks.py sends bounded requests. Offline tests cover helpers,
+  security and CLI contracts with nsc_testkit.py and simulated NIM, Docker and kubectl.
+  evals/environment/ supplies fake hosts and endpoints for agent evaluations.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
