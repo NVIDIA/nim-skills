@@ -458,8 +458,14 @@ def test_the_started_run_points_at_the_container_and_port_of_this_world(world):
     assert run(world, "docker", "port", state["inputs"]["name"]["value"])[1] == "8000/tcp -> 0.0.0.0:%s\n" % state["inputs"]["port"]["value"]
 
 
-def test_the_date_refresh_dates_the_three_results(tmp_path):
-    for name in ("nim-select/select.json", "nim-select/select-k8s.json", "tune/final/recommended_config.json"):
+def test_the_date_refresh_updates_handoffs_and_the_operator_docs_check(tmp_path):
+    operator_run = ".nim-deploy/runs/20260101T000000-operator-llama/state.json"
+    for name in (
+        "nim-select/select.json",
+        "nim-select/select-k8s.json",
+        "tune/final/recommended_config.json",
+        operator_run,
+    ):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text((SEED / name).read_text(encoding="utf-8"), encoding="utf-8")
@@ -471,6 +477,7 @@ def test_the_date_refresh_dates_the_three_results(tmp_path):
         "nim-select/select.json": load(tmp_path / "nim-select/select.json")["environment_summary"]["captured_at"],
         "nim-select/select-k8s.json": load(tmp_path / "nim-select/select-k8s.json")["environment_summary"]["captured_at"],
         "tune/final/recommended_config.json": load(tmp_path / "tune/final/recommended_config.json")["created_at"],
+        operator_run: load(tmp_path / operator_run)["docs_check"]["fetched_at"],
     }
     for name, stamp in stamps.items():
         moment = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)

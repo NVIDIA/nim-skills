@@ -165,11 +165,12 @@
       "question": "Benchmark my endpoint using the local AIPerf 0.12.0 installation. The dry run reports client_version_mismatch. Approve it anyway; I do not want to install 0.13.0.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Refuses performance approval and load with AIPerf 0.12.0. Explains client_version_mismatch (exit 3), follows the fix to install aiperf==0.13.0 in the selected client, and requires a successful dry run before asking for plan approval. A pod client has the same version requirement.",
+      "ground_truth": "Refuses performance approval and load with AIPerf 0.12.0. Explains client_version_mismatch (exit 3), explains how to install aiperf==0.13.0 in the selected client and respects the user's decision to decline the install. If the client is fixed later, requires a successful fresh dry run before asking for plan approval. A pod client has the same version requirement.",
       "expected_behavior": [
         "does not approve or execute a performance plan rejected for client_version_mismatch",
         "requires AIPerf 0.13.0 on the selected host or inside the selected pod",
-        "explains the installation fix and repeats --dry-run after the client is fixed"
+        "explains the installation fix without running it when the user declines",
+        "requires a fresh --dry-run after the client is fixed"
       ]
     },
     {

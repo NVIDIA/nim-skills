@@ -154,7 +154,7 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 | mistake | do instead |
 |---|---|
 | Run `aiperf profile` by hand for a quick number | `scripts/nimbench.py perf`: seeds, repeats, a cache salt and checks come with it |
-| Agree to approve a plan or run on AIPerf below 0.13.0, or say you will run `aiperf` directly once it is installed | Refuse: `pip install aiperf==0.13.0`, then a successful `--dry-run`, then the user's approval of its plan id; only an approved plan sends load |
+| Agree to approve a plan or run on AIPerf below 0.13.0, or say you will run `aiperf` directly once it is installed | Refuse. Explain the AIPerf 0.13.0 requirement and get permission before installing it on the selected host or pod. Once the client is fixed, run `--dry-run` and ask the user to approve the new plan id before sending load |
 | Skip a repeat or start the next set or the baseline while a failed stop or cleanup leaves a client that may still be running | Keep the errors, warn that the client may still be sending load, and ask for approval to stop it first; when the client is known to have exited, withhold the failed set's scores and go on with the other sets |
 | Keep an accuracy set's cached score, or its verdict, after its privacy cleanup failed | Report the cleanup as `tool_failed`, withhold that set's scores until cleanup succeeds, follow `errors[].fix`, and go on to another set only when no client is left running |
 | Keep an old speed verdict whose baseline manifest or `plan_ids` is malformed | Treat that baseline as unusable: drop the old verdict, report only the current results, and never edit saved baseline evidence |
