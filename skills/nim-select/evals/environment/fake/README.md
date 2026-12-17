@@ -77,12 +77,19 @@ The fake covers the tools above and Python's own calls. These still show the rea
 - `uname`, `hostname`, `platform.machine()` and `arch`: the container's real values (the world
   says x86_64; run the image on amd64).
 - Tools that are not faked (`helm`, `crictl`, `nvidia-ctk`, `docker compose`, `top`): absent or real.
-- Network is live for NGC and the location check (Google `generate_204`, Cloudflare). The skill
-  has no variables to redirect them.
+- Network is live for NGC and the location check (Google `generate_204`, Cloudflare);
+  huggingface.co is not live, see below. The skill has no variables to redirect them.
 - The China NIM distributor catalogs (`io.chancloud.com`, `resource.turingcm.com`,
   `nim.turingcm.com`, `tgc.turing-agi.com`) are answered by `nim_eval_fake_host` at their real
   names, from the `http` block of `world.json` and the files in `fixtures/cnd/`. A path the block
   does not list answers 404. Lichan repositories other than the two with fixtures list no image.
+- huggingface.co is answered the same way for the repositories the model-free evals ask about
+  (`Qwen/Qwen3-0.6B`, `Qwen/Qwen3-8B`, `meta-llama/Llama-3.1-8B-Instruct`,
+  `deepseek-ai/DeepSeek-V3`, `Qwen/Qwen3-235B-A22B-FP8`, `unsloth/gemma-3-27b-it`): the public
+  model record and `config.json` recorded on 2026-12-07 (the files of `tests/fixtures/hf`, copied
+  to `fixtures/hf/`). The gated Llama repository answers 401 for `config.json`, any other
+  repository 404. A model-free eval that names another repository needs its two files and two
+  routes.
 - `docker manifest inspect` fails with an auth error rather than reading the registry.
 
 ## Adding a world
