@@ -24,7 +24,7 @@ from _testkit import runs_home as runs_home
 pytestmark = pytest.mark.usefixtures("runs_home")
 
 STAR = "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4"
-MODEL_FREE = "nvcr.io/nim/nvidia/model-free-nim:2.1.4"
+MODEL_FREE = "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"
 
 
 def env() -> dict[str, str]:
@@ -125,12 +125,19 @@ def test_default_name_is_the_sanitized_image_leaf(image: str, name: str) -> None
 def test_a_model_free_image_asks_for_the_model_source() -> None:
     code, payload = new(f"image={MODEL_FREE}")
     assert (code, payload["state"], payload["next"]) == (0, "plan", "ask_user")
-    assert payload["facts"]["missing"] == ["model_path"]
+    # a model-free run has no GPU default: the profile or tensor parallel size must match them
+    assert payload["facts"]["missing"] == ["model_path", "gpus"]
+    assert "gpus" not in payload["facts"]["inputs"]
     run = payload["facts"]["run_id"]
     code, payload = run_cli(
         "nimdeploy.py", "set", run, "model_path=hf://Qwen/Qwen3-0.6B", env=env()
     )
+    assert (payload["state"], payload["facts"]["missing"]) == ("plan", ["gpus"])
+    code, payload = run_cli("nimdeploy.py", "set", run, "gpus=device=0", env=env())
     assert (payload["state"], payload["facts"]["missing"]) == ("render", [])
+    inputs = payload["facts"]["inputs"]
+    assert inputs["served_model_name"] == "Qwen/Qwen3-0.6B"  # a default, shown in the summary
+    assert inputs["name"] == "vllm-qwen-qwen3-0-6b"  # not the image leaf, which every run shares
 
 
 def test_the_summary_shows_each_default_and_the_approval_keeps_the_final_values() -> None:

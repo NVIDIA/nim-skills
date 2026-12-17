@@ -1,0 +1,82 @@
+{
+ "gated": false,
+ "id": "nvidia/Llama-3.3-70B-Instruct-FP8",
+ "safetensors": {
+  "parameters": {
+   "BF16": 2102665216,
+   "F8_E4M3": 68451041280
+  },
+  "total": 70553706496
+ },
+ "sha": "fde04ee76a27704c88f569542ef023b57d4d0362",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 874
+  },
+  {
+   "rfilename": "model-00001-of-00015.safetensors",
+   "size": 4819363200
+  },
+  {
+   "rfilename": "model-00002-of-00015.safetensors",
+   "size": 4983044160
+  },
+  {
+   "rfilename": "model-00003-of-00015.safetensors",
+   "size": 4899126392
+  },
+  {
+   "rfilename": "model-00004-of-00015.safetensors",
+   "size": 4899159416
+  },
+  {
+   "rfilename": "model-00005-of-00015.safetensors",
+   "size": 4899159408
+  },
+  {
+   "rfilename": "model-00006-of-00015.safetensors",
+   "size": 4983044296
+  },
+  {
+   "rfilename": "model-00007-of-00015.safetensors",
+   "size": 4899126416
+  },
+  {
+   "rfilename": "model-00008-of-00015.safetensors",
+   "size": 4899159416
+  },
+  {
+   "rfilename": "model-00009-of-00015.safetensors",
+   "size": 4899159408
+  },
+  {
+   "rfilename": "model-00010-of-00015.safetensors",
+   "size": 4983044296
+  },
+  {
+   "rfilename": "model-00011-of-00015.safetensors",
+   "size": 4899126416
+  },
+  {
+   "rfilename": "model-00012-of-00015.safetensors",
+   "size": 4899159416
+  },
+  {
+   "rfilename": "model-00013-of-00015.safetensors",
+   "size": 4899159408
+  },
+  {
+   "rfilename": "model-00014-of-00015.safetensors",
+   "size": 4983044296
+  },
+  {
+   "rfilename": "model-00015-of-00015.safetensors",
+   "size": 3812709816
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 170254
+  }
+ ]
+}

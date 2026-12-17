@@ -854,8 +854,19 @@ def _numbers(tag: str) -> tuple[int, ...]:
     return parsed[0] if parsed else ()
 
 
+def plain_builds(tags: list[str]) -> list[str]:
+    """The plain build tags of a list: three or more numbers and no suffix (`2.1.7`). A moving alias
+    (`2.1`), a variant (`2.1.8-model`), a prerelease and a hardware build are not plain."""
+    found = []
+    for tag in tags:
+        parsed = parse_tag(tag)
+        if parsed is not None and not parsed[1] and len(parsed[0]) >= 3:
+            found.append(tag)
+    return found
+
+
 def choose_tag(
-    repo: dict[str, Any], requested: str | None, digests: Digests | None = None
+    repo: dict[str, Any], requested: str | None, digests: Digests | None = None, plain_only: bool = False
 ) -> tuple[str, str, list[str]]:
     """Pick the tag to evaluate: (tag, tag_source, notes).
 
@@ -863,10 +874,14 @@ def choose_tag(
     build it stands for is used), `newest_version` (no tag asked for), `latest_replaced` (`latest`
     asked for and a version tag exists) or `latest_tag_field` (no version tag; the repo's
     latestTag is used). `digests` (tag -> image digest, from the public image list) tell what an
-    alias stands for; without them the version numbers do.
+    alias stands for; without them the version numbers do. With `plain_only`, the tag chosen
+    without a request (no tag, or `latest`) is the newest plain build (plain_builds) when the
+    repository lists one: an alias such as `2.1` that stands for `2.1.8-model` does not lift a
+    variant over it. A tag the caller names is never filtered.
     """
     tags = [t for t in repo.get("tags") or [] if isinstance(t, str) and t]
-    newest = newest_version(tags, digests)
+    plain = plain_builds(tags) if plain_only else []
+    newest = newest_version(plain, digests) if plain else newest_version(tags, digests)
     latest_field = repo.get("latestTag") if isinstance(repo.get("latestTag"), str) else None
     name = repo.get("name") or "this repository"
     if requested == "latest" and newest:

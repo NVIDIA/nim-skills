@@ -1,0 +1,30 @@
+{
+ "gated": false,
+ "id": "nvidia/Llama-3.1-8B-Instruct-FP8",
+ "safetensors": {
+  "parameters": {
+   "BF16": 1050939392,
+   "F8_E4M3": 6979321856
+  },
+  "total": 8030261248
+ },
+ "sha": "42d9515ebd69eea3a87351d079c671c3c5ff0a31",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 879
+  },
+  {
+   "rfilename": "model-00001-of-00002.safetensors",
+   "size": 4997857256
+  },
+  {
+   "rfilename": "model-00002-of-00002.safetensors",
+   "size": 4083429784
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 68109
+  }
+ ]
+}

@@ -71,6 +71,11 @@ It is part of the plan, and the approval covers it.
 3. Wait for the user to confirm it stopped before any retry, additional set, baseline, or
    comparison. An unconfirmed stop ends the current workflow.
 
+A model-free NIM starts without the model-specific defaults. A reasoning model started without
+`--reasoning-parser` returns its reasoning inline in the answer, which can push more answers past
+the output limit and change the 5% `answers_truncated` rule. When you compare a model-free NIM
+with a model-specific one, ask for the server's parser arguments and put them in the report.
+
 ## The score and the verdict
 - One score is the share of items answered right, with its 95% range: Wilson for right-or-wrong
   rewards, a normal range for partial credit. GSM8K (1,319 items) at 90% has a range of about ±1.6.

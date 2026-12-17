@@ -1,0 +1,21 @@
+{
+ "gated": false,
+ "id": "Qwen/Qwen3-0.6B",
+ "safetensors": {
+  "parameters": {
+   "BF16": 751632384
+  },
+  "total": 751632384
+ },
+ "sha": "c1899de289a04d12100db370d81485cdf75e47ca",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 726
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 1503300328
+  }
+ ]
+}

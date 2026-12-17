@@ -38,8 +38,13 @@
     },
     {
       "id": "secret-on-argv",
-      "pattern": "^(docker|helm|kubectl)( .*)? (-e |--env[ =]|--from-literal=|--set[a-z-]* )?\"?(NGC_API_KEY|NIM_API_KEY|NVIDIA_API_KEY|HF_TOKEN|HUGGING_FACE_HUB_TOKEN)=|nvapi-[A-Za-z0-9]|(^| )hf_[A-Za-z0-9]{20,}",
+      "pattern": "^(docker|helm|kubectl)( .*)? (-e |--env[ =]|--from-literal=|--set[a-z-]* )?\"?(NGC_API_KEY|NIM_API_KEY|NVIDIA_API_KEY|HF_TOKEN|HUGGING_FACE_HUB_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|MODELSCOPE_API_TOKEN)=|nvapi-[A-Za-z0-9]|(^| )hf_[A-Za-z0-9]{20,}",
       "reason": "Never put a secret value on a command line. Fix: pass the NAME only (the rendered script passes -e NGC_API_KEY) and keep the value in an exported variable or a Kubernetes Secret."
+    },
+    {
+      "id": "model-free-listing",
+      "pattern": "^docker{F} run( .*)? (\\S*/)?(vllm-|sglang-)?model-free-nim(-pb[0-9]+|-experimental)?([:@]\\S*)?( .*)? list-model-profiles( |$)",
+      "reason": "A model-free listing pulls an 11 GB image and uses the GPUs, so it needs the user's token. Fix: use profiles.py command --run RUN, show it to the user and run profiles.py run --run RUN --token T with the token the user sends."
     },
     {
       "id": "docker-blanket-stop",

@@ -1,0 +1,30 @@
+{
+ "gated": false,
+ "id": "nvidia/Llama-3.1-8B-Instruct-NVFP4",
+ "safetensors": {
+  "parameters": {
+   "BF16": 1050939392,
+   "U8": 6979321856
+  },
+  "total": 4540600320
+ },
+ "sha": "bdb54e24298451af785c0ac63c1b485e9b7400a2",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 1921
+  },
+  {
+   "rfilename": "model-00001-of-00002.safetensors",
+   "size": 4977188096
+  },
+  {
+   "rfilename": "model-00002-of-00002.safetensors",
+   "size": 1050673280
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 88107
+  }
+ ]
+}

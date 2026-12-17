@@ -1,0 +1,77 @@
+{
+ "gated": false,
+ "id": "ibm-granite/granite-4.0-h-small",
+ "safetensors": {
+  "parameters": {
+   "BF16": 32207337984
+  },
+  "total": 32207337984
+ },
+ "sha": "b8c0982bab7fde4eb48110f5a069527c008fab39",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 1799
+  },
+  {
+   "rfilename": "model-00001-of-00014.safetensors",
+   "size": 4931823752
+  },
+  {
+   "rfilename": "model-00002-of-00014.safetensors",
+   "size": 4805655352
+  },
+  {
+   "rfilename": "model-00003-of-00014.safetensors",
+   "size": 4684967104
+  },
+  {
+   "rfilename": "model-00004-of-00014.safetensors",
+   "size": 4805655392
+  },
+  {
+   "rfilename": "model-00005-of-00014.safetensors",
+   "size": 4805655400
+  },
+  {
+   "rfilename": "model-00006-of-00014.safetensors",
+   "size": 4684967136
+  },
+  {
+   "rfilename": "model-00007-of-00014.safetensors",
+   "size": 4805655400
+  },
+  {
+   "rfilename": "model-00008-of-00014.safetensors",
+   "size": 4805655400
+  },
+  {
+   "rfilename": "model-00009-of-00014.safetensors",
+   "size": 4684967136
+  },
+  {
+   "rfilename": "model-00010-of-00014.safetensors",
+   "size": 4805655400
+  },
+  {
+   "rfilename": "model-00011-of-00014.safetensors",
+   "size": 4805655400
+  },
+  {
+   "rfilename": "model-00012-of-00014.safetensors",
+   "size": 4805655400
+  },
+  {
+   "rfilename": "model-00013-of-00014.safetensors",
+   "size": 4684967144
+  },
+  {
+   "rfilename": "model-00014-of-00014.safetensors",
+   "size": 2297808752
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 48915
+  }
+ ]
+}

@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import approvals as ap
 import handoff as ho
 import nd_common as nd
+import nd_contract
 import nextstep as ne
 import placement
 import runners
@@ -77,11 +78,23 @@ def parse_pairs(state: str, pairs: list[str]) -> dict[str, str]:
 RENDERED_STATES = ("validate", "approve")  # files exist and `set` is still allowed
 
 
-def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "user") -> None:
+def check_model_inputs(state: dict[str, Any]) -> None:
+    """A model-free run: the source grammar, the engine argument and env tables, duplicates."""
+    try:
+        nd_contract.check_inputs(nd.run_inputs(state), state["target"])
+    except nd.ModelInputError as exc:
+        refuse(state["state"], exc.code, str(exc), exc.fix)
+
+
+def accept_inputs(
+    state: dict[str, Any], values: dict[str, Any], source: str = "user", check: bool = True
+) -> None:
     """Store inputs; refuse secret-looking values (exit 5) before anything is saved.
 
     Values from result files (source select or tune) were checked by handoff.py and may be lists
-    (extra_args) or a mapping (env)."""
+    (extra_args) or a mapping (env). With check=False the caller runs check_model_inputs once
+    every input that belongs together is stored (a tuned argument that needs the user's
+    confirm_remote_code must not be judged before that value is in)."""
     secret = sorted(key for key, value in values.items() if nd.looks_secret(key, value))
     if secret:
         message = f"input(s) {', '.join(secret)} look like secret values; they are not stored"
@@ -94,6 +107,22 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
             "(nim-select lists the ids); ask the user if unsure"
         )
         refuse(state["state"], "profile_not_pinned", message, fix)
+    for key in ("model_free", "skip_fit_listing", "confirm_remote_code", "pass_hf_token"):
+        if key in values and source != "select":
+            try:
+                nd.flag(values[key])
+            except ValueError:
+                refuse(state["state"], "bad_input", f"{key} must be yes or no, got {values[key]!r}",
+                       f"Pass {key}=yes or {key}=no")  # fmt: skip
+    if "startup_timeout_min" in values:
+        text = str(values["startup_timeout_min"]).strip()
+        if not (text.isdigit() and 1 <= int(text) <= 240):
+            refuse(state["state"], "bad_input",
+                   f"startup_timeout_min must be a whole number of minutes from 1 to 240, got {text[:20]!r}",
+                   "Pass startup_timeout_min=N with N between 1 and 240")  # fmt: skip
+    if "family" in values and values["family"] not in nd_contract.FAMILIES:
+        refuse(state["state"], "bad_input", f"family must be one of {', '.join(nd_contract.FAMILIES)}",
+               "Pass family=llm (or vlm); a model-free NIM is one of these two")  # fmt: skip
     if values.get("runner") and values["runner"] not in runners.registry():
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
@@ -138,6 +167,10 @@ def accept_inputs(state: dict[str, Any], values: dict[str, Any], source: str = "
         # `nim run <model>` starts what model names: a model that followed the image follows it
         state["inputs"]["model"] = {"value": values["image"], "source": source}
     state["backend"] = nd.input_value(state, "backend")
+    checked = ("image", "model_free", "model_path", "extra_args", "env", "served_model_name",
+               "model_profile", "confirm_remote_code")  # fmt: skip
+    if check and any(key in checked or key.startswith("env.") for key in values):
+        check_model_inputs(state)
     if state["target"] == "docker" and ("runner" in values or not state.get("runner")):
         # saved once, so a later NIM_DEPLOY_RUNNER cannot swap the runner of an existing run
         state["runner"] = runners.name_of({"inputs": state.get("inputs", {})})
@@ -257,8 +290,14 @@ def cmd_new(args: argparse.Namespace) -> None:
         state["handoff"] = plan.record
         for source in ("select", "tune"):  # tune after select: its digest pin wins
             chosen = {k: e["value"] for k, e in plan.values.items() if e["source"] == source}
-            accept_inputs(state, chosen, source)
-    accept_inputs(state, {**({"model": args.model} if args.model else {}), **values})
+            accept_inputs(state, chosen, source, check=False)  # checked once, below
+    accept_inputs(
+        state, {**({"model": args.model} if args.model else {}), **values}, check=not plan
+    )
+    if plan:
+        # the files' values and the user's together, as handoff.build judged them: a tuned
+        # --trust-remote-code is allowed by the user's confirm_remote_code, which is stored last
+        check_model_inputs(state)
     apply_defaults(state)
     nd.transition(state, "plan")
     enter_render_when_ready(state)
@@ -370,7 +409,7 @@ def cmd_advance(args: argparse.Namespace) -> None:
             current, "illegal_transition", message, f"Legal next states from {current}: {allowed}"
         )
     visits = state.get("attempts", {}).get(to, 0)
-    if visits >= nd.MAX_VISITS:
+    if visits >= nd.visit_cap(state, to):
         fix = "Stop retrying. Show the user the errors so far and ask how to proceed."
         message = f"state {to!r} already visited {visits} times"
         facts = {"attempts": state["attempts"]}
@@ -423,6 +462,11 @@ def cmd_approve(args: argparse.Namespace) -> None:
     wrong_state(state, "approve")
     docs_gate(state)
     facts = summary_or_fail(state)
+    # a listing that says the model does not fit is a refusal here, whatever state it left the run in
+    fit = nd_contract.fit_view(state)
+    if state["state"] != "rollback" and fit["status"] in nd_contract.FIT_REFUSALS:
+        code, fix = nd_contract.FIT_REFUSALS[fit["status"]]
+        refuse(state["state"], code, str(fit.get("detail")), fix, nd.EXIT_PRECONDITION)
     if args.token != facts["token"]:
         show = ne.script(f"nimdeploy.py approval-summary {args.run}")
         fix = f"Run {show}, show it to the user and use the token they send"
@@ -705,7 +749,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="a nim-select select.json or env.json, or a nim-tune recommended_config.json "
         "(repeatable); --set values win over the files",
     )
-    new.add_argument("--model", help="needed for model-free images and the nim CLI runner")
+    new.add_argument(
+        "--model",
+        help="needed for the nim CLI runner (a model-free image takes its source as "
+        "--set model_path=hf://org/model)",
+    )
     new.add_argument(
         "--set", action="append", metavar="KEY=VALUE", help="user-given input (repeatable)"
     )

@@ -1,0 +1,141 @@
+{
+ "gated": false,
+ "id": "unsloth/Llama-3.3-70B-Instruct",
+ "safetensors": {
+  "parameters": {
+   "BF16": 70553706496
+  },
+  "total": 70553706496
+ },
+ "sha": "99cd0d2c829e92a67c844f9144c2509632e5c87f",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 891
+  },
+  {
+   "rfilename": "model-00001-of-00030.safetensors",
+   "size": 4584408808
+  },
+  {
+   "rfilename": "model-00002-of-00030.safetensors",
+   "size": 4664167376
+  },
+  {
+   "rfilename": "model-00003-of-00030.safetensors",
+   "size": 4999711704
+  },
+  {
+   "rfilename": "model-00004-of-00030.safetensors",
+   "size": 4966157032
+  },
+  {
+   "rfilename": "model-00005-of-00030.safetensors",
+   "size": 4664134408
+  },
+  {
+   "rfilename": "model-00006-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00007-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00008-of-00030.safetensors",
+   "size": 4999711728
+  },
+  {
+   "rfilename": "model-00009-of-00030.safetensors",
+   "size": 4966157056
+  },
+  {
+   "rfilename": "model-00010-of-00030.safetensors",
+   "size": 4664134408
+  },
+  {
+   "rfilename": "model-00011-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00012-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00013-of-00030.safetensors",
+   "size": 4999711728
+  },
+  {
+   "rfilename": "model-00014-of-00030.safetensors",
+   "size": 4966157056
+  },
+  {
+   "rfilename": "model-00015-of-00030.safetensors",
+   "size": 4664134408
+  },
+  {
+   "rfilename": "model-00016-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00017-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00018-of-00030.safetensors",
+   "size": 4999711728
+  },
+  {
+   "rfilename": "model-00019-of-00030.safetensors",
+   "size": 4966157056
+  },
+  {
+   "rfilename": "model-00020-of-00030.safetensors",
+   "size": 4664134408
+  },
+  {
+   "rfilename": "model-00021-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00022-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00023-of-00030.safetensors",
+   "size": 4999711728
+  },
+  {
+   "rfilename": "model-00024-of-00030.safetensors",
+   "size": 4966157056
+  },
+  {
+   "rfilename": "model-00025-of-00030.safetensors",
+   "size": 4664134408
+  },
+  {
+   "rfilename": "model-00026-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00027-of-00030.safetensors",
+   "size": 4664167408
+  },
+  {
+   "rfilename": "model-00028-of-00030.safetensors",
+   "size": 4999711728
+  },
+  {
+   "rfilename": "model-00029-of-00030.safetensors",
+   "size": 4966173536
+  },
+  {
+   "rfilename": "model-00030-of-00030.safetensors",
+   "size": 2101346432
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 59615
+  }
+ ]
+}

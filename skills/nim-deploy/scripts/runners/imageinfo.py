@@ -5,8 +5,10 @@
 
 Never pulls an image and never reads or prints credentials. Sources, in order: `docker image
 inspect` (a local image), `docker buildx imagetools inspect` and `skopeo inspect --config` (the
-registry, with the user's own registry login). Only the exposed tcp ports and the port variables
-of the image environment are kept; the rest of `Env` (which can hold secrets) is dropped.
+registry, with the user's own registry login). Only the exposed tcp ports, the port variables of
+the image environment, five NIM labels (hints: each value is clipped), the `User` and whether a
+HEALTHCHECK is defined are kept; the rest of `Env` and the labels (which can hold secrets or
+private names) are dropped.
 """
 
 from __future__ import annotations
@@ -16,11 +18,26 @@ import json
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import nd_common as nd
 
 DOCUMENTED_PORT = "8000"  # NIM LLM documents NIM_SERVER_PORT=8000; not verified for any image
 PORT_ENV = ("NIM_HTTP_API_PORT", "NIM_SERVER_PORT")  # variables that name the API port
 LOOKUP_TIMEOUT = 30
+# Labels are hints, compared with known values and never printed raw. The model-free image has an
+# EMPTY name label and type `llm`: its repository name identifies it, not a label.
+LABEL_KEYS = (
+    "com.nvidia.nim.type",
+    "com.nvidia.nim.category",
+    "com.nvidia.nim.version",
+    "com.nvidia.nim.name",
+    "com.nvidia.nim.model",
+    "com.nvidia.nim.model_download_protocol",
+)
 
 
 def _config_of(data: Any) -> dict[str, Any] | None:
@@ -77,7 +94,9 @@ def inspect_image(image: str) -> dict[str, Any]:
     """Read-only image metadata, without pulling: the local image, else the registry.
 
     Order: `docker image inspect` (local), `docker buildx imagetools inspect`, `skopeo inspect
-    --config`. Returns {"via", "ports", "env", "errors"}; env keeps only the port variables."""
+    --config`. Returns {"via", "ports", "env", "labels", "user", "healthcheck", "errors"}; env
+    keeps only the port variables, labels only the allowlist above (each clipped to 128 characters),
+    `user` is the image's `User` (or None) and `healthcheck` says whether one is defined."""
     commands = [
         (
             "docker image inspect",
@@ -98,13 +117,29 @@ def inspect_image(image: str) -> dict[str, Any]:
         exposed = config.get("ExposedPorts") or {}
         ports = sorted({key.split("/")[0] for key in exposed if str(key).endswith("/tcp")}, key=int)
         env = dict(item.split("=", 1) for item in config.get("Env") or [] if "=" in item)
+        raw_labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+        health = config.get("Healthcheck")
+        user = config.get("User")
         return {
             "via": via,
             "ports": ports,
             "env": {k: env[k] for k in PORT_ENV if k in env},
+            "labels": {
+                k: nd.clip(raw_labels[k]) for k in LABEL_KEYS if isinstance(raw_labels.get(k), str)
+            },
+            "user": nd.clip(user) if isinstance(user, str) and user else None,
+            "healthcheck": isinstance(health, dict) and health.get("Test") not in (None, ["NONE"]),
             "errors": errors,
         }
-    return {"via": None, "ports": [], "env": {}, "errors": errors}
+    return {
+        "via": None,
+        "ports": [],
+        "env": {},
+        "labels": {},
+        "user": None,
+        "healthcheck": False,
+        "errors": errors,
+    }
 
 
 def resolve_container_port(image: str) -> dict[str, Any]:

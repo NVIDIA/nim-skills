@@ -35,6 +35,14 @@ def test_state_round_trips() -> None:
     assert nd_state.run_inputs(state) == {"image": "i", "run_id": "run1"}
 
 
+def test_loading_a_run_that_does_not_exist_creates_no_folder(runs_home: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        nd_state.load_state("20260101T000000-docker-nothing")
+    assert not (runs_home / "runs" / "20260101T000000-docker-nothing").exists()
+    assert nd_state.run_path("run9") == runs_home / "runs" / "run9" and not (runs_home / "runs" / "run9").exists()
+    assert nd_state.run_dir("run9").is_dir()  # a run that writes into its folder still creates it
+
+
 @pytest.fixture
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NIM_DEPLOY_HOME", raising=False)

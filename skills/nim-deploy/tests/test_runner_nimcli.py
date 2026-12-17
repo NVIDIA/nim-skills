@@ -34,7 +34,7 @@ CASES: dict[str, dict[str, Any]] = {
         "env": {"NIM_MAX_MODEL_LEN": "8192"},
     },
     "model-free": {
-        "model": "nvcr.io/nim/nvidia/model-free-nim:2.1.4",
+        "model": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
         "model_path": "hf://Qwen/Qwen3-0.6B",
     },
 }

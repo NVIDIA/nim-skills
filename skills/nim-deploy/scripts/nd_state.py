@@ -55,7 +55,7 @@ EDGES: dict[str, tuple[str, ...]] = {
     "apply": ("wait_ready", "diagnose"),
     "wait_ready": ("verify", "diagnose"),
     "verify": ("record", "diagnose"),
-    "diagnose": ("rollback", "render", "record"),
+    "diagnose": ("rollback", "render", "record", "wait_ready"),  # wait_ready: a slow start goes on
     "rollback": ("record",),
     "record": ("done",),
     "done": ("wait_ready", "verify", "diagnose"),  # a finished run can be rechecked or stopped
@@ -104,7 +104,7 @@ HANDOFF_CONFIRM = "confirm_handoff"  # the user's yes to result files that need 
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 BARE_SCRIPT = re.compile(
-    r"(?<![\w/.\-])(nimdeploy|verify|validate|render_docker|render_k8s|approvals|guard)\.py\b"
+    r"(?<![\w/.\-])(nimdeploy|verify|validate|render_docker|render_k8s|approvals|guard|profiles)\.py\b"
 )
 
 
@@ -226,10 +226,16 @@ def runs_root() -> Path:
     return ensure_runs_root(Path(home) if home else default_runs_root())
 
 
-def run_dir(run_id: str) -> Path:
+def run_path(run_id: str) -> Path:
+    """The folder of a run, not created (a look-up of a run id that may not exist)."""
     if not RUN_ID.fullmatch(run_id):
         raise ValueError(f"invalid run id: {run_id!r}")
-    path = runs_root() / "runs" / run_id
+    return runs_root() / "runs" / run_id
+
+
+def run_dir(run_id: str) -> Path:
+    """The folder of a run, created (mode 0700) when a run writes into it."""
+    path = run_path(run_id)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
@@ -277,7 +283,7 @@ class RunChangedError(RuntimeError):
 
 
 def load_state(run_id: str) -> RunState:
-    path = run_dir(run_id) / "state.json"
+    path = run_path(run_id) / "state.json"  # look before creating: a wrong id leaves no folder
     try:
         text = path.read_text()
     except FileNotFoundError:
@@ -358,7 +364,7 @@ def update_verification(
             (state.get("verify") or {}).pop(key, None)
         else:
             state.setdefault("verify", {})[key] = facts
-        if to in EDGES.get(state["state"], ()) and state.get("attempts", {}).get(to, 0) < MAX_VISITS:
+        if to in EDGES.get(state["state"], ()) and state.get("attempts", {}).get(to, 0) < visit_cap(state, to):
             transition_locked(state, to, None)
         else:
             if key == "ready" and facts is None:
@@ -381,7 +387,7 @@ def record_triage(
         checks = state.setdefault("verify", {})
         checks["triage"] = facts
         if "diagnose" in EDGES.get(state["state"], ()) and (
-            state.get("attempts", {}).get("diagnose", 0) < MAX_VISITS
+            state.get("attempts", {}).get("diagnose", 0) < visit_cap(state, "diagnose")
         ):
             transition_locked(state, "diagnose", None)
         else:
@@ -411,6 +417,11 @@ def missing_inputs(state: dict[str, Any]) -> list[str]:
         extra = further(run_inputs(state)) if further else []
     else:
         required = REQUIRED.get(state["target"], ())
+        import modelsource  # at use time: modelsource imports nd_state
+
+        inputs = run_inputs(state)
+        if modelsource.is_model_free(inputs.get("image"), inputs) and not inputs.get("model_path"):
+            extra = ["model_path"]  # a model-free image has no model inside, on every target
     missing = [key for key in required if input_value(state, key) in (None, "")]
     missing += [key for key in extra if key not in missing]
     return missing + [i["key"] for i in handoff_pending(state) if i["key"] not in missing]
@@ -496,7 +507,18 @@ def overridden_pending(state: dict[str, Any]) -> list[dict[str, str]]:
             )
     image = (given.get("image") or {}).get("value")
     profile_by_user = (inputs.get("model_profile") or {}).get("source") == "user"
-    if image and input_value(state, "image") != image and not profile_by_user:
+    import modelsource  # at use time: modelsource imports nd_state
+
+    flat = run_inputs(state)
+    profile_record = record.get("profile") or {}
+    # A model-free profile NAME is generated per start and stays valid on another tag (the fit
+    # check goes stale through basis_sha256); only a catalog profile id belongs to one image.
+    tag_bound = not (
+        modelsource.is_model_free(flat.get("image"), flat)
+        or profile_record.get("mode", "pinned") != "pinned"
+        or profile_record.get("id") is None
+    )
+    if image and input_value(state, "image") != image and not profile_by_user and tag_bound:
         found.append(
             {
                 "key": "model_profile",
@@ -525,7 +547,12 @@ def overridden_pending(state: dict[str, Any]) -> list[dict[str, str]]:
 
 def approval_bindings(state: dict[str, Any]) -> dict[str, Any]:
     """The inputs an approval record carries; the guard reads only these, never live inputs."""
-    keys = ("name", "image", "model", "port", "container_port", "gpus", "model_profile")
+    # model_path, extra_args and confirm_remote_code are informational: the hash of the rendered
+    # artifacts (the approval token) already covers env, arguments, mounts and key names.
+    keys = (
+        "name", "image", "model", "port", "container_port", "gpus", "model_profile",
+        "model_path", "extra_args", "confirm_remote_code",
+    )
     bound = {key: input_value(state, key) for key in keys}
     local = state["target"] == "docker"  # frozen now, so a later env change cannot swap the runner
     return {
@@ -555,6 +582,15 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
     return None
 
 
+def visit_cap(state: dict[str, Any], to: str) -> int:
+    """How often a state may be entered: 3, except `wait_ready` and `diagnose` of a run with a
+    startup budget (a model-free run): max(30, chunks + 5), because every chunk of a long first
+    start ends in diagnose and goes back to wait_ready. A clock, not a counter, ends such a run."""
+    import nd_contract  # at use time: nd_contract imports modules that import this one
+
+    return nd_contract.visit_cap_for(run_inputs(state), to, MAX_VISITS)
+
+
 def withdraw_handoff(run_id: str) -> None:
     folder = run_dir(run_id)
     (folder / PENDING_ENDPOINT_FILE).unlink(missing_ok=True)
@@ -569,7 +605,7 @@ def reset_readiness(state: dict[str, Any]) -> None:
 
 
 def transition(state: dict[str, Any], to: str, artifacts: list[str] | None = None) -> None:
-    """Move along a legal edge, hash artifacts, count visits (3 per state), then save."""
+    """Move along a legal edge, hash artifacts, count visits (3 per state; see visit_cap), then save."""
     recovering = state["state"] == "diagnose" and to == "render"
     if recovering or to in ("diagnose", "wait_ready", "verify", "record", "rollback"):
         with handoff_lock(state["run_id"]):
@@ -613,7 +649,7 @@ def transition_locked(state: dict[str, Any], to: str, artifacts: list[str] | Non
         )
     for step in required:
         visits = attempts.get(step, 0)
-        if visits >= MAX_VISITS:
+        if visits >= visit_cap(state, step):
             raise VisitLimitError(
                 f"state {step!r} already had {visits} visit(s); ask the user before retrying"
             )

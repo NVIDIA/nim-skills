@@ -127,6 +127,23 @@ def test_latest_is_replaced() -> None:
     assert notes and "2.1.4" in notes[0]
 
 
+def test_plain_only_does_not_lift_a_variant_through_an_alias() -> None:
+    """`2.1` stands for `2.1.8-model` (the same digest): the general choice takes that variant over
+    the plain 2.1.7; `plain_only` keeps to plain builds, and a tag the caller names stays valid."""
+    tags = ["2.1.8-model", "2.1", "2.1.7", "2.1.6", "2.1.6-other", "2.2.0-rc1", "2.1.8-RTX"]
+    digests = {"2.1.8-model": "sha256:a", "2.1": "sha256:a", "2.1.7": "sha256:b", "2.1.6": "sha256:c"}
+    repo = {"name": "x", "tags": tags, "latestTag": "latest"}
+    assert ngc_api.choose_tag(repo, None, digests)[0] == "2.1.8-model"  # the shared resolver's own choice
+    assert ngc_api.choose_tag(repo, None, digests, plain_only=True) == ("2.1.7", "newest_version", [])
+    assert ngc_api.choose_tag(repo, "latest", digests, plain_only=True)[:2] == ("2.1.7", "latest_replaced")
+    assert ngc_api.choose_tag(repo, "2.1.8-model", digests, plain_only=True) == ("2.1.8-model", "requested", [])
+    assert ngc_api.choose_tag(repo, "2.1", digests, plain_only=True)[:2] == ("2.1.8-model", "alias_replaced")
+    # no plain build at all: the general choice still applies
+    only = {"name": "x", "tags": ["2.1.8-model", "2.1.6-other"], "latestTag": "latest"}
+    assert ngc_api.choose_tag(only, None, plain_only=True)[0] == "2.1.8-model"
+    assert ngc_api.plain_builds(tags) == ["2.1.7", "2.1.6"]
+
+
 @pytest.mark.parametrize("tag", ["1.8.0-RTX", "2.0.13", "1.15.5"])
 def test_requested_tag_kept(tag: str) -> None:
     repo = fixture_json("ngc", "repo-llama-3.1-8b-instruct.json")

@@ -23,7 +23,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engineargs
+import modelsource
 import nd_common as nd
+import nd_contract
 from nd_common import RenderError, whole_number
 
 KINDS = ("helm", "nim-operator")
@@ -43,17 +46,24 @@ run inputs read (required: image namespace context name ngc_secret gpus):
   pull_secret        image pull secret (default: none)
   replicas           pod count (default 1)
   model_profile      helm env NIM_MODEL_PROFILE; operator NIMCache profiles + nimCache.profile
-  model_path         model-free source, NIM_MODEL_PATH (default: unset)
-  served_model_name  helm model.name (default: `model`); operator NIM_SERVED_MODEL_NAME
+                     (a model-free run: env NIM_MODEL_PROFILE, the generated profile name)
+  model_path         model-free source, NIM_MODEL_PATH: hf://org/model or ngc://... (a local
+                     folder is Docker only); a model-free image needs it
+  served_model_name  helm model.name (default: `model`) and env NIM_SERVED_MODEL_NAME; operator
+                     NIM_SERVED_MODEL_NAME
   hf_token_secret    Secret with key HF_TOKEN (default: none)
   extra_args         backend args (shell string): helm customArgs, operator spec.args
   env                extra non-secret environment, {NAME: value}
+  startup_timeout_min  minutes the first start may take (default 60 for a model-free run); sets the
+                     operator startup probe unless startup_failure_threshold is set
+  confirm_remote_code  yes only after the user agreed to --trust-remote-code (model-free)
   cache_size         model cache size (default 50Gi); storage_class (default: cluster default)
 helm only:     helm_chart (default nim/nim-llm), helm_chart_version (default: latest)
 operator only: use_nimcache (default true; false when model_path is set),
                engine (tensorrt_llm|vllm|sglang), tp (default gpus),
                service_type (ClusterIP|NodePort|LoadBalancer), service_port (8000),
-               startup_failure_threshold (default 120 x 10 s = 20 min)
+               startup_failure_threshold (default 120 x 10 s = 20 min; model-free: the startup
+               budget x 6)
 """
 _TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -138,7 +148,24 @@ def _env(extra: Any) -> list[dict[str, str]]:
     return result
 
 
-def _common(inputs: dict[str, Any]) -> dict[str, Any]:
+def model_free_parts(inputs: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """(env, args) of a model-free run: the env without a context length that repeats
+    `--max-model-len`; in mode `args` the parallel sizes are env and no longer arguments (a tune
+    candidate replaces the arguments and would drop them; a value is never rendered twice)."""
+    env = nd_contract.merged_env(inputs)
+    args = nd.parse_extra_args(inputs.get("extra_args"))
+    pin = engineargs.engine_pin(inputs)
+    if pin.mode == "args":
+        for value, name in ((pin.tp, "NIM_TENSOR_PARALLEL_SIZE"), (pin.pp, "NIM_PIPELINE_PARALLEL_SIZE")):
+            if value:
+                env.setdefault(name, str(value))
+        args = engineargs.strip_pin_args(args)
+    return env, args
+
+
+def _common(inputs: dict[str, Any], target: str = "helm") -> dict[str, Any]:
+    model_free = modelsource.is_model_free(inputs.get("image"), inputs)
+    nd_contract.check_inputs(inputs, target)  # model-free runs only
     for label in ("name", "namespace", "ngc_secret", "pull_secret", "hf_token_secret"):
         value = inputs.get(label)
         if (
@@ -163,6 +190,9 @@ def _common(inputs: dict[str, Any]) -> dict[str, Any]:
     context = inputs.get("context")
     if not isinstance(context, str) or not context or any(ord(char) < 33 for char in context):
         raise RenderError("context must be a kube context name without spaces")
+    env_input, args = inputs.get("env"), parse_extra_args(inputs.get("extra_args"))
+    if model_free:
+        env_input, args = model_free_parts(inputs)
     return {
         "repository": repository,
         "tag": tag,
@@ -170,8 +200,8 @@ def _common(inputs: dict[str, Any]) -> dict[str, Any]:
         "replicas": whole_number(inputs, "replicas", 1),
         "pull_secret": inputs.get("pull_secret"),
         "cache_size": cache_size,
-        "env": _env(inputs.get("env")),
-        "args": parse_extra_args(inputs.get("extra_args")),
+        "env": _env(env_input),
+        "args": args,
         "node_selector": node_selector(inputs),
         "node_hostnames": node_hostnames(inputs),
     }
@@ -179,7 +209,7 @@ def _common(inputs: dict[str, Any]) -> dict[str, Any]:
 
 def render_helm(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Return (values, command). The command reads `-f values.yaml` relative to the run folder."""
-    common = _common(inputs)
+    common = _common(inputs, "helm")
     if len(inputs["name"]) > 53:
         raise RenderError("name must be at most 53 characters for a Helm release")
     model: dict[str, Any] = {"ngcAPISecret": inputs["ngc_secret"]}
@@ -227,6 +257,9 @@ def render_helm(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
             }
         }
     env = list(common["env"])
+    # model.name only feeds `helm test`: a model-free NIM reads the env (a catalog run is unchanged)
+    if inputs.get("served_model_name") and modelsource.is_model_free(inputs.get("image"), inputs):
+        env.append({"name": "NIM_SERVED_MODEL_NAME", "value": str(inputs["served_model_name"])})
     if inputs.get(
         "model_profile"
     ):  # model.profile only feeds multi-node; single-node reads the env var
@@ -266,7 +299,8 @@ def _probe(path: str, initial_delay: int, failure_threshold: int) -> dict[str, A
 
 
 def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
-    common = _common(inputs)
+    common = _common(inputs, "nim-operator")
+    model_free = modelsource.is_model_free(inputs.get("image"), inputs)
     name, namespace = inputs["name"], inputs["namespace"]
     pinned = common["node_selector"]
     if common["node_hostnames"]:
@@ -349,15 +383,21 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
             "service": {"type": service_type, "port": whole_number(inputs, "service_port", 8000)}
         },
     }
+    if model_free:  # the model-free NIM writes its cache and generated files as group 0 (not verified
+        spec["userID"], spec["groupID"] = 1000, 0  # on a cluster: the server dry run checks them)
     if pinned:
         spec["nodeSelector"] = pinned
     if env:
         spec["env"] = env
     if common["args"]:  # each option and value is its own list item
         spec["args"] = common["args"]
-    # Operator defaults, written out so a reviewer sees them and large models can raise them.
+    # Operator defaults, written out so a reviewer sees them and large models can raise them. A
+    # run with a startup budget (model-free) derives the threshold from it: minutes x 6 probes of
+    # 10 s, unless the user set startup_failure_threshold.
+    budget, _ = nd_contract.startup_minutes(inputs)
+    threshold = budget * 6 if budget is not None else 120
     spec["startupProbe"] = _probe(
-        "/v1/health/ready", 30, whole_number(inputs, "startup_failure_threshold", 120)
+        "/v1/health/ready", 30, whole_number(inputs, "startup_failure_threshold", threshold)
     )
     spec["readinessProbe"] = _probe("/v1/health/ready", 15, 3)
     spec["livenessProbe"] = _probe("/v1/health/live", 15, 3)

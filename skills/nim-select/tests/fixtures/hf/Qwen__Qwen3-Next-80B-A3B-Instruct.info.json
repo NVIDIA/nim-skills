@@ -1,0 +1,185 @@
+{
+ "gated": false,
+ "id": "Qwen/Qwen3-Next-80B-A3B-Instruct",
+ "safetensors": {
+  "parameters": {
+   "BF16": 81324862720
+  },
+  "total": 81324862720
+ },
+ "sha": "9c7f2fbe84465e40164a94cc16cd30b6999b0cc7",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 1154
+  },
+  {
+   "rfilename": "model-00001-of-00041.safetensors",
+   "size": 3999619256
+  },
+  {
+   "rfilename": "model-00002-of-00041.safetensors",
+   "size": 3999841784
+  },
+  {
+   "rfilename": "model-00003-of-00041.safetensors",
+   "size": 3999515584
+  },
+  {
+   "rfilename": "model-00004-of-00041.safetensors",
+   "size": 3999842000
+  },
+  {
+   "rfilename": "model-00005-of-00041.safetensors",
+   "size": 3999842208
+  },
+  {
+   "rfilename": "model-00006-of-00041.safetensors",
+   "size": 3999853216
+  },
+  {
+   "rfilename": "model-00007-of-00041.safetensors",
+   "size": 3999841912
+  },
+  {
+   "rfilename": "model-00008-of-00041.safetensors",
+   "size": 3999842000
+  },
+  {
+   "rfilename": "model-00009-of-00041.safetensors",
+   "size": 3999843192
+  },
+  {
+   "rfilename": "model-00010-of-00041.safetensors",
+   "size": 3999517808
+  },
+  {
+   "rfilename": "model-00011-of-00041.safetensors",
+   "size": 4000181296
+  },
+  {
+   "rfilename": "model-00012-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00013-of-00041.safetensors",
+   "size": 3999517472
+  },
+  {
+   "rfilename": "model-00014-of-00041.safetensors",
+   "size": 3999843984
+  },
+  {
+   "rfilename": "model-00015-of-00041.safetensors",
+   "size": 4000181736
+  },
+  {
+   "rfilename": "model-00016-of-00041.safetensors",
+   "size": 3999517256
+  },
+  {
+   "rfilename": "model-00017-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00018-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00019-of-00041.safetensors",
+   "size": 3999844096
+  },
+  {
+   "rfilename": "model-00020-of-00041.safetensors",
+   "size": 3999855040
+  },
+  {
+   "rfilename": "model-00021-of-00041.safetensors",
+   "size": 3999843792
+  },
+  {
+   "rfilename": "model-00022-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00023-of-00041.safetensors",
+   "size": 3999517464
+  },
+  {
+   "rfilename": "model-00024-of-00041.safetensors",
+   "size": 3999844264
+  },
+  {
+   "rfilename": "model-00025-of-00041.safetensors",
+   "size": 4000181296
+  },
+  {
+   "rfilename": "model-00026-of-00041.safetensors",
+   "size": 3999517472
+  },
+  {
+   "rfilename": "model-00027-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00028-of-00041.safetensors",
+   "size": 3999843984
+  },
+  {
+   "rfilename": "model-00029-of-00041.safetensors",
+   "size": 3999855320
+  },
+  {
+   "rfilename": "model-00030-of-00041.safetensors",
+   "size": 3999843672
+  },
+  {
+   "rfilename": "model-00031-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00032-of-00041.safetensors",
+   "size": 3999843880
+  },
+  {
+   "rfilename": "model-00033-of-00041.safetensors",
+   "size": 3999517688
+  },
+  {
+   "rfilename": "model-00034-of-00041.safetensors",
+   "size": 4000181496
+  },
+  {
+   "rfilename": "model-00035-of-00041.safetensors",
+   "size": 3999843792
+  },
+  {
+   "rfilename": "model-00036-of-00041.safetensors",
+   "size": 3999517472
+  },
+  {
+   "rfilename": "model-00037-of-00041.safetensors",
+   "size": 3999843872
+  },
+  {
+   "rfilename": "model-00038-of-00041.safetensors",
+   "size": 3999844264
+  },
+  {
+   "rfilename": "model-00039-of-00041.safetensors",
+   "size": 3999854888
+  },
+  {
+   "rfilename": "model-00040-of-00041.safetensors",
+   "size": 3365572496
+  },
+  {
+   "rfilename": "model-00041-of-00041.safetensors",
+   "size": 3301131296
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 7200097
+  }
+ ]
+}

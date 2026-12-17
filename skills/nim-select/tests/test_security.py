@@ -30,6 +30,7 @@ from typing import Any
 import cnd
 import env_inspect
 import locality
+import mf_source
 import ngc_api
 import ns_common as ns
 import pytest
@@ -41,8 +42,11 @@ from ns_testkit import (
     fake_docker,
     fixture,
     run_cli,
+    hf_root,
+    hf_routes,
     serve,
     set_harbor_base,
+    set_hf_base,
     set_ngc_base,
     set_tgc_base,
     set_turingcm_base,
@@ -192,7 +196,7 @@ def test_a_redirect_is_never_followed(monkeypatch: pytest.MonkeyPatch) -> None:
         with serve({"*": (302, target)}) as first:
             root = first.base.removesuffix("/v2")
             set_ngc_base(monkeypatch, first.base)
-            for set_base in (set_harbor_base, set_tgc_base, set_turingcm_base):
+            for set_base in (set_harbor_base, set_tgc_base, set_turingcm_base, set_hf_base):
                 set_base(monkeypatch, root)
             with pytest.raises(ns.ScriptError) as ngc:
                 ngc_api.get_json("/repos/nim/meta/llama-3.1-8b-instruct")
@@ -207,7 +211,10 @@ def test_a_redirect_is_never_followed(monkeypatch: pytest.MonkeyPatch) -> None:
                     cnd.search(source, "qwen3.6-27b")
                 assert info.value.code == "cnd_unreachable"
                 assert "redirect" in info.value.message, info.value.message
-            assert len(first.requests) >= 5
+            with pytest.raises(ns.ScriptError) as hub:
+                mf_source.HubClient().fetch(mf_source.parse_source("hf://qwen/qwen3-0.6b"))
+            assert (hub.value.code, hub.value.exit_code) == ("hf_bad_response", ns.EXIT_EXTERNAL)
+            assert len(first.requests) >= 6
     assert elsewhere.requests == []
 
 
@@ -223,6 +230,68 @@ def test_every_request_goes_through_open_url() -> None:
         in ("urlopen", "build_opener", "OpenerDirector", "HTTPConnection", "HTTPSConnection")
     ]
     assert openers == [("ns_common.py", "build_opener")]
+
+
+# --- Hugging Face -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("target", ROGUE)
+def test_the_huggingface_host_ignores_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], target: str
+) -> None:
+    """Neither a NIM_SELECT_ variable nor the variables Hugging Face's own tools read change the
+    host of the two Hub routes, and no token is read: the requests carry no Authorization."""
+    for name in ("NIM_SELECT_HF_BASE", "HF_ENDPOINT", "HF_HUB_ENDPOINT", "HUGGINGFACE_CO_URL_HOME"):
+        monkeypatch.setenv(name, target)
+    for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HOME"):
+        monkeypatch.setenv(name, "hf_FAKE_not_a_token")
+    assert mf_source.HF_BASE == "https://huggingface.co"
+    with pytest.raises(ns.ScriptError) as info:
+        mf_source.HubClient().fetch(mf_source.parse_source("hf://Qwen/Qwen3-0.6B"))
+    assert info.value.code == "hf_unreachable"
+    assert sent == ["https://huggingface.co/api/models/Qwen/Qwen3-0.6B?blobs=true"]
+
+
+def test_no_credential_header_is_sent_to_huggingface(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HF_TOKEN", "hf_FAKE_not_a_token")
+    with serve(hf_routes("Qwen/Qwen3-0.6B")) as fake:
+        set_hf_base(monkeypatch, hf_root(fake))
+        mf_source.HubClient().fetch(mf_source.parse_source("hf://Qwen/Qwen3-0.6B"))
+    assert len(fake.headers) == 2
+    for headers in fake.headers:
+        lowered = {key.lower(): value for key, value in headers.items()}
+        assert not {"authorization", "cookie", "x-api-key"} & set(lowered)
+        assert "hf_FAKE" not in json.dumps(headers)
+    assert "hf_FAKE" not in json.dumps(fake.requests)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["hf://a/b?x=1", "hf://../x", "hf://a/%2e%2e", "hf://a/b%2f..", "hf://a/b/../c", "hf://a\\b/c", "hf://a/b#x", "hf://a/b\r\nX-Evil: 1", "hf://a:b/c"],
+)
+def test_huggingface_ids_cannot_inject_a_path_or_query(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], source: str
+) -> None:
+    """The id is checked against the grammar before it is put in a URL: nothing is sent."""
+    with pytest.raises(ns.ScriptError) as info:
+        mf_source.HubClient().fetch(mf_source.parse_source(source))
+    assert info.value.code == "model_source_invalid" and sent == []
+
+
+def test_the_model_free_modules_start_no_program_and_only_one_names_the_hub() -> None:
+    """The three modules of the model-free command run no program (the estimate is arithmetic
+    and the folder is read with os calls), and only mf_source.py names the Hub host."""
+    for name in ("mf_source", "mf_estimate", "modelfree"):
+        tree = ast.parse((SCRIPTS / f"{name}.py").read_text(encoding="utf-8"))
+        imported = {
+            alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
+        } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+        assert not imported & {"subprocess", "shlex", "socket", "ctypes", "pickle", "marshal"}, name
+        calls = {getattr(node.func, "attr", getattr(node.func, "id", "")) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        assert not calls & {"system", "popen", "Popen", "exec", "eval", "__import__", "getenv"}, name
+    for path in sorted(SCRIPTS.glob("*.py")):
+        if path.name != "mf_source.py":
+            assert "huggingface.co" not in path.read_text(encoding="utf-8"), path.name
 
 
 # --- programs and files -----------------------------------------------------------------------

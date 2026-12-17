@@ -162,6 +162,7 @@ the documented switch and says that changing the deployment is nim-deploy's job.
 | the record (`default_on: true`; on NIM 1.x only for the record's own image) or tier B: the image turns the parser on by default | `fail`, `parser_not_enabled` |
 | the record: opt-in (`default_on: false`) | `not_applicable`, `not_enabled_in_deployment` |
 | unknown | `not_applicable`, `not_enabled_in_deployment`, with a warning (never called opt-in); when the deployment sets `NIM_PASSTHROUGH_ARGS` without both tool flags and the image default cannot be read, the warning names that override as the likely cause. A 1.x `default_on: true` with the image unknown, or with another image (the multi-LLM NIM), is unknown too, and the warning says why |
+| a model-free image (below), and tier B did not read a default or a drop | `not_applicable`, `not_enabled_in_deployment`, with the model-free note in place of an image-default one: the record's `default_on` is not used |
 | the hosted API | `fail`, `parser_not_enabled` (no deployment hint) |
 
 ## When a feature is not applicable and the user disagrees
@@ -172,7 +173,7 @@ the documented switch and says that changing the deployment is nim-deploy's job.
 | `not_documented` | The record has no source for the feature. As above: a page, then `--documented`. |
 | `no_documented_switch` | Ask for the switch from the docs; pass it with `--reasoning-on` or `--reasoning-off`. |
 | `not_documented_for_model`, `text_only_model`, `not_a_reasoning_model`, `always_on`, `reasoning_not_detectable` | A source says no. Show it. `--documented` does not override it. A newer NIM page that says yes means the record needs an update (below). |
-| `not_enabled_in_deployment` | The docs call the parser opt-in, or do not say (then a warning says so), and this deployment does not turn it on. The hint names the server argument; the change is nim-deploy's job. On NIM 1.x behind a `--url`, ask which image the NIM runs and rerun with `--image`: in the model's own image a missing parser is a fail. |
+| `not_enabled_in_deployment` | The docs call the parser opt-in, or do not say (then a warning says so), and this deployment does not turn it on; on a model-free NIM the parser is always the deployment's choice. The hint names the server argument; the change is nim-deploy's job. On NIM 1.x behind a `--url`, ask which image the NIM runs and rerun with `--image`: in the model's own image a missing parser is a fail. |
 | `text_only_profile` | The active profile takes text only; the support matrix lists the profiles that take images. A profile change is nim-deploy's job. |
 | `information_only` | The sources disagree, so the check does not run. |
 
@@ -198,6 +199,58 @@ holds the gaps the last review found, not every NIM.
 
 When one of them gets a record, remove its row: `tests/test_nsc_features.py` checks that every
 id listed here matches no record.
+
+## Model-free NIMs
+
+A model-free NIM is the generic LLM container (`vllm-model-free-nim`, `sglang-model-free-nim`,
+`model-free-nim-pb6`, a `-experimental` variant, or the End of Support `model-free-nim`) that
+serves a Hugging Face or local checkpoint chosen at start with `NIM_MODEL_PATH`. It is not the
+model-specific NIM the table's records describe, and it has no model-specific defaults.
+
+- Recognised by its repository name, the last path segment of the image without the tag or
+  digest, on any registry or mirror (the image comes from Docker or Kubernetes, or `--image`).
+  The text is compared as it is (no case folding, no trimming), the same rule as the other
+  skills of this repository. The image labels cannot tell it (its name label is empty). The
+  multi-LLM NIM `llm-nim` is not model-free. `facts.target.model_free` and the report header
+  say so. `decide` derives the class from its `image` argument, so a caller needs no second flag.
+- A model-free image that the script cannot name stays a model-specific NIM to it: a locally
+  re-tagged copy (for example `nim-mf:latest`) or a container made from an image ID shows no
+  `model-free-nim` repository. Pass the original reference with `--image`. When `--image` and
+  the image found on the Docker or Kubernetes target name different repositories, the plan
+  warns; a model-free `--image` over another found image is kept (the retag case) and the
+  warning says a missing tool parser is then a setting; a found model-free image is not
+  replaced by a model-specific `--image` (the warning says it is ignored).
+- The table has no record for the image, so the record is found by the served id, then its
+  `root`, as for any NIM. It is the record of the model the weights are, and holds what the docs
+  say for that model's own NIM: the plan warns once ("This is a model-free NIM ..."), and the
+  server arguments of this deployment decide the parsers.
+- A missing tool parser is `not_applicable` with `not_enabled_in_deployment`, never
+  `parser_not_enabled`: the record's `default_on` is that other NIM's default, which a
+  model-free image does not have. Only a default or a drop that tier B read from the
+  deployment's own `NIM_PASSTHROUGH_ARGS` still fails. The hint names the parser the record
+  documents as a server argument: on vLLM `--enable-auto-tool-choice --tool-call-parser P`, on
+  SGLang `--tool-call-parser P`, both forms when the engine is not known. The engine is the
+  `owned_by` of `/v1/models`, else the one the repository names (`sglang-model-free-nim` is
+  SGLang, the other repositories are vLLM), never the record's own. Parser names can differ
+  between engines, and the engine in the image decides. The change is the user's, made with
+  nim-deploy; a smoke check restarts nothing.
+- `reasoning_on` runs only when `--reasoning-parser` is in the deployment's arguments or
+  `NIM_PASSTHROUGH_ARGS`; otherwise it is `not_applicable`, `not_enabled_in_deployment`, with
+  a model-free message, a hint with the record's reasoning parser as the argument
+  (`--reasoning-parser P`, the same flag on both engines), and a warning when the arguments are
+  not visible (a `--url` target). The off checks are unchanged.
+- The served id of an `hf://org/name` source is `org/name`; of a local folder, its container
+  path (for example `/models/m`) unless `NIM_SERVED_MODEL_NAME` is set. A private fine-tune, a
+  path or a renamed id matches no record: every model-specific check is `no_capability_record`
+  and the core checks run. Ask for the page that documents the feature and pass `--documented`;
+  never borrow the base model's family. Use `--family ID` only after the user confirms the
+  weights are of that family (the script warns when nothing else matches).
+- The script does not read `NIM_MODEL_PATH` or `NIM_SERVED_MODEL_NAME` (only four environment
+  names are kept: `references/security.md`), so a renamed id needs `--family`. Behind a
+  `--url` the image and the arguments are not visible: when the served id looks like a Hugging
+  Face id, ask which image the NIM runs and pass `--image`.
+
+Docs for the parser arguments: https://docs.nvidia.com/nim/large-language-models/2.1.5/advanced-use-cases/tool-calling-and-mcp.html#enable-tool-calling
 
 ## Matching
 
