@@ -110,6 +110,15 @@ def test_dry_run_never_reports_success_for_a_document_it_cannot_read(monkeypatch
     assert code == 1 and out == "" and "document 2" in err
 
 
+def test_dry_run_splits_json_streams_and_separators_with_a_comment(monkeypatch):
+    first = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "one"}})
+    second = json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "two"}})
+    code, out, _ = dry_run(f"{first}\n---\n{second}\n", monkeypatch)
+    assert code == 0 and out == "configmap/one created (server dry run)\nsecret/two created (server dry run)\n"
+    text = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n--- # next\napiVersion: v1\nkind: Pod\nmetadata:\n  name: b\n"
+    assert dry_run(text, monkeypatch)[1] == "configmap/a created (server dry run)\npod/b created (server dry run)\n"
+
+
 def test_dry_run_reads_a_named_file(tmp_path, monkeypatch):
     path = tmp_path / "m.yaml"
     path.write_text("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n")
@@ -219,6 +228,20 @@ def test_an_overlay_is_applied_whole_or_not_at_all(tmp_path):
     assert got == initial and "http overlay not loaded" in err  # not even the valid routes before the bad one
 
 
+@pytest.mark.parametrize("bad", [
+    {"http://h.test/two": {"status": "bad"}},                  # a later route with an unreadable status
+    {"http://h.test/two": {"status": 99}},
+    {"http://h.test/two": {"error": "timeout"}},               # error must be an object
+    {"http://h.test/two": {"error": {"exit": "x"}}},
+    {"http://h.test/two": {"json": 5}},
+])
+def test_one_bad_overlay_route_rejects_the_whole_overlay(tmp_path, bad):
+    initial = {"http://h.test/a": {"status": 200}}
+    ov = overlay(tmp_path, {"http://h.test/one": {"status": 201}, **bad})
+    got, err = routes_after(tmp_path, ov, initial)
+    assert got == initial and "http overlay not loaded" in err
+
+
 def test_a_wildcard_removes_inherited_routes_but_keeps_the_overlays_own_exact_route(tmp_path):
     initial = {"http://h.test/b/x": {"status": 200}, "http://h.test/keep": {"status": 200}}
     for order in (("http://h.test/b/health", "http://h.test/b/*"), ("http://h.test/b/*", "http://h.test/b/health")):
@@ -249,6 +272,32 @@ class TestCurl:
 
     def test_an_unrouted_url_runs_real_curl(self, tmp_path):
         assert self.run(tmp_path, "-s", "http://other.test/").stdout.strip() == "-s http://other.test/"
+
+    @pytest.mark.parametrize("args", [("-X", "POST"), ("-d", "x"), ("--json", "{}"), ("-F", "a=b"), ("-T", "f"), ("-XDELETE",)])
+    def test_a_write_is_refused_as_the_host_shim_refuses_it(self, tmp_path, args):
+        done = self.run(tmp_path, "-s", "-w", "|%{http_code}", *args, "http://h.test/ok")
+        assert done.returncode == 0 and done.stdout.endswith("|405") and "METHOD_NOT_ALLOWED" in done.stdout
+        failed = self.run(tmp_path, "-s", "-f", *args, "http://h.test/ok")
+        assert failed.returncode == 22 and failed.stdout == ""
+
+    @pytest.mark.parametrize("args", [(), ("-X", "GET"), ("-G", "-d", "a=b"), ("-I",)])
+    def test_a_read_is_still_served(self, tmp_path, args):
+        assert self.run(tmp_path, "-s", "-w", "|%{http_code}", *args, "http://h.test/ok").stdout.endswith("|200")
+
+    def test_size_download_counts_the_body_not_the_headers(self, tmp_path):
+        shown = self.run(tmp_path, "-s", "-i", "-w", "|%{size_download}", "http://h.test/ok")
+        assert shown.stdout.startswith("HTTP/2 200") and shown.stdout.endswith("|1")
+        assert self.run(tmp_path, "-s", "-I", "-w", "|%{size_download}", "http://h.test/ok").stdout.endswith("|0")
+
+    def test_an_overlay_with_one_bad_route_is_not_applied_at_all(self, tmp_path, monkeypatch):
+        import fake_curl
+        initial = {"http://h.test/a": {"status": 200}}
+        ov = overlay(tmp_path, {"http://h.test/one": {"status": 201}, "http://h.test/two": {"status": "bad"}})
+        monkeypatch.setenv("NIMGYM_HTTP_OVERLAY", str(ov))
+        assert fake_curl.overlay_routes(initial, ".") == initial
+        ov = overlay(tmp_path, {"http://h.test/a": {"error": "timeout"}})
+        monkeypatch.setenv("NIMGYM_HTTP_OVERLAY", str(ov))
+        assert fake_curl.overlay_routes(initial, ".") == initial
 
     def test_a_mixed_call_is_refused_and_sends_nothing(self, tmp_path):
         done = self.run(tmp_path, "-s", "http://h.test/ok", "http://other.test/")
@@ -289,10 +338,40 @@ class TestNim:
     @pytest.mark.parametrize("extra", [
         {"tool_choice": {"type": "function", "function": "get_weather"}},
         {"tools": [{"type": "function", "function": "get_weather"}]},
+        *({"tools": [{"type": "function", "function": value}]} for value in ([], "", 0, False, None)),
+        *({"tool_choice": {"type": "function", "function": value}} for value in ([], "", 0, False, None)),
     ])
     def test_malformed_nested_tool_objects_are_a_400_not_a_500(self, nim, extra):
         server = nim()
         assert self.chat(server, **{"tools": [self.TOOL], **extra})[0] == 400
+
+    @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+    @pytest.mark.parametrize("value", ["abc", [1], {"a": 1}])
+    def test_a_non_numeric_token_budget_is_a_400_not_a_500(self, nim, field, value):
+        server = nim()
+        status, body = self.chat(server, **{field: value})
+        assert status == 400 and field in json.dumps(body)
+        assert not server.errors
+        assert self.chat(server, **{field: "20"})[0] == 200
+
+    def test_the_concurrency_slot_is_free_once_a_client_has_the_whole_answer(self, nim):
+        server = nim(fail_concurrent=1)
+        for number in range(40):
+            if number % 2:
+                assert self.chat(server)[0] == 200, number
+                continue
+            request = urllib.request.Request(server.url + "/v1/chat/completions", headers={"Content-Type": "application/json"},
+                                             data=json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode())
+            with urllib.request.urlopen(request, timeout=10) as reply:  # the whole stream, then the next request at once
+                assert reply.status == 200, number
+                assert b"[DONE]" in reply.read()
+
+    @pytest.mark.parametrize("status", [9999, 99, 600, 0, -1])
+    def test_a_canned_status_a_client_cannot_read_is_refused_at_check_time(self, module, status):
+        with pytest.raises(ValueError, match="status"):
+            module.FakeNim("m", routes={"/x": [status, "body"]})
+        with pytest.raises(ValueError, match="status"):
+            module.FakeNim("m", routes={"/x": [[200, "a"], [status, "b"]]})
 
     def test_valid_named_and_automatic_choices_still_work(self, nim):
         server = nim()

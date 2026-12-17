@@ -1122,7 +1122,7 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
     if namespace not in cluster["namespaces"]:
         return 1, "", f'Error from server (NotFound): error when creating "{path}": namespaces "{namespace}" not found\n'
     lines = []
-    documents = [text] if text.lstrip().startswith("{") else re.split(r"^---\s*$", text, flags=re.M)
+    documents = re.split(r"^---[ \t]*(?:#.*)?$", text, flags=re.M)  # YAML and JSON streams, `--- # note` included
     for number, document in enumerate(documents, 1):
         if not re.sub(r"(?m)^\s*#.*$", "", document).strip():
             continue  # blank or comment-only: kubectl skips it

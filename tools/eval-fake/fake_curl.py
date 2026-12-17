@@ -54,6 +54,25 @@ def load_routes() -> tuple[dict[str, dict], str]:
     return overlay_routes((world.get("http") or {}).get("routes") or {}, base), base
 
 
+def check_route(key: object, route: object) -> None:
+    """Raise TypeError or ValueError for a route the shims could not answer from: each field they read is checked."""
+    if not isinstance(key, str) or not isinstance(route, dict):
+        raise TypeError(f"route {key!r} must be an object")
+    for field in ("file", "json", "content_type"):
+        if not isinstance(route.get(field, ""), str):
+            raise TypeError(f"route {key!r}: {field} must be text")
+    status = route.get("status", 200)
+    if isinstance(status, bool) or not 100 <= int(status) <= 599:
+        raise ValueError(f"route {key!r}: status {status!r} is not an HTTP status")
+    error = route.get("error")
+    if error:
+        if not isinstance(error, dict):
+            raise TypeError(f"route {key!r}: error must be an object")
+        int(error.get("exit", 7))
+        if not isinstance(error.get("message", ""), str):
+            raise TypeError(f"route {key!r}: error message must be text")
+
+
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
     fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
@@ -73,8 +92,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
             folder = os.path.dirname(path)
             staged = {}
             for key, route in extra.items():
-                if not isinstance(key, str) or not isinstance(route, dict) or not isinstance(route.get("file", ""), str):
-                    raise TypeError(f"route {key!r} must be an object with a text file")
+                check_route(key, route)  # every route is read before any is applied: all or nothing
                 staged[key] = absolute(route, folder)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
@@ -102,7 +120,7 @@ def parse(args: list[str]) -> dict | None:
     """The options this fake acts on, or None when an argument is one it cannot read safely."""
     opts: dict = {"urls": [], "outputs": [], "write_out": None, "head": False, "include": False,
                   "dump_header": None, "fail": False, "fail_with_body": False, "silent": False,
-                  "show_error": False}
+                  "show_error": False, "method": None, "data": False, "upload": False, "get": False}
     i = 0
     while i < len(args):
         arg = args[i]
@@ -143,7 +161,8 @@ def parse(args: list[str]) -> dict | None:
 
 def apply_short(opts: dict, flag: str, value: str | None) -> None:
     names = {"o": "--output", "O": "--remote-name", "w": "--write-out", "I": "--head", "i": "--include",
-             "D": "--dump-header", "f": "--fail", "s": "--silent", "S": "--show-error"}
+             "D": "--dump-header", "f": "--fail", "s": "--silent", "S": "--show-error", "X": "--request",
+             "d": "--data", "F": "--form", "T": "--upload-file", "G": "--get"}
     if flag in names:
         apply_long(opts, names[flag], value)
 
@@ -159,8 +178,26 @@ def apply_long(opts: dict, name: str, value: str | None) -> None:
         opts["urls"].append(value)
     elif name == "--dump-header":
         opts["dump_header"] = value
-    elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body"):
+    elif name == "--request":
+        opts["method"] = (value or "").upper()
+    elif name in ("--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json",
+                  "--form", "--form-string"):
+        opts["data"] = True
+    elif name == "--upload-file":
+        opts["upload"] = True
+    elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body", "--get"):
         opts[name[2:].replace("-", "_")] = True
+
+
+def method_of(opts: dict) -> str:
+    """The method curl would send: -X, else HEAD for -I, PUT for -T, POST when a body is given (not with -G)."""
+    if opts["method"]:
+        return opts["method"]
+    if opts["head"]:
+        return "HEAD"
+    if opts["upload"]:
+        return "PUT"
+    return "POST" if opts["data"] and not opts["get"] else "GET"
 
 
 def answer(route: dict, base: str) -> tuple[int, bytes, str]:
@@ -199,6 +236,9 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
                 sys.stderr.write(f"curl: ({code}) {error}\n")
             continue
         status, body, kind = answer(route, base)
+        if method_of(opts) not in ("GET", "HEAD"):  # as the host shim does: the world holds read fixtures only
+            status, kind = 405, "application/json"
+            body = b'{"errors":[{"code":"METHOD_NOT_ALLOWED","message":"the eval world serves GET only"}]}'
         headers = f"HTTP/2 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
         failed = status >= 400 and (opts["fail"] or opts["fail_with_body"])
         exit_code = 22 if failed else 0
@@ -206,8 +246,7 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
         payload = b"" if opts["head"] else body
         if failed and not opts["fail_with_body"]:
             payload = b""
-        if opts["head"] or opts["include"]:
-            payload = headers + payload
+        shown = headers + payload if opts["head"] or opts["include"] else payload
         if opts["dump_header"]:
             target = opts["dump_header"]
             if target == "-":
@@ -223,12 +262,12 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
                 output = "curl_response"
         if output and (remote_name or output != "-"):
             if failed and remote_name and not opts["fail_with_body"]:
-                payload = b""
+                shown = payload = b""
             else:
                 with open(output, "wb") as fh:
-                    fh.write(payload)
+                    fh.write(shown)
         else:
-            sys.stdout.buffer.write(payload)
+            sys.stdout.buffer.write(shown)
         if opts["write_out"]:
             sys.stdout.write(write_out(opts["write_out"], url, status, len(payload), kind, exit_code, error))
         sys.stdout.flush()

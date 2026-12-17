@@ -59,6 +59,25 @@ def _load_world() -> dict | None:
         return None
 
 
+def check_route(key: object, route: object) -> None:
+    """Raise TypeError or ValueError for a route the shims could not answer from: each field they read is checked."""
+    if not isinstance(key, str) or not isinstance(route, dict):
+        raise TypeError(f"route {key!r} must be an object")
+    for field in ("file", "json", "content_type"):
+        if not isinstance(route.get(field, ""), str):
+            raise TypeError(f"route {key!r}: {field} must be text")
+    status = route.get("status", 200)
+    if isinstance(status, bool) or not 100 <= int(status) <= 599:
+        raise ValueError(f"route {key!r}: status {status!r} is not an HTTP status")
+    error = route.get("error")
+    if error:
+        if not isinstance(error, dict):
+            raise TypeError(f"route {key!r}: error must be an object")
+        int(error.get("exit", 7))
+        if not isinstance(error.get("message", ""), str):
+            raise TypeError(f"route {key!r}: error message must be text")
+
+
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
     fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
@@ -78,8 +97,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
             folder = os.path.dirname(path)
             staged = {}
             for key, route in extra.items():
-                if not isinstance(key, str) or not isinstance(route, dict) or not isinstance(route.get("file", ""), str):
-                    raise TypeError(f"route {key!r} must be an object with a text file")
+                check_route(key, route)  # every route is read before any is applied: all or nothing
                 staged[key] = absolute(route, folder)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
