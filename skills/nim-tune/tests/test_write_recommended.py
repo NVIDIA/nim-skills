@@ -828,8 +828,8 @@ def test_every_measured_docker_container_must_show_the_digest(
     repo_digests = {pulled: [f"nvcr.io/nim/x@{DIGEST}"], local: []}
 
     class Host:
-        def __init__(self, *_: Any) -> None:
-            pass
+        def __init__(self, *_: Any, allow_sudo: bool = False) -> None:
+            assert allow_sudo == c["docker"].get("sudo", False)
 
         def docker(self, *a: str) -> Any:
             out = json.dumps([{"RepoDigests": repo_digests[a[-1]]}])
@@ -840,8 +840,12 @@ def test_every_measured_docker_container_must_show_the_digest(
     (tmp_path / "c1").mkdir()
     (tmp_path / "c1" / "a.pod.json").write_text(json.dumps([{"Image": pulled}]))
     assert wr.docker_digests(c, tmp_path, "c1") == {DIGEST}
-    (tmp_path / "c1" / "b.pod.json").write_text(json.dumps([{"Image": local}]))
+    c["docker"]["sudo"] = True
     call = lambda: wr.docker_digests(c, tmp_path, "c1")  # noqa: E731
+    assert refused(capsys, call) == ["docker_sudo_not_authorized"]
+    assert wr.docker_digests(c, tmp_path, "c1", allow_sudo=True) == {DIGEST}
+    del c["docker"]["sudo"]
+    (tmp_path / "c1" / "b.pod.json").write_text(json.dumps([{"Image": local}]))
     assert refused(capsys, call) == ["image_digest_incomplete"]
 
 

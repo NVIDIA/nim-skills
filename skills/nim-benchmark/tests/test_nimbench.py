@@ -142,6 +142,42 @@ def test_the_plan_id_covers_the_baseline_endpoint(
     assert with_base["facts"]["plan"]["baseline"]["endpoint"] == "http://gpu-02:8000"
 
 
+@pytest.mark.parametrize("make_args", [perf_args, acc_args])
+def test_host_network_requires_opt_in_and_its_own_approval(tmp_path, capsys, make_args):
+    out = tmp_path / "run"
+    code, bridge = run(make_args(out, "--dry-run"), capsys)
+    assert code == 0 and bridge["facts"]["plan"]["docker_network"] == "bridge"
+    code, host = run(make_args(out, "--allow-host-network", "--dry-run"), capsys)
+    assert code == 0 and host["facts"]["plan"]["docker_network"] == "host"
+    assert bridge["facts"]["plan_id"] != host["facts"]["plan_id"]
+    code, refused = run(
+        make_args(out, "--allow-host-network", "--approved", bridge["facts"]["plan_id"]), capsys
+    )
+    assert code == 5 and refused["state"] == "not_approved"
+
+    loopback = make_args(out, "--baseline", "http://localhost:8000")
+    code, blocked = run([*loopback, "--dry-run"], capsys)
+    assert code == 3 and blocked["errors"][0]["code"] == "docker_endpoint_unreachable"
+    code, allowed = run([*loopback, "--allow-host-network", "--dry-run"], capsys)
+    assert code == 0 and allowed["facts"]["plan"]["docker_network"] == "host"
+    assert not out.exists()
+
+
+def test_malformed_ipv6_endpoint_returns_a_sanitized_plan_error(tmp_path):
+    out = tmp_path / "run"
+    password = token_hex(12)
+    finished = subprocess.run(
+        [sys.executable, str(SCRIPTS / "nimbench.py"), *perf_args(
+            out, "--endpoint", f"http://user:{password}@[", "--dry-run",
+        )],
+        capture_output=True, text=True, check=False, timeout=10,
+    )
+    assert finished.returncode == 3
+    assert json.loads(finished.stdout)["errors"][0]["code"] == "endpoint_unreachable"
+    assert password not in finished.stdout + finished.stderr
+    assert not out.exists()
+
+
 def test_a_live_run_without_the_approved_plan_id_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -227,6 +263,32 @@ def test_a_saved_baseline_run_is_compared_and_a_mismatch_is_refused(
     assert code == 5 and done["errors"][0]["code"] == "baseline_mismatch"
     assert "isl" in done["errors"][0]["message"]
     assert (other / "report.md").exists()  # the numbers are still reported, without a verdict
+
+
+def test_saved_docker_baseline_requires_matching_network(tmp_path, capsys, monkeypatch):
+    install_perf(monkeypatch, 40, 80)
+    out = tmp_path / "run"
+    args = perf_args(out, "--baseline", BASE, "--allow-host-network")
+    _, plan = run([*args, "--dry-run"], capsys)
+    code, _ = run([*args, "--approved", plan["facts"]["plan_id"]], capsys)
+    assert code == 0
+
+    # Older runs used host networking without recording the mode.
+    base_path = out / "baseline" / "manifest.json"
+    baseline = json.loads(base_path.read_text())
+    del baseline["perf"]["docker_network"]
+    base_path.write_text(json.dumps(baseline))
+    compare = ["compare", str(out), "--baseline", str(out / "baseline")]
+    code, _ = run(compare, capsys)
+    assert code == 0
+
+    path = out / "manifest.json"
+    candidate = json.loads(path.read_text())
+    candidate["perf"]["docker_network"] = "bridge"
+    path.write_text(json.dumps(candidate))
+    code, result = run(compare, capsys)
+    assert code == 5 and result["errors"][0]["code"] == "baseline_mismatch"
+    assert "docker_network" in result["errors"][0]["message"]
 
 
 def install_gym(monkeypatch: pytest.MonkeyPatch, cand_wrong: int, base_wrong: int) -> FakeGym:

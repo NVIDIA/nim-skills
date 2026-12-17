@@ -29,6 +29,10 @@ entrypoint is `gym`: build it once, or take your team's build, record its digest
 Docker is required (`docker_missing` otherwise). The endpoint key goes in as
 `+policy_api_key=${oc.env:NAME}`: a reference, never the value.
 
+The container uses Docker bridge networking. The model, baseline and judge endpoints must be
+reachable from that network. For a host-only endpoint, use a reachable URL or ask the user to
+authorize `--allow-host-network` before planning. The dry-run plan records the network mode.
+
 ## Vision-language models
 `--vlm` makes the default test sets the vision ones. Gym 0.7.0 has two that fit a single question
 and answer:
@@ -58,10 +62,18 @@ It is part of the plan, and the approval covers it.
 - At most 5% of answers may hit the output token limit. More makes the score invalid
   (`answers_truncated`): a reasoning model needs a larger `--max-tokens`.
 - A set that already finished under the same plan id is skipped on a rerun.
-- A failed set is listed, and other sets still run after ordinary scoring or cleanup failures.
-  If the Gym container cannot be confirmed stopped after a timeout, do not start further sets
-  or the baseline until it is confirmed stopped. With a baseline, a set that has no
-  `scores.json` on either side (or only one left by an earlier plan) gets `no verdict`.
+- A failed set is listed. Other sets can still run after ordinary scoring or cleanup failures.
+  With a baseline, a set that has no `scores.json` on either side (or only one left by an
+  earlier plan) gets `no verdict`.
+
+### Confirm a timed-out client stopped
+1. If the script reports that the Gym container may still be running, keep both the timeout
+   and stop errors. Use the container named in the script's structured error and check that it
+   belongs to the approved run before asking to stop it. If the identity is unclear, ask the user
+   for the run evidence or check the container with read-only Docker metadata.
+2. Ask the user for approval before issuing a command to stop that container.
+3. Wait for the user to confirm it stopped before any retry, additional set, baseline, or
+   comparison. An unconfirmed stop ends the current workflow.
 
 A model-free NIM starts without the model-specific defaults. A reasoning model started without
 `--reasoning-parser` returns its reasoning inline in the answer, which can push more answers past

@@ -249,7 +249,7 @@ def test_keyed_launcher_compatibility_check_needs_no_key_or_workload(
 
 def test_client_argv_for_each_target(tmp_path: Path) -> None:
     docker = nb_perf.client_argv(make_plan(key_env="MY_KEY"), "aiperf x", tmp_path, "nm")
-    assert docker[:5] == ["docker", "run", "--rm", "--name", "nm"]
+    assert docker[:7] == ["docker", "run", "--rm", "--name", "nm", "--network", "bridge"]
     assert "-e" in docker and "MY_KEY" in docker and "HF_TOKEN" in docker
     assert f"{tmp_path.resolve()}:/out" in docker
     assert docker[-1] == "python3 -E -P -m pip install -q aiperf==0.13.0 && aiperf x"
@@ -266,6 +266,12 @@ def test_client_argv_for_each_target(tmp_path: Path) -> None:
     ]
     local = nb_perf.client_argv(make_plan(client_target="local"), "aiperf x", tmp_path, "nm")
     assert local[:2] == ["sh", "-c"] and local[2].endswith("&& aiperf x")
+
+
+@pytest.mark.parametrize("mode", ["bridge", "host"])
+def test_docker_client_uses_the_planned_network(tmp_path: Path, mode: str) -> None:
+    argv = nb_perf.client_argv(make_plan(docker_network=mode), "aiperf x", tmp_path, "nm")
+    assert argv[5:7] == ["--network", mode]
 
 
 def test_check_export_accepts_a_real_export() -> None:

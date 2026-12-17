@@ -54,12 +54,12 @@ mode: `PREFIX-aiperf` is the client's name.
 | `gpus` | yes | GPU indices the user authorized, e.g. `"0,1,2,3"` (`--gpus "device=..."`) |
 | `env` | no | Non-secret variables, e.g. `{"NIM_MODEL_PATH": "hf://Qwen/Qwen2.5-7B-Instruct", "NIM_SERVED_MODEL_NAME": "qwen7b"}` |
 | `env_from_host` | no | Secret names passed as `-e NAME`, so the value comes from the host's environment, e.g. `["NGC_API_KEY", "HF_TOKEN"]` |
-| `env_file` | no | An env file on the host (`--env-file`), for secrets the ssh session's environment lacks; `~/` is the host's home. The dry run checks that it exists |
+| `env_file` | no | An env file on the host (`--env-file`), for secrets the SSH session's environment lacks. `~/` is the host's home. The dry run checks readability as the login account, even when Docker will use sudo. The probe does not read the file's contents |
 | `client_env_from_host` | no | Names passed to the client container (default `["HF_TOKEN"]`, for gated tokenizers) |
 | `cache_dir` | no | Host folder mounted at `/opt/nim/.cache`, so each candidate reuses the downloaded model; `~/` is the host's home, and the dry run checks it exists. A model-free NIM with a remote model source needs it (`model_cache_missing`) |
 | `model_dir`, `allow_cold_start` | no | Model-free only. `model_dir`: an absolute host folder with the model, mounted read-only at the same path (`NIM_MODEL_PATH` is that folder or lies under it); `allow_cold_start`: `true` accepts one model download per candidate without a `cache_dir`. See `model-free.md` |
 | `shm_size`, `user`, `extra_run_args` | no | `--shm-size` (default `16g`), `-u` (e.g. `"1000:0"` for cache permissions), more `docker run` arguments |
-| `ssh`, `sudo` | no | `user@host` to run every Docker command on a remote GPU host over ssh; `sudo` when that host needs it |
+| `ssh`, `sudo` | no | `user@host` to run the campaign's Docker commands and read-only probes over SSH. `sudo: true` elevates Docker commands only. Obtain user consent before passing `--allow-docker-sudo` on the dry run, approved run, or recommendation writer's image lookup |
 | `client_image`, `aiperf_version`, `network` | no | Defaults `python:3.12-slim`, `0.13.0`, `PREFIX-net`. `aiperf_version` must be one exact PEP 440 version that pip accepts in `aiperf==VERSION`, e.g. `0.13.0`, `v0.13.0`, `0.14.0rc1`, `0.14.0-rc.1`, `0.13.0.post1`, `0.13.0+local` (pre-releases spelled `a`, `b`, `c`, `rc` or `pre`; ASCII, no spaces, no `*` wildcard); other forms are refused before anything is started. It is checked and passed to `pip install` as an argument, never as shell source |
 
 ```json

@@ -119,7 +119,12 @@ def compare_perf(
     reads `not_comparable`, names the missing metrics and refuses like a mismatch, because a
     baseline summary is an input the user can hand over, and a matching manifest does not prove it.
     """
-    diff = manifest_diff(cand_manifest["perf"], base_manifest["perf"], nb_perf.MATCH_FIELDS)
+    candidate, baseline = cand_manifest["perf"], base_manifest["perf"]
+    diff = manifest_diff(candidate, baseline, nb_perf.MATCH_FIELDS)
+    # Docker performance runs made before docker_network was recorded used host networking.
+    if candidate.get("client_target") == baseline.get("client_target") == "docker":
+        if candidate.get("docker_network", "host") != baseline.get("docker_network", "host"):
+            diff.append("docker_network")
     if diff:
         return None, [mismatch("perf", diff)]
     try:

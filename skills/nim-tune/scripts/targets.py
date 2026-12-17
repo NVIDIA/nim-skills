@@ -979,6 +979,12 @@ AIPERF_VERSION = re.compile(
 )
 # the client's fixed program: the package to install is its one argument ("$1"), never source
 CLIENT_PROGRAM = 'pip install -q "$1" && sleep infinity'
+HOST_HOME = ("sh", "-c", 'printf %s "$HOME"')
+HOST_GPUS = ("nvidia-smi", "--query-gpu=index,memory.used,utilization.gpu", "--format=csv,noheader")
+DOCKER_COMMANDS = frozenset({"exec", "info", "logs", "rm", "run", "version"})
+DOCKER_SUBCOMMANDS = {
+    "container": {"inspect"}, "image": {"inspect"}, "network": {"create", "inspect", "rm"},
+}
 
 
 def started_of(box: Any) -> str:
@@ -999,10 +1005,14 @@ class DockerTarget:
     kind = "docker"
     what = "container"
 
-    def __init__(self, c: dict[str, Any], campaign_dir: Path, log: Callable[[str], None]) -> None:
+    def __init__(
+        self, c: dict[str, Any], campaign_dir: Path, log: Callable[[str], None], *,
+        allow_sudo: bool = False,
+    ) -> None:
         """Bind the target to the campaign settings; names the network and client container."""
         self.c, self.dir, self.log = c, campaign_dir, log
         self.d = c["docker"]
+        self.allow_sudo = allow_sudo
         self.network = self.d.get("network") or f"{c['name_prefix']}-net"
         self.client = f"{c['name_prefix']}-aiperf"
         self._home: str | None = None
@@ -1019,7 +1029,7 @@ class DockerTarget:
         if not p.startswith("~/"):
             return p
         if self._home is None:
-            got = run_cmd(self.host_argv(["sh", "-c", 'printf %s "$HOME"']))
+            got = run_cmd(self.host_argv(list(HOST_HOME)))
             if got.returncode != 0 or not got.stdout.startswith("/"):
                 raise KubeError(
                     f"cannot read the home folder on the Docker host: {got.stderr[-200:]}"
@@ -1029,13 +1039,27 @@ class DockerTarget:
 
     # -- the docker CLI, local or over ssh
     def host_argv(self, argv: list[str]) -> list[str]:
-        """The argv to run on the GPU host: add sudo, and wrap it in ssh when docker.ssh is set."""
-        bin_ = os.environ.get("NIM_TUNE_DOCKER", "docker")
-        if argv and argv[0] == "docker":
-            argv = [*(["sudo", "-n"] if self.d.get("sudo") else []), bin_, *argv[1:]]
-        if self.d.get("ssh"):
+        """Wrap only the campaign's Docker operations and fixed read-only host probes."""
+        remote, elevated = self.d.get("ssh"), self.d.get("sudo") is True
+        command = tuple(argv)
+        if len(command) >= 2 and command[0] == "docker":
+            if elevated and not self.allow_sudo:
+                raise KubeError("Docker sudo requires --allow-docker-sudo")
+            if not (
+                command[1] in DOCKER_COMMANDS
+                or command[2:3]
+                and command[2] in DOCKER_SUBCOMMANDS.get(command[1], ())
+            ):
+                raise KubeError("unsupported Docker command on the campaign host")
+            binary = "docker" if remote or elevated else os.environ.get("NIM_TUNE_DOCKER", "docker")
+            argv = [*(["sudo", "-n"] if elevated else []), binary, *argv[1:]]
+        elif command not in (HOST_HOME, HOST_GPUS) and not (
+            len(command) == 3 and command[:2] in (("test", "-r"), ("test", "-d"), ("test", "-f"))
+        ):
+            raise KubeError("unsupported probe on the campaign host")
+        if remote:
             # one remote shell line; every argument quoted, so values never split or expand
-            return ["ssh", "-o", "BatchMode=yes", "--", self.d["ssh"], shlex.join(argv)]
+            return ["ssh", "-o", "BatchMode=yes", "--", remote, shlex.join(argv)]
         return argv
 
     def host_test(self, flag: str, path: str) -> bool:
@@ -1547,8 +1571,7 @@ class DockerTarget:
 
     def gpus(self) -> str:
         """The GPU memory and use on the host, for the plan."""
-        q = ["nvidia-smi", "--query-gpu=index,memory.used,utilization.gpu", "--format=csv,noheader"]
-        proc = run_cmd(self.host_argv(q))
+        proc = run_cmd(self.host_argv(list(HOST_GPUS)))
         return "; ".join(ln.strip() for ln in proc.stdout.splitlines()) or "unavailable"
 
     def created_resources(self, names: list[str]) -> list[str]:
@@ -1559,8 +1582,11 @@ class DockerTarget:
 Target = K8sTarget | DockerTarget
 
 
-def make_target(c: dict[str, Any], campaign_dir: Path, log: Callable[[str], None]) -> Target:
+def make_target(
+    c: dict[str, Any], campaign_dir: Path, log: Callable[[str], None], *,
+    allow_sudo: bool = False,
+) -> Target:
     """The target for the campaign: Docker when target is docker, else Kubernetes."""
     if c.get("target") == "docker":
-        return DockerTarget(c, campaign_dir, log)
+        return DockerTarget(c, campaign_dir, log, allow_sudo=allow_sudo)
     return K8sTarget(c, campaign_dir, log)

@@ -288,8 +288,29 @@ def precondition_errors(
 def finish_plan(args: argparse.Namespace, plan: dict[str, Any], need_docker: bool) -> str:
     """Handle --dry-run and the approval gate. Returns the plan id when the run may start."""
     spec = plan["baseline"]
+    docker_client = need_docker or plan.get("client_target") == "docker"
+    if args.allow_host_network and not docker_client:
+        emit(False, "bad_arguments", "fix_errors", errors=[error(
+            "bad_input", "--allow-host-network applies only to Docker clients",
+            "Remove --allow-host-network or use a Docker client",
+        )], code=EXIT_INPUT)
+    network_errors: Errors = []
+    if docker_client:
+        plan["docker_network"] = "host" if args.allow_host_network else "bridge"
+        endpoints = [plan["endpoint"]]
+        if spec and spec["kind"] == "endpoint":
+            endpoints.append(spec["endpoint"])
+        if judge := plan.get("judge"):
+            endpoints.append(judge["endpoint"])
+        if plan["docker_network"] == "bridge" and any(map(is_loopback, endpoints)):
+            network_errors.append(error(
+                "docker_endpoint_unreachable",
+                "A Docker bridge client cannot reach a loopback address on the host",
+                "Give an endpoint reachable from Docker, use --client local for performance, "
+                "or ask the user to authorize --allow-host-network",
+            ))
     pid = nb_common.plan_id(plan)
-    errors = precondition_errors(args, spec, need_docker, plan)
+    errors = network_errors or precondition_errors(args, spec, need_docker, plan)
     if args.dry_run:
         emit(
             not errors,
@@ -1184,6 +1205,12 @@ def build_parser() -> argparse.ArgumentParser:
     acc = sub.add_parser("accuracy", help="accuracy test sets: NeMo Gym in Docker, or native suites")
     add_endpoint_flags(acc, with_run=True)
     add_family_flag(acc)
+    for benchmark in (perf, acc):
+        benchmark.add_argument(
+            "--allow-host-network",
+            action="store_true",
+            help="give the Docker client host network access in the approved plan",
+        )
     acc.add_argument(
         "--gym-image", help="NeMo Gym image pinned by digest, name@sha256:...; Gym sets only"
     )
@@ -1258,7 +1285,10 @@ def valid_handoff_url(url: str) -> bool:
 
 def is_loopback(url: str) -> bool:
     """True when the URL names this machine (localhost, 127.0.0.0/8, ::1 in any spelling)."""
-    host = (urllib.parse.urlsplit(url).hostname or "").lower().removesuffix(".")
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().removesuffix(".")
+    except ValueError:
+        return False  # The endpoint probe reports malformed URLs without credentials.
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
@@ -1340,7 +1370,7 @@ def deploy_handoff(args: argparse.Namespace) -> tuple[Errors, int]:
                 "handoff_unreachable_from_pod",
                 f"{endpoint} is reached on this machine, not from a pod",
                 "Drop --from and give --endpoint with the in-cluster Service URL and --model "
-                f"{model}, or use --client docker or local with the port-forward running",
+                f"{model}, or use --client local with the port-forward running",
             )
         )
     if errors:

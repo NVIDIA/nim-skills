@@ -24,6 +24,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +163,8 @@ def build_plan(
 
 def gym_argv(plan: dict[str, Any], name: str, set_dir: Path, container: str) -> list[str]:
     """The docker command that runs one test set. The key is a reference, never a value."""
-    argv = ["docker", "run", "--rm", "--name", container, "--network", "host"]
+    argv = ["docker", "run", "--rm", "--name", container]
+    argv += ["--network", plan.get("docker_network", "bridge")]
     argv += ["-v", f"{set_dir.resolve()}:/out", "-e", "HF_TOKEN"]
     for variable in (plan["key_env"], plan.get("judge_key_env")):
         if variable:
@@ -218,22 +220,38 @@ def is_truncated(row: dict[str, Any]) -> bool:
 
 
 def rewards_by_task(rows: list[dict[str, Any]]) -> dict[int, float]:
-    """One reward per task: the mean over its repeats. Raises when a field is missing."""
+    """Average each task's rewards across repeats, rejecting invalid rollouts."""
     grouped: dict[int, list[float]] = {}
     for row in rows:
         if "_ng_task_index" not in row or "reward" not in row:
             raise ValueError("a rollout has no _ng_task_index or reward")
-        grouped.setdefault(int(row["_ng_task_index"]), []).append(float(row["reward"]))
+        try:
+            task = int(row["_ng_task_index"])
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("a rollout has an invalid _ng_task_index") from None
+        raw_reward = row["reward"]
+        try:
+            reward = float(raw_reward)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("a rollout reward must be a number between 0 and 1") from None
+        if isinstance(raw_reward, bool) or not 0 <= reward <= 1:
+            raise ValueError("a rollout reward must be a number between 0 and 1")
+        grouped.setdefault(task, []).append(reward)
     return {task: sum(vals) / len(vals) for task, vals in sorted(grouped.items())}
 
 
-def items_hash(rows: list[dict[str, Any]]) -> str:
-    """A hash of which test items ran, so two runs can be paired item by item."""
+def items_hash(rows: list[dict[str, Any]]) -> str | None:
+    """Hash the test items for paired comparison when all inputs are identifiable."""
     seen: dict[int, Any] = {}
     for row in rows:
         task = int(row["_ng_task_index"])
         params = row.get("responses_create_params")
-        seen.setdefault(task, params.get("input") if isinstance(params, dict) else None)
+        if not isinstance(params, dict) or not params.get("input"):
+            return None
+        item = params["input"]
+        if task in seen and item != seen[task]:
+            return None
+        seen[task] = item
     return nb_common.sha256_text(nb_common.canonical_json(sorted(seen.items())))
 
 
@@ -260,6 +278,9 @@ def check_results(
         return "tool_failed", f"{len(rewards)} tasks ran, more than the limit {limit}"
     if len(rows) != len(rewards) * repeats:
         return "tool_failed", f"{len(rows)} rollouts for {len(rewards)} tasks x {repeats} repeats"
+    counts = Counter(int(row["_ng_task_index"]) for row in rows)
+    if any(count != repeats for count in counts.values()):
+        return "tool_failed", f"not every task has {repeats} rollouts"
     rollout_count = metrics.get("rollout_count", len(rows))
     if type(rollout_count) not in (int, float) or rollout_count != len(rows):
         return "tool_failed", "rollout_count does not match the rollout lines"
@@ -310,12 +331,15 @@ def _execute_set(
         return None, [error("tool_failed", f"{name}: {exc}", log)]
     if verdict != "ok":
         return None, [error(verdict, f"{name}: {why}", log)]
+    item_identity = items_hash(rows)
+    if item_identity is None:
+        return None, [error("tool_failed", f"{name}: missing or inconsistent rollout inputs", log)]
     rewards = rewards_by_task(rows)
     summary = {
         "plan_id": plan.get("plan_id"),
         **nb_stats.score_summary(list(rewards.values())),
         "truncated_share": round(sum(is_truncated(r) for r in rows) / len(rows), 4),
-        "items_hash": items_hash(rows),
+        "items_hash": item_identity,
         "rewards": [rewards[t] for t in sorted(rewards)],
     }
     if plan.get("deployment"):

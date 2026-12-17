@@ -236,7 +236,9 @@ def load_campaign(path: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
             bad("campaign_field", 'target docker needs a docker block with image and gpus "0,1"')
         else:
             devices = len([x for x in str(d["gpus"]).split(",") if x.strip()])
-            sudo = bool(d.get("sudo"))
+            sudo = d.get("sudo", False)
+            if not isinstance(sudo, bool):
+                bad("bad_field_type", "docker.sudo must be true or false")
             d.setdefault("client_env_from_host", [] if sudo else ["HF_TOKEN"])
             d.setdefault("env", {})
             d.setdefault("env_from_host", [])
@@ -997,7 +999,10 @@ def plan_id(path: Path, options: dict[str, Any] | None = None) -> str:
 
 # the options that change which candidates run, for how long, or how long a deploy may take
 # (plus the --engine-flags file's hash, added by plan_options)
-PLAN_OPTIONS = ("only", "max_candidates", "max_hours", "max_consecutive_failures", "ready_timeout")
+PLAN_OPTIONS = (
+    "only", "max_candidates", "max_hours", "max_consecutive_failures", "ready_timeout",
+    "allow_docker_sudo",
+)
 
 
 def plan_options(args: argparse.Namespace, defaults: argparse.ArgumentParser) -> dict[str, Any]:
@@ -1526,7 +1531,9 @@ class Campaign:
         self.w = c["workload"]
         out.mkdir(parents=True, exist_ok=True)
         self.logf = (out / "campaign.log").open("a", encoding="utf-8")
-        self.t: targets.Target = make_target(c, Path(args.campaign).resolve().parent, self.log)
+        self.t: targets.Target = make_target(
+            c, Path(args.campaign).resolve().parent, self.log, allow_sudo=args.allow_docker_sudo
+        )
         self.state_path = out / "campaign_state.json"
         self.state: dict[str, Any] = (
             json.loads(self.state_path.read_text())
@@ -2841,10 +2848,10 @@ def on_stop_signal(signum: int, _frame: Any) -> None:
         child.send_signal(signum)
 
 
-def target_reachable(c: dict[str, Any], campaign_dir: Path) -> bool:
+def target_reachable(c: dict[str, Any], campaign_dir: Path, *, allow_sudo: bool = False) -> bool:
     """True when the target answers: the Kubernetes API server, or the Docker daemon."""
     if c["target"] == "docker":
-        t = make_target(c, campaign_dir, lambda m: None)
+        t = make_target(c, campaign_dir, lambda m: None, allow_sudo=allow_sudo)
         return t.docker("version", "--format", "{{.Server.Version}}", timeout=30).returncode == 0
     kubectl = os.environ.get("NIM_TUNE_KUBECTL", "kubectl")
     argv = [kubectl, "--context", c["context"], "--request-timeout=15s", "get", "--raw", "/version"]
@@ -2885,7 +2892,7 @@ def supervise(argv: list[str], args: argparse.Namespace, c: dict[str, Any], plan
     (a failed baseline, a refused plan, resume_mismatch, all candidates done) is final.
     """
     campaign_dir = args.campaign.resolve().parent
-    if not target_reachable(c, campaign_dir):
+    if not target_reachable(c, campaign_dir, allow_sudo=args.allow_docker_sudo):
         # a wrong context, a missing CLI or no network at the start is a setup problem: say so
         # now instead of waiting forever for a target that was never there
         emit(
@@ -2950,7 +2957,7 @@ def supervise(argv: list[str], args: argparse.Namespace, c: dict[str, Any], plan
     try:
         while True:
             start, slept = time.monotonic(), 0
-            while not target_reachable(c, campaign_dir):
+            while not target_reachable(c, campaign_dir, allow_sudo=args.allow_docker_sudo):
                 # wall time: each reachability probe (up to 30 s) counts, not only the sleeps
                 waited = int(spent(start, slept))
                 if waited >= args.max_wait_hours * 3600:
@@ -3061,6 +3068,11 @@ def main(argv: list[str] | None = None) -> None:
         help="the plan_id from --dry-run, after the user approved that plan (required to run)",
     )
     parser.add_argument(
+        "--allow-docker-sudo",
+        action="store_true",
+        help="authorize the campaign's Docker commands to use non-interactive sudo",
+    )
+    parser.add_argument(
         "--engine-flags",
         help="saved `vllm serve --help=all` output; without it the baseline pod is probed",
     )
@@ -3103,6 +3115,15 @@ def main(argv: list[str] | None = None) -> None:
         emit(False, "error", "fix_errors", errors=errors, code=EXIT_INPUT)
     # the secrets this campaign passes from the host are masked too, read by name
     d = c.get("docker") or {}
+    if c["target"] == "docker" and d.get("sudo") and not args.allow_docker_sudo:
+        emit(
+            False, "refused", "ask_user", errors=[err(
+                "docker_sudo_not_authorized",
+                "the campaign requests sudo for Docker commands",
+                "Ask the user to authorize sudo for the named Docker host. If approved, pass "
+                "--allow-docker-sudo on both the dry run and the approved run.",
+            )], code=EXIT_REFUSED,
+        )
     SCRUB.add_env([*d.get("env_from_host", []), *d.get("client_env_from_host", [])])
     review: dict[str, Any] = {"errors": [], "warnings": [], "facts": None}
     if c["target"] == "docker":  # a Kubernetes campaign needs its base manifest: see the dry run
@@ -3153,7 +3174,10 @@ def main(argv: list[str] | None = None) -> None:
             src = saved["engine_flags_source"]
             emit(False, "refused", "fix_errors", errors=[engine_help_error(args.out, src)],
                  code=EXIT_REFUSED)  # fmt: skip
-        t = make_target(c, args.campaign.resolve().parent, lambda m: print(m, file=sys.stderr))
+        t = make_target(
+            c, args.campaign.resolve().parent, lambda m: print(m, file=sys.stderr),
+            allow_sudo=args.allow_docker_sudo,
+        )
         try:
             rendered: dict[str, Any] = {}
             help_text = engine_flags_text(args)
@@ -3224,6 +3248,8 @@ def main(argv: list[str] | None = None) -> None:
             "ask_user",
             {
                 "target": c["target"],
+                **({"docker_access": {"host": d.get("ssh") or "local", "sudo": d.get("sudo", False)}}
+                   if c["target"] == "docker" else {}),
                 "candidates": rendered,
                 "order": [x["id"] for x in cands],
                 "aiperf_runs_fixed_loads": runs,
@@ -3236,7 +3262,8 @@ def main(argv: list[str] | None = None) -> None:
                 "deletes": "only what it creates",
                 "plan_id": plan,
                 "plan_options": options,
-                "run_with": f"--approved {plan}",
+                "run_with": f"--approved {plan}"
+                + (" --allow-docker-sudo" if args.allow_docker_sudo else ""),
                 **({"model_free": mf_facts} if mf_facts else {}),
                 **({"warnings": review["warnings"]} if review["warnings"] else {}),
             },
