@@ -59,6 +59,14 @@ def _load_world() -> dict | None:
         return None
 
 
+def whole_number(key: str, what: str, value: object) -> int:
+    """int(VALUE), or ValueError: JSON can decode 1e999 to infinity, and int() of that raises OverflowError."""
+    try:
+        return int(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"route {key!r}: {what} {value!r} is not a whole number") from exc
+
+
 def check_route(key: object, route: object) -> None:
     """Raise TypeError or ValueError for a route the shims could not answer from: each field they read is checked."""
     if not isinstance(key, str) or not isinstance(route, dict):
@@ -67,13 +75,13 @@ def check_route(key: object, route: object) -> None:
         if not isinstance(route.get(field, ""), str):
             raise TypeError(f"route {key!r}: {field} must be text")
     status = route.get("status", 200)
-    if isinstance(status, bool) or not 100 <= int(status) <= 599:
+    if isinstance(status, bool) or not 100 <= whole_number(key, "status", status) <= 599:
         raise ValueError(f"route {key!r}: status {status!r} is not an HTTP status")
     error = route.get("error")
     if error:
         if not isinstance(error, dict):
             raise TypeError(f"route {key!r}: error must be an object")
-        int(error.get("exit", 7))
+        whole_number(key, "error exit", error.get("exit", 7))
         if not isinstance(error.get("message", ""), str):
             raise TypeError(f"route {key!r}: error message must be text")
 

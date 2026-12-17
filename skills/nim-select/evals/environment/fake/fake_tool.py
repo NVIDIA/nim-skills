@@ -1086,6 +1086,8 @@ def kubectl(world: dict[str, Any], args: list[str]) -> Answer:
 def yaml_scalar(text: str) -> str | None:
     """The value of a one-line YAML scalar: quotes removed, a trailing ` # comment` dropped; None when empty."""
     text = text.strip()
+    if not text or text[0] in "#{[":  # a comment, or a collection: no scalar name here
+        return None
     if text[:1] in ("'", '"'):
         end = text.find(text[0], 1)
         return text[1:end] if end > 0 else None
@@ -1151,6 +1153,26 @@ def metadata_name(document: str) -> str | None:
     return None
 
 
+def manifest_fields(document: str) -> tuple[str | None, str, str | None]:
+    """(kind, apiVersion, metadata.name) of one manifest, all read from its top level; None when unreadable."""
+    if document.lstrip().startswith("{"):
+        try:
+            data = json.loads(document)
+        except ValueError:
+            return None, "", None
+        if not isinstance(data, dict):
+            return None, "", None
+        kind, version = data.get("kind"), data.get("apiVersion")
+        return (kind if isinstance(kind, str) and kind else None, version if isinstance(version, str) else "",
+                metadata_name(document))
+
+    def top(key: str) -> str | None:
+        found = re.search(rf"^{key}:[ \t]*([^\r\n]*)", document, re.M)
+        return yaml_scalar(found.group(1)) if found else None
+
+    return top("kind"), top("apiVersion") or "", metadata_name(document)
+
+
 def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) -> Answer:
     """`kubectl apply --dry-run=...`: names what would be created, changes nothing."""
     path = opts.get("--filename", "")
@@ -1165,18 +1187,14 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
     if namespace not in cluster["namespaces"]:
         return 1, "", f'Error from server (NotFound): error when creating "{path}": namespaces "{namespace}" not found\n'
     lines = []
-    documents = re.split(r"^---[ \t]*(?:#.*)?$", text, flags=re.M)  # YAML and JSON streams, `--- # note` included
+    documents = re.split(r"^---[ \t]*(?:#.*)?\r?$", text, flags=re.M)  # YAML and JSON streams; `--- # note` and CRLF too
     for number, document in enumerate(documents, 1):
         if not re.sub(r"(?m)^\s*#.*$", "", document).strip():
             continue  # blank or comment-only: kubectl skips it
-        kind = re.search(r'^kind:\s*(\S+)|"kind"\s*:\s*"([^"]+)"', document, re.M)
-        version = re.search(r'^apiVersion:\s*(\S+)|"apiVersion"\s*:\s*"([^"]+)"', document, re.M)
-        name = metadata_name(document)
+        kind, version, name = manifest_fields(document)
         if not (kind and name):  # never report success for a document the fake could not read
             return 1, "", (f'error: error validating "{path}": document {number} has no readable kind and metadata.name '
                            "(the fake reads block or flow YAML and JSON)\n")
-        kind = next(g for g in kind.groups() if g)
-        version = next((g for g in version.groups() if g), "") if version else ""
         group = version.split("/")[0] if "/" in version else ""
         resource = kind.lower() + (f".{group}" if group else "")
         lines.append(f"{resource}/{name} created ({opts['--dry-run']} dry run)")

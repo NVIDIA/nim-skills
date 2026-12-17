@@ -123,7 +123,8 @@ def test_dry_run_reads_the_direct_name_as_a_plain_scalar(monkeypatch, metadata, 
     assert code == 0 and out == f"configmap/{name} created (server dry run)\n"
 
 
-@pytest.mark.parametrize("metadata", ["metadata: {labels: {name: label}}", 'metadata: {"labels":{"name":"label"}}', "metadata:\n  labels:\n    name: label"])
+@pytest.mark.parametrize("metadata", ["metadata: {labels: {name: label}}", "metadata: {name: {nested: value}}", "metadata:\n  name: {nested: value}",
+                                      "metadata:\n  name: [a, b]", "metadata:\n  name: # required", "metadata: {name: # required\n}", 'metadata: {"labels":{"name":"label"}}', "metadata:\n  labels:\n    name: label"])
 def test_dry_run_rejects_a_manifest_whose_only_name_is_a_nested_label(monkeypatch, metadata):
     assert dry_run(f"apiVersion: v1\nkind: ConfigMap\n{metadata}\n", monkeypatch)[0] == 1
 
@@ -133,6 +134,16 @@ def test_dry_run_reads_the_direct_name_of_a_json_manifest(monkeypatch):
     assert dry_run(nested_first, monkeypatch)[1] == "configmap/real created (server dry run)\n"
     only_label = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"labels": {"name": "label"}}})
     assert dry_run(only_label, monkeypatch)[0] == 1
+
+
+def test_dry_run_reads_kind_and_version_from_the_top_level_of_a_json_manifest(monkeypatch):
+    text = '{"metadata":{"labels":{"kind":"Secret","apiVersion":"apps/v1"},"name":"demo"},"kind":"ConfigMap","apiVersion":"v1"}'
+    assert dry_run(text, monkeypatch)[1] == "configmap/demo created (server dry run)\n"
+
+
+def test_dry_run_splits_crlf_streams(monkeypatch):
+    text = "apiVersion: v1\r\nkind: ConfigMap\r\nmetadata:\r\n  name: first\r\n---\r\napiVersion: v1\r\nkind: ConfigMap\r\nmetadata:\r\n  name: second\r\n--- # end\r\n"
+    assert dry_run(text, monkeypatch)[1] == "configmap/first created (server dry run)\nconfigmap/second created (server dry run)\n"
 
 
 def test_dry_run_splits_json_streams_and_separators_with_a_comment(monkeypatch):
@@ -259,6 +270,8 @@ def test_an_overlay_is_applied_whole_or_not_at_all(tmp_path):
     {"http://h.test/two": {"error": "timeout"}},               # error must be an object
     {"http://h.test/two": {"error": {"exit": "x"}}},
     {"http://h.test/two": {"json": 5}},
+    {"http://h.test/two": {"status": float("inf")}},           # JSON decodes Infinity/1e999 to inf; int() overflows
+    {"http://h.test/two": {"error": {"exit": float("inf")}}},
 ])
 def test_one_bad_overlay_route_rejects_the_whole_overlay(tmp_path, bad):
     initial = {"http://h.test/a": {"status": 200}}
@@ -320,9 +333,13 @@ class TestCurl:
         ov = overlay(tmp_path, {"http://h.test/one": {"status": 201}, "http://h.test/two": {"status": "bad"}})
         monkeypatch.setenv("NIMGYM_HTTP_OVERLAY", str(ov))
         assert fake_curl.overlay_routes(initial, ".") == initial
-        ov = overlay(tmp_path, {"http://h.test/a": {"error": "timeout"}})
+        for bad in ({"error": "timeout"}, {"status": float("inf")}, {"error": {"exit": float("inf")}}):
+            ov = overlay(tmp_path, {"http://h.test/a": bad})
+            monkeypatch.setenv("NIMGYM_HTTP_OVERLAY", str(ov))
+            assert fake_curl.overlay_routes(initial, ".") == initial
+        ov = overlay(tmp_path, {"http://h.test/a": {"status": 200, "error": {"exit": 28}}})  # valid values stay accepted
         monkeypatch.setenv("NIMGYM_HTTP_OVERLAY", str(ov))
-        assert fake_curl.overlay_routes(initial, ".") == initial
+        assert fake_curl.overlay_routes(initial, ".")["http://h.test/a"]["error"] == {"exit": 28}
 
     def test_a_mixed_call_is_refused_and_sends_nothing(self, tmp_path):
         done = self.run(tmp_path, "-s", "http://h.test/ok", "http://other.test/")
