@@ -639,6 +639,19 @@ def test_only_exit_status_1_of_the_host_probe_means_the_folder_is_absent(
     assert len(calls) == 1 and calls[0][-1] == "test -d /srv/models"
 
 
+def test_a_remote_model_folder_with_a_config_passes_the_host_probes_the_target_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    fake_host(monkeypatch, 0, calls)  # the folder and its config.json are there
+    remote_target(tmp_path).check_model_mounts()
+    assert [c[-1] for c in calls] == ["test -d /srv/models", "test -f /srv/models/config.json"]
+    # the host runs only these fixed read-only `test` forms: any other probe is refused unsent
+    with pytest.raises(targets.KubeError, match="unsupported probe"):
+        remote_target(tmp_path).host_argv(["test", "-e", "/srv/models"])
+    assert len(calls) == 2
+
+
 def test_a_failed_config_probe_and_a_failed_cache_probe_are_not_a_missing_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

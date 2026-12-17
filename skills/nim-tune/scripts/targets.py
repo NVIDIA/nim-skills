@@ -1054,7 +1054,7 @@ class DockerTarget:
             binary = "docker" if remote or elevated else os.environ.get("NIM_TUNE_DOCKER", "docker")
             argv = [*(["sudo", "-n"] if elevated else []), binary, *argv[1:]]
         elif command not in (HOST_HOME, HOST_GPUS) and not (
-            len(command) == 3 and command[:2] in (("test", "-r"), ("test", "-d"))
+            len(command) == 3 and command[:2] in (("test", "-r"), ("test", "-d"), ("test", "-f"))
         ):
             raise KubeError("unsupported probe on the campaign host")
         if remote:
