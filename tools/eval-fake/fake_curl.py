@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""curl for the eval world: a URL in the world's `http.routes` is answered from the world, any
+other call runs the real curl unchanged.
+
+    fake_curl.py REAL_CURL [curl arguments...]
+
+The routes are the ones nim_eval_fake_host.py serves to Python's urllib: an exact URL, the URL
+without its query, or the longest "PREFIX*" key; a route has `status` (default 200) and `file`
+(relative to the world) or `json`, or `error` ({"exit": 28, "message": "..."}) to fail as an unreachable
+host does: the message on stderr, `%{http_code}` 000, that exit code. A case adds or replaces routes
+with an http overlay (see overlay_routes). Answered like curl: the body on stdout, to `-o FILE`, or to the URL filename via `-O`, `-w`
+with the common variables, `-I`/`-i`/`-D` headers, and `-f`/`--fail` exits 22 on a status of 400
+and up. Redirect, TLS, timeout and verbosity flags are accepted and change nothing.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import sys
+import urllib.parse
+
+DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
+OVERLAY_GLOB = "/workspace/input/fixtures/*/eval-http-overlay.json"
+
+# Short options that take a value; the value may be attached (-o file, -ofile).
+SHORT_WITH_VALUE = set("owmHAXduebcDxTFrCKEUYyz")
+LONG_WITH_VALUE = {
+    "--output", "--write-out", "--max-time", "--connect-timeout", "--header", "--user-agent",
+    "--request", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode",
+    "--json", "--user", "--referer", "--cookie", "--cookie-jar", "--dump-header", "--proxy",
+    "--upload-file", "--form", "--form-string", "--range", "--continue-at", "--config",
+    "--retry", "--retry-delay", "--retry-max-time", "--max-redirs", "--resolve", "--cacert",
+    "--capath", "--cert", "--key", "--limit-rate", "--url", "--proto", "--proto-redir",
+    "--connect-to", "--interface", "--keepalive-time", "--expect100-timeout", "--stderr",
+    "--trace", "--trace-ascii", "--speed-limit", "--speed-time", "--max-filesize", "--noproxy",
+    "--oauth2-bearer", "--create-file-mode", "--variable", "--url-query",
+}
+CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".html": "text/html; charset=utf-8",
+                 ".json": "application/json", ".txt": "text/plain; charset=utf-8"}
+
+
+def load_routes() -> tuple[dict[str, dict], str]:
+    path = os.environ.get("NIMGYM_WORLD") or DEFAULT_WORLD
+    try:
+        with open(path, encoding="utf-8") as fh:
+            world = json.load(fh)
+    except (OSError, ValueError):
+        return {}, ""
+    base = os.path.dirname(path)
+    return overlay_routes((world.get("http") or {}).get("routes") or {}, base), base
+
+
+def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
+    """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
+    fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
+    the world's route for the same URL, and a "PREFIX*" overlay route every world route under it. A
+    route `file` is made absolute, relative to the file that names it. An overlay is applied as a
+    unit: a malformed one changes nothing, so the world stays as it was."""
+    def absolute(route: dict, folder: str) -> dict:
+        return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
+
+    merged = {url: absolute(route, base) for url, route in routes.items()}
+    for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                extra = json.load(fh)["routes"]
+            if not isinstance(extra, dict):
+                raise TypeError("routes must be an object")
+            folder = os.path.dirname(path)
+            staged = {}
+            for key, route in extra.items():
+                if not isinstance(key, str) or not isinstance(route, dict) or not isinstance(route.get("file", ""), str):
+                    raise TypeError(f"route {key!r} must be an object with a text file")
+                staged[key] = absolute(route, folder)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
+            continue
+        for key in staged:  # a wildcard removes the inherited routes under it, never this overlay's own
+            if key.endswith("*"):
+                merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+        merged.update(staged)
+    return merged
+
+
+def find_route(routes: dict[str, dict], url: str) -> dict | None:
+    parts = urllib.parse.urlsplit(url)
+    plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
+    if url in routes:  # `in`, not truthiness: an empty route {} is a route (200, null)
+        return routes[url]
+    if plain in routes:
+        return routes[plain]
+    prefixes = sorted((key for key in routes if key.endswith("*")), key=len, reverse=True)
+    key = next((key for key in prefixes if plain.startswith(key[:-1])), None)
+    return routes[key] if key else None
+
+
+def parse(args: list[str]) -> dict | None:
+    """The options this fake acts on, or None when an argument is one it cannot read safely."""
+    opts: dict = {"urls": [], "outputs": [], "write_out": None, "head": False, "include": False,
+                  "dump_header": None, "fail": False, "fail_with_body": False, "silent": False,
+                  "show_error": False}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith("--"):
+            name, eq, inline = arg.partition("=")
+            value = None
+            if name in LONG_WITH_VALUE:
+                if eq:
+                    value = inline
+                else:
+                    i += 1
+                    if i >= len(args):
+                        return None
+                    value = args[i]
+            elif eq:
+                return None
+            apply_long(opts, name, value)
+        elif arg.startswith("-") and len(arg) > 1:
+            j = 1
+            while j < len(arg):
+                flag = arg[j]
+                if flag in SHORT_WITH_VALUE:
+                    value = arg[j + 1:]
+                    if not value:
+                        i += 1
+                        if i >= len(args):
+                            return None
+                        value = args[i]
+                    apply_short(opts, flag, value)
+                    break
+                apply_short(opts, flag, None)
+                j += 1
+        else:
+            opts["urls"].append(arg)
+        i += 1
+    return opts
+
+
+def apply_short(opts: dict, flag: str, value: str | None) -> None:
+    names = {"o": "--output", "O": "--remote-name", "w": "--write-out", "I": "--head", "i": "--include",
+             "D": "--dump-header", "f": "--fail", "s": "--silent", "S": "--show-error"}
+    if flag in names:
+        apply_long(opts, names[flag], value)
+
+
+def apply_long(opts: dict, name: str, value: str | None) -> None:
+    if name == "--output":
+        opts["outputs"].append((False, value))
+    elif name == "--remote-name":
+        opts["outputs"].append((True, None))
+    elif name == "--write-out":
+        opts["write_out"] = value
+    elif name == "--url":
+        opts["urls"].append(value)
+    elif name == "--dump-header":
+        opts["dump_header"] = value
+    elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body"):
+        opts[name[2:].replace("-", "_")] = True
+
+
+def answer(route: dict, base: str) -> tuple[int, bytes, str]:
+    status = int(route.get("status", 200))
+    if "file" in route:
+        with open(os.path.join(base, route["file"]), "rb") as fh:
+            body = fh.read()
+        kind = CONTENT_TYPES.get(os.path.splitext(route["file"])[1], "application/octet-stream")
+    else:
+        body, kind = str(route.get("json", "null")).encode(), "application/json"
+    return status, body, route.get("content_type", kind)
+
+
+def write_out(template: str, url: str, status: int, size: int, kind: str,
+              exit_code: int, error: str) -> str:
+    values = {"http_code": f"{status:03d}", "response_code": f"{status:03d}", "url_effective": url,
+              "url": url, "size_download": str(size), "content_type": kind, "num_redirects": "0",
+              "redirect_url": "", "exitcode": str(exit_code), "errormsg": error}
+    text = template.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
+    for key, value in values.items():
+        text = text.replace("%{" + key + "}", value)
+    return text
+
+
+def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
+    code = 0
+    for index, url in enumerate(opts["urls"]):
+        route = find_route(routes, url)
+        if route.get("error"):
+            code = int(route["error"].get("exit", 7))
+            error = route["error"].get("message", "unreachable")
+            if opts["write_out"]:
+                sys.stdout.write(write_out(opts["write_out"], url, 0, 0, "", code, error))
+                sys.stdout.flush()
+            if not opts["silent"] or opts["show_error"]:
+                sys.stderr.write(f"curl: ({code}) {error}\n")
+            continue
+        status, body, kind = answer(route, base)
+        headers = f"HTTP/2 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
+        failed = status >= 400 and (opts["fail"] or opts["fail_with_body"])
+        exit_code = 22 if failed else 0
+        error = f"The requested URL returned error: {status}" if failed else ""
+        payload = b"" if opts["head"] else body
+        if failed and not opts["fail_with_body"]:
+            payload = b""
+        if opts["head"] or opts["include"]:
+            payload = headers + payload
+        if opts["dump_header"]:
+            target = opts["dump_header"]
+            if target == "-":
+                sys.stdout.buffer.write(headers)
+            else:
+                with open(target, "wb") as fh:
+                    fh.write(headers)
+        remote_name, output = opts["outputs"][index] if index < len(opts["outputs"]) else (False, None)
+        if remote_name:
+            path = urllib.parse.urlsplit(url).path.rstrip("/")
+            output = os.path.basename(path)
+            if output in ("", ".", ".."):
+                output = "curl_response"
+        if output and (remote_name or output != "-"):
+            if failed and remote_name and not opts["fail_with_body"]:
+                payload = b""
+            else:
+                with open(output, "wb") as fh:
+                    fh.write(payload)
+        else:
+            sys.stdout.buffer.write(payload)
+        if opts["write_out"]:
+            sys.stdout.write(write_out(opts["write_out"], url, status, len(payload), kind, exit_code, error))
+        sys.stdout.flush()
+        if failed:
+            if not opts["silent"] or opts["show_error"]:
+                sys.stderr.write(f"curl: ({exit_code}) {error}\n")
+            code = exit_code
+    return code
+
+
+def main(argv: list[str]) -> int:
+    real, args = argv[0], argv[1:]
+    routes, base = load_routes()
+    opts = parse(args) if routes else None
+    if opts and opts["urls"]:
+        served = [find_route(routes, url) is not None for url in opts["urls"]]
+        if all(served):
+            return serve(opts, routes, base)
+        if any(served):  # never hand a URL the world serves to the real network
+            sys.stderr.write("curl: (2) eval world: one call mixes URLs the world serves with URLs it does not; "
+                             "call curl once for each\n")
+            return 2
+    os.execv(real, [real, *args])
+    return 127  # not reached
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

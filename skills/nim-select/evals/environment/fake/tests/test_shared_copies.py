@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The fake host is one tool kept in five skills (each skill folder must stand alone, and the eval
-image is built from that folder only). Edit it in one skill, copy it to the others, and this test
-shows any copy left behind. A skill installed on its own has no siblings, so the test skips."""
+image is built from that folder only). The source is tools/eval-fake/: edit it there and run
+tools/sync_eval_fake.py to write the copies. This test shows any copy that differs from the source
+or from its siblings. A skill installed on its own has no source and no siblings, so it skips."""
 
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 
 FAKE = Path(__file__).resolve().parents[1]
 SKILLS = FAKE.parents[3]
+SOURCE = FAKE.parents[4] / "tools" / "eval-fake"
 SIBLINGS = ("nim-select", "nim-deploy", "nim-smoke-check", "nim-benchmark", "nim-tune")
 SHARED = ("fake_tool.py", "nim_eval_fake_host.py", "nim_eval_fake_host.pth", "fake_nim.py", "fake_curl.py",
           "tests/test_shared_copies.py", "tests/test_fake_tools.py")
@@ -47,3 +49,12 @@ def test_every_copy_of_a_shared_file_is_the_same(name):
     first = next(iter(present.values()))
     differ = sorted(s for s, body in present.items() if body != first)
     assert not differ, f"fake/{name} differs in {differ}: copy one version to every skill in {sorted(present)}"
+
+
+@pytest.mark.parametrize("skill", SIBLINGS)
+def test_every_copy_matches_the_source_in_tools(skill):
+    if not SOURCE.is_dir() or not fake_dir(skill).is_dir():
+        pytest.skip("no tools/eval-fake source or no such skill in this checkout")
+    wanted = (*REQUIRED[skill], *ALWAYS)
+    stale = [n for n in wanted if (fake_dir(skill) / n).read_bytes() != (SOURCE / n).read_bytes()]
+    assert not stale, f"{skill} differs from tools/eval-fake in {stale}: run python tools/sync_eval_fake.py"
