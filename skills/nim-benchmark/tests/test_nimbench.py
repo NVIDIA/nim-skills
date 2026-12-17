@@ -1223,6 +1223,25 @@ def test_native_accuracy_and_bionemo_perf_need_no_aiperf_on_path(
     assert any(call.get("family") == "bionemo" for call in family_ready)
 
 
+def test_a_native_suite_and_a_bionemo_load_reach_a_loopback_endpoint_and_refuse_host_network(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], family_ready: Any
+) -> None:
+    """Their requests are sent from this process, so a port-forward on 127.0.0.1 needs no host
+    network and the flag has no Docker client to apply to; an AIPerf family on Docker still does."""
+    loopback = "http://127.0.0.1:8000/v1"
+    native = ["accuracy", "--endpoint", loopback, "--model", EMBED_MODEL, "--family", "embedding", "--out", str(tmp_path / "a")]
+    for name, argv in {"native suite": native, "bionemo load": fam_perf(tmp_path / "b", "bionemo", endpoint=loopback)}.items():
+        code, plan = run([*argv, "--dry-run"], capsys)
+        assert code == 0 and plan["state"] == "planned" and "docker_network" not in plan["facts"]["plan"], name
+        code, refused = run([*argv, "--allow-host-network", "--dry-run"], capsys)
+        assert code == 2 and error_codes(refused) == ["bad_input"], name
+        assert "only to Docker clients" in refused["errors"][0]["message"], name
+    code, blocked = run(fam_perf(tmp_path / "c", "embedding", "--dry-run", endpoint=loopback), capsys)
+    assert code == 3 and error_codes(blocked) == ["docker_endpoint_unreachable"]
+    code, allowed = run(fam_perf(tmp_path / "c", "embedding", "--allow-host-network", "--dry-run", endpoint=loopback), capsys)
+    assert code == 0 and allowed["facts"]["plan"]["docker_network"] == "host"
+
+
 @pytest.mark.parametrize("nim_args", [{"infer_status": 500}, {"infer_status": 404}, {"infer_body": "invalid_json"}, {"fail_every": 6}])
 def test_bionemo_accuracy_against_a_nim_that_does_not_answer_exits_4(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, nim_args: dict[str, Any]

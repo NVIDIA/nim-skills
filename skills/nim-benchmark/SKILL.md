@@ -103,9 +103,10 @@ The endpoint base URL in the handoff must have no trailing `/v1`, credentials, q
 Reports show the handoff used at intake. That identifies the deployment recorded at intake.
 It cannot prove the same instance served every request.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
-`check` runs from this machine by default. For `perf`, use `--client local`. For `accuracy` or
-Docker `perf` against that loopback address, ask the user to authorize sharing the host network
-before including `--allow-host-network` in the dry run. A client pod cannot reach it
+`check` runs from this machine by default. For `perf`, use `--client local`. For a Gym `accuracy`
+set or Docker `perf` against that loopback address, ask the user to authorize sharing the host
+network before including `--allow-host-network` in the dry run (a native suite and a BioNeMo load
+run from this machine and need no Docker). A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
 `--endpoint` and the file's served model name with `--model`. `check` reports the deployment as
 `facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
