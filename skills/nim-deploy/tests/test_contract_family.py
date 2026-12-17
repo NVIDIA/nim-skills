@@ -318,7 +318,8 @@ def test_the_description_says_nims_and_is_not_longer_than_before() -> None:
 def test_skill_md_points_to_the_families_reference_and_keeps_one_documented_request() -> None:
     text = (SKILLS / "nim-deploy" / "SKILL.md").read_text(encoding="utf-8")
     assert "references/families.md" in text and (SKILLS / "nim-deploy" / "references" / "families.md").is_file()
-    assert "one chat request" not in text and text.count("one documented request") == 2
+    # the verify step says it once; main cut the same sentence from "When not to use"
+    assert "one chat request" not in text and text.count("one documented request") == 1
     assert "`family_spec` and every `warnings` line" in text
     for name in ("family", "engine_model_name"):
         assert f"| {name} |" in text
