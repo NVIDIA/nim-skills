@@ -4,6 +4,7 @@
     "baseline": null,
     "client_image": "python:3.12-slim",
     "client_target": "docker",
+    "docker_network": "bridge",
     "endpoint": "http://10.0.0.5:8000",
     "endpoint_type": "chat",
     "extra_inputs": {
@@ -48,5 +49,5 @@
     "tokenizer": "Qwen/Qwen2-VL-2B-Instruct",
     "total_requests": 1320
   },
-  "plan_id": "d44f5bc01800"
+  "plan_id": "9f07cb63ee4e"
 }

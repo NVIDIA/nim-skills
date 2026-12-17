@@ -4,6 +4,7 @@
     "baseline": null,
     "client_image": "python:3.12-slim",
     "client_target": "docker",
+    "docker_network": "bridge",
     "endpoint": "http://10.0.0.5:8000",
     "endpoint_type": "nim_embeddings",
     "extra_inputs": {
@@ -47,5 +48,5 @@
     "total_requests": 720,
     "truncate": "END"
   },
-  "plan_id": "26ca74eec2c1"
+  "plan_id": "878b3e562fb2"
 }
