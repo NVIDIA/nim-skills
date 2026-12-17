@@ -1075,7 +1075,7 @@ def thirds(text: str) -> list[str]:
 def load_endpoints(path: str) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as fh:
         world = json.load(fh)
-    endpoints = world.get("nim_endpoints") or []
+    endpoints = world.get("nim_endpoints", [])
     if not isinstance(endpoints, list):
         raise ValueError(f"nim_endpoints must be a list, not {type(endpoints).__name__}")
     return endpoints

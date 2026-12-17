@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import urllib.request
+import uuid
 from pathlib import Path
 
 import pytest
@@ -24,17 +25,23 @@ HAS_NIM = (FAKE / "fake_nim.py").is_file()
 
 
 # ---- the operation log never holds a credential
-@pytest.mark.parametrize("args,expected", [
-    (["login", "-p", "SECRET", "-u", "USER", "reg"], ["login", "-p", "***", "-u", "***", "reg"]),
-    (["login", "-p=SECRET", "-u=USER", "reg"], ["login", "-p=***", "-u=***", "reg"]),
-    (["login", "-pSECRET", "-uUSER", "reg"], ["login", "-p***", "-u***", "reg"]),
-    (["login", "--password=SECRET", "reg"], ["login", "--password=***", "reg"]),
-    (["run", "-e", "DOCKER_AUTH_CONFIG=abc", "img"], ["run", "-e", "DOCKER_AUTH_CONFIG=***", "img"]),
-    (["run", "--env=DOCKER_AUTH_CONFIG=abc", "img"], ["run", "--env=DOCKER_AUTH_CONFIG=***", "img"]),
-    (["run", "-e", "NIM_LOG_LEVEL=INFO", "-p", "8000:8000", "img"], ["run", "-e", "NIM_LOG_LEVEL=INFO", "-p", "8000:8000", "img"]),
+@pytest.mark.parametrize("template,expected", [
+    ("login -p {s} -u {u} reg", "login -p *** -u *** reg"),
+    ("login -p={s} -u={u} reg", "login -p=*** -u=*** reg"),
+    ("login -p{s} -u{u} reg", "login -p*** -u*** reg"),
+    ("login --password={s} reg", "login --password=*** reg"),
+    ("run -e DOCKER_AUTH_CONFIG={s} img", "run -e DOCKER_AUTH_CONFIG=*** img"),
+    ("run -eNGC_API_KEY={s} img", "run -eNGC_API_KEY=*** img"),
+    ("run -e=NGC_API_KEY={s} img", "run -e=NGC_API_KEY=*** img"),
+    ("run --env=DOCKER_AUTH_CONFIG={s} img", "run --env=DOCKER_AUTH_CONFIG=*** img"),
+    ("run -e NIM_LOG_LEVEL=INFO -p 8000:8000 img", "run -e NIM_LOG_LEVEL=INFO -p 8000:8000 img"),
+    ("run -eNIM_LOG_LEVEL=INFO img", "run -eNIM_LOG_LEVEL=INFO img"),
 ])
-def test_redact_args(args, expected):
-    assert fake_tool.redact_args(args) == expected
+def test_redact_args(template, expected):
+    sentinels = {"s": "s-" + uuid.uuid4().hex, "u": "u-" + uuid.uuid4().hex}  # made here, so no credential-like text is stored
+    redacted = fake_tool.redact_args(template.format(**sentinels).split())
+    assert redacted == expected.split()
+    assert not any(value in " ".join(redacted) for value in sentinels.values())
 
 
 # ---- Go templates
@@ -44,7 +51,9 @@ def test_index_of_a_list_is_a_template_error_and_a_missing_label_is_blank():
     assert text is None and "cannot index slice/array with type string" in error
     assert fake_tool.go_template('{{index .Config.Labels "nope"}}', value) == ("\n", "")
     assert fake_tool.go_template('{{index .Config.Labels "x"}}', value) == ("1\n", "")
-    assert fake_tool.go_template('{{index .Config.Missing "x"}}', value) == ("\n", "")
+    text, error = fake_tool.go_template('{{index .Config.Missing "x"}}', value)
+    assert text is None and "index of untyped nil" in error  # the target is absent, not just the key
+    assert fake_tool.go_template('{{index .Config.Labels "nope"}}', {"Config": {"Labels": None}}) == ("\n", "")
 
 
 # ---- docker: a local image by reference or by ID
@@ -107,6 +116,14 @@ def test_dry_run_reads_a_named_file(tmp_path, monkeypatch):
     assert dry_run("ignored", monkeypatch, str(path))[1] == "pod/p created (server dry run)\n"
 
 
+def test_dry_run_takes_metadata_name_not_a_nested_label_called_name(monkeypatch):
+    text = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels:\n    name: label\n  name: real\n"
+    assert dry_run(text, monkeypatch)[1] == "configmap/real created (server dry run)\n"
+    text = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  # note\n  name: first\n  labels:\n    name: label\n"
+    assert dry_run(text, monkeypatch)[1] == "configmap/first created (server dry run)\n"
+    assert dry_run("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels:\n    name: label\n", monkeypatch)[0] == 1
+
+
 # ---- a rule that cannot run gets the diagnostic, not a traceback
 @pytest.mark.parametrize("rule", [
     {"match": ".*", "stdout": {"file": "no-such-fixture.txt"}},
@@ -124,11 +141,24 @@ def test_a_broken_rule_is_an_incomplete_world_diagnostic(monkeypatch, rule):
 def test_query_text_shows_processes_for_their_gpu_and_none_for_idle_ones():
     smi = {"driver_version": "1", "cuda_version": "2", "gpus": [{}, {}]}
     gpus = [{"index": "0", "uuid": "U0", "pci.bus_id": "b0", "name": "n"}, {"index": "1", "uuid": "U1", "pci.bus_id": "b1", "name": "n"}]
-    apps = [{"pid": "42", "process_name": "worker", "used_memory": "1000", "gpu_uuid": "U0"}]
+    apps = [{"pid": "42", "process_name": "worker", "used_memory": "1000", "gpu_index": "0", "gpu_uuid": "U0"}]
     text = fake_tool.smi_query_text(smi, gpus, apps)
     first, second = text.split("GPU b1")
     assert "Process ID" in first and ": 42" in first and "worker" in first and "1000 MiB" in first
     assert "Processes" in second and "Process ID" not in second and second.count("None") >= 1
+
+
+def test_two_gpus_without_uuids_keep_a_process_on_its_own_gpu_in_both_views():
+    gpus = [{"index": "0", "pci.bus_id": "b0", "name": "n"}, {"index": "1", "pci.bus_id": "b1", "name": "n"}]
+    smi = {"driver_version": "1", "cuda_version": "2", "gpus": gpus, "processes": [
+        {"gpu_index": 0, "pid": 42, "process_name": "worker", "used_memory": 1000}]}
+    world = {"nvidia_smi": smi}
+    apps = fake_tool.smi_apps(world, gpus)
+    assert [app["gpu_index"] for app in apps] == ["0"]
+    first, second = fake_tool.smi_query_text(smi, gpus, apps).split("GPU b1")
+    assert "Process ID" in first and "Process ID" not in second
+    table = fake_tool.smi_table(world, smi, gpus)
+    assert table.count("worker") == 1
 
 
 # ---- the host shim, in a process of its own (it patches os, shutil and urllib at import)
@@ -149,9 +179,9 @@ def python_in_world(code, world, **env):
 
 
 def test_disk_usage_follows_the_mount_that_holds_the_path(tmp_path):
-    done = python_in_world("import shutil; print(shutil.disk_usage('/dev/shm').total, shutil.disk_usage('/tmp').total)", host_world(tmp_path))
+    done = python_in_world("import shutil; print(shutil.disk_usage('/dev/shm').total, shutil.disk_usage('/tmp').total, shutil.disk_usage(b'/tmp').total)", host_world(tmp_path))
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["50", "1000"]
+    assert done.stdout.split() == ["50", "1000", "1000"]
 
 
 def test_urllib_answers_an_empty_route_and_refuses_writes(tmp_path):
@@ -159,12 +189,13 @@ def test_urllib_answers_an_empty_route_and_refuses_writes(tmp_path):
             "print(urllib.request.urlopen('http://h.test/empty').read())\n"
             "for call in (lambda: urllib.request.urlopen('http://h.test/ok', data=b'x'),\n"
             "             lambda: urllib.request.urlopen(urllib.request.Request('http://h.test/ok', method='DELETE')),\n"
+            "             lambda: urllib.request.urlopen(urllib.request.Request('http://h.test/ok'), data=b'x'),\n"
             "             lambda: urllib.request.urlopen(urllib.request.Request('http://h.test/ok', data=b'x'))):\n"
             "    try:\n        call()\n    except urllib.error.HTTPError as e:\n        print(e.code)\n"
             "print(urllib.request.urlopen('http://h.test/ok').read())\n")
     done = python_in_world(code, host_world(tmp_path))
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split("\n")[:-1] == ["b'null'", "405", "405", "405", "b'{\"a\": 1}'"]
+    assert done.stdout.split("\n")[:-1] == ["b'null'", "405", "405", "405", "405", "b'{\"a\": 1}'"]
 
 
 def overlay(tmp_path, routes):
@@ -285,7 +316,7 @@ class TestNim:
             status, body = self.chat(server, tools=[tool])
             assert status == 200, body
             args = json.loads(body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])
-            assert not isinstance(args, dict) or args == {}
+            assert not isinstance(args, dict)  # {} would satisfy an object schema with no required keys
         arguments = self.calls(server)[0]["function"]["arguments"]
         assert "city" not in json.loads(arguments)  # a required key is dropped when there is one
 
@@ -300,10 +331,12 @@ class TestNim:
 
     def test_check_reports_a_bad_endpoint_list_as_a_world_problem(self, module, tmp_path):
         fake_nim = module
-        for value in (42, {"port": 1}, "x"):
+        for value in (42, {"port": 1}, "x", {}, False, 0, ""):
             path = tmp_path / "w.json"
             path.write_text(json.dumps({"nim_endpoints": value}))
             found = fake_nim.problems(str(path))
             assert found and "nim_endpoints must be a list" in found[0]
         path.write_text(json.dumps({}))
+        assert fake_nim.problems(str(path)) == []
+        path.write_text(json.dumps({"nim_endpoints": []}))
         assert fake_nim.problems(str(path)) == []

@@ -11,8 +11,13 @@ from pathlib import Path
 import pytest
 
 FAKE = Path(__file__).resolve().parents[1]
-SKILLS = FAKE.parents[3]
-SOURCE = FAKE.parents[4] / "tools" / "eval-fake"
+# The repository root is the nearest ancestor that holds skills/: this file lives at tools/eval-fake/tests/ in the source
+# and at skills/<skill>/evals/environment/fake/tests/ in a copy, so a fixed number of parents cannot serve both.
+ROOT = next((parent for parent in FAKE.parents if (parent / "skills").is_dir()), None)
+if ROOT is None:  # a skill installed on its own: no repository around it
+    pytest.skip("no skills/ folder above this file", allow_module_level=True)
+SKILLS = ROOT / "skills"
+SOURCE = ROOT / "tools" / "eval-fake"
 SIBLINGS = ("nim-select", "nim-deploy", "nim-smoke-check", "nim-benchmark", "nim-tune")
 SHARED = ("fake_tool.py", "nim_eval_fake_host.py", "nim_eval_fake_host.pth", "fake_nim.py", "fake_curl.py",
           "tests/test_shared_copies.py", "tests/test_fake_tools.py")
@@ -34,7 +39,7 @@ def fake_dir(skill):
 
 @pytest.mark.parametrize("skill", SIBLINGS)
 def test_a_skill_in_this_checkout_keeps_every_file_it_installs(skill):
-    if not fake_dir(skill).is_dir():
+    if not (SKILLS / skill).is_dir():  # present is decided by the skill folder, so a lost fake/ folder still fails
         pytest.skip(f"{skill} is not in this checkout")
     missing = [name for name in (*REQUIRED[skill], *ALWAYS) if not (fake_dir(skill) / name).is_file()]
     assert not missing, f"{skill} lost fake/{missing}: its image needs them"
@@ -53,8 +58,9 @@ def test_every_copy_of_a_shared_file_is_the_same(name):
 
 @pytest.mark.parametrize("skill", SIBLINGS)
 def test_every_copy_matches_the_source_in_tools(skill):
-    if not SOURCE.is_dir() or not fake_dir(skill).is_dir():
+    if not SOURCE.is_dir() or not (SKILLS / skill).is_dir():
         pytest.skip("no tools/eval-fake source or no such skill in this checkout")
     wanted = (*REQUIRED[skill], *ALWAYS)
-    stale = [n for n in wanted if (fake_dir(skill) / n).read_bytes() != (SOURCE / n).read_bytes()]
+    stale = [n for n in wanted
+             if not (fake_dir(skill) / n).is_file() or (fake_dir(skill) / n).read_bytes() != (SOURCE / n).read_bytes()]
     assert not stale, f"{skill} differs from tools/eval-fake in {stale}: copy it from tools/eval-fake"

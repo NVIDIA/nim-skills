@@ -292,7 +292,7 @@ def smi_apps(world: dict[str, Any], gpus: list[dict[str, str]]) -> list[dict[str
             continue
         rows.append({
             "pid": str(app["pid"]), "process_name": app["process_name"],
-            "used_memory": str(app["used_memory"]), "gpu_uuid": gpu.get("uuid", NA),
+            "used_memory": str(app["used_memory"]), "gpu_index": gpu["index"], "gpu_uuid": gpu.get("uuid", NA),
             "gpu_name": gpu["name"], "gpu_bus_id": gpu.get("pci.bus_id", NA),
             "gpu_serial": gpu.get("serial", NA),
         })  # fmt: skip
@@ -328,8 +328,7 @@ def smi_table(world: dict[str, Any], smi: dict[str, Any], gpus: list[dict[str, s
     if not apps:
         out.append(f"| {'No running processes found':<88}|")
     for app in apps:
-        gpu_index = next(g["index"] for g in gpus if g.get("uuid") == app["gpu_uuid"])
-        line = f"{gpu_index:>5}   N/A  N/A {app['pid']:>12}      C   {app['process_name']:<32} {app['used_memory'] + 'MiB':>10}"
+        line = f"{app['gpu_index']:>5}   N/A  N/A {app['pid']:>12}      C   {app['process_name']:<32} {app['used_memory'] + 'MiB':>10}"
         out.append(f"|{line:<89}|")
     out.append(wide)
     return "\n".join(out) + "\n"
@@ -376,7 +375,7 @@ def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]], apps: list[d
             row(1, "GPU Power Readings"), row(2, "Power Draw", f"{g('power.draw')} W"),
             row(2, "Current Power Limit", f"{g('power.limit')} W"),
         ]  # fmt: skip
-        mine = [app for app in apps if app["gpu_uuid"] == gpu.get("uuid", NA)]
+        mine = [app for app in apps if app["gpu_index"] == gpu["index"]]
         if not mine:
             out.append(row(1, "Processes", "None"))
         for app in mine:
@@ -432,6 +431,14 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
             node = node.get(part) if isinstance(node, dict) else None
         return node
 
+    def present(path: str) -> bool:
+        node = value
+        for part in [p for p in path.split(".") if p]:
+            if not isinstance(node, dict) or part not in node:
+                return False
+            node = node[part]
+        return True
+
     def action(match: re.Match[str]) -> str:
         inner = match.group(1).strip()
         json_form = re.fullmatch(r"json\s+(\.[\w.]*)", inner)
@@ -440,6 +447,9 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
         index_form = re.fullmatch(r'index\s+(\.[\w.]*)\s+"([^"]*)"', inner)
         if index_form:
             node = lookup(index_form.group(1))
+            if not present(index_form.group(1)):  # Go rejects an index of nothing; a missing key of a present map is fine
+                raise TemplateError(f'template: :1:2: executing "" at <index {index_form.group(1)} "{index_form.group(2)}">: '
+                                    "error calling index: index of untyped nil")
             if node is not None and not isinstance(node, dict):  # Go refuses a string key on a list or a scalar
                 kind = "slice/array" if isinstance(node, list) else type(node).__name__
                 raise TemplateError(f'template: :1:2: executing "" at <index {index_form.group(1)} "{index_form.group(2)}">: '
@@ -1073,6 +1083,31 @@ def kubectl(world: dict[str, Any], args: list[str]) -> Answer:
     return 1, "", f'error: unknown command "{command}" for "kubectl"\n'
 
 
+def metadata_name(document: str) -> str | None:
+    """metadata.name of a block YAML, flow YAML or JSON manifest; a nested label called `name` does not count."""
+    flow = re.search(r"^metadata:\s*\{[^}]*?\bname:\s*['\"]?([\w.-]+)|\"metadata\"\s*:\s*\{[^}]*?\"name\"\s*:\s*\"([^\"]+)\"",
+                     document, re.M)
+    if flow:
+        return next(g for g in flow.groups() if g)
+    lines = document.splitlines()
+    for start, line in enumerate(lines):
+        if not re.fullmatch(r"metadata:\s*", line):
+            continue
+        child_indent = None
+        for child in lines[start + 1:]:
+            if not child.strip() or child.lstrip().startswith("#"):
+                continue
+            indent = len(child) - len(child.lstrip(" "))
+            if indent == 0:
+                break
+            child_indent = indent if child_indent is None else child_indent
+            found = re.fullmatch(r"\s*name:\s*(\S+)\s*", child) if indent == child_indent else None
+            if found:
+                return found.group(1)
+        return None
+    return None
+
+
 def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) -> Answer:
     """`kubectl apply --dry-run=...`: names what would be created, changes nothing."""
     path = opts.get("--filename", "")
@@ -1093,12 +1128,11 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
             continue  # blank or comment-only: kubectl skips it
         kind = re.search(r'^kind:\s*(\S+)|"kind"\s*:\s*"([^"]+)"', document, re.M)
         version = re.search(r'^apiVersion:\s*(\S+)|"apiVersion"\s*:\s*"([^"]+)"', document, re.M)
-        name = re.search(r"^metadata:\s*\n(?:[ ]+.*\n)*?[ ]+name:\s*(\S+)|^metadata:\s*\{[^}]*?\bname:\s*['\"]?([\w.-]+)"
-                         r'|"metadata"\s*:\s*\{[^}]*?"name"\s*:\s*"([^"]+)"', document, re.M)
+        name = metadata_name(document)
         if not (kind and name):  # never report success for a document the fake could not read
             return 1, "", (f'error: error validating "{path}": document {number} has no readable kind and metadata.name '
                            "(the fake reads block or flow YAML and JSON)\n")
-        kind, name = (next(g for g in m.groups() if g) for m in (kind, name))
+        kind = next(g for g in kind.groups() if g)
         version = next((g for g in version.groups() if g), "") if version else ""
         group = version.split("/")[0] if "/" in version else ""
         resource = kind.lower() + (f".{group}" if group else "")
@@ -1675,6 +1709,9 @@ def redact_args(args: list[str]) -> list[str]:
                 hide = True
         elif login and token[:2] in ("-p", "-u") and len(token) > 2 and not token.startswith("--"):
             token = token[:2] + "***"  # the value attached to the flag: -pSECRET
+        elif token.startswith("-e") and len(token) > 2 and "=" in token[2:] and token[2] != "=" and not token.startswith("--"):
+            attached, _, _ = token[2:].partition("=")  # -eNAME=value: the value is attached to the flag
+            token = f"-e{attached}=***" if SECRET_NAME.search(attached) else token
         elif name in ("-e", "--env", "--from-literal"):
             if eq:
                 token = f"{name}={value.partition('=')[0]}=***" if SECRET_NAME.search(value.partition("=")[0]) else token

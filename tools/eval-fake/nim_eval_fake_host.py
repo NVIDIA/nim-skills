@@ -198,7 +198,7 @@ def install(host: dict) -> None:
 
     def disk_usage(path):
         os.stat(path)  # a missing path still raises FileNotFoundError, as shutil does
-        full = os.path.realpath(os.fspath(path))  # the mount with the longest target that holds the path, as df picks
+        full = os.path.realpath(os.fsdecode(os.fspath(path)))  # the mount with the longest target that holds the path, as df picks
         inside = [m for m in mounts if full == m["target"] or full.startswith(m["target"].rstrip("/") + "/")]
         mount = max(inside, key=lambda m: len(m["target"]), default=disk)
         total, free = int(mount["total_bytes"]), int(mount["free_bytes"])
@@ -258,7 +258,8 @@ def install_http(routes: dict[str, dict], base: str) -> None:
                 next((key for key in sorted(wildcards, key=len, reverse=True) if plain.startswith(key[:-1])), "")
             )  # `in`, not truthiness: an empty route {} is a route (200, null)
             has_data = data is not None or getattr(fullurl, "data", None) is not None
-            method = fullurl.get_method() if not isinstance(fullurl, str) else ("POST" if has_data else "GET")
+            explicit = None if isinstance(fullurl, str) else getattr(fullurl, "method", None)
+            method = explicit or ("POST" if has_data else "GET")  # the real opener applies `data` before it reads the method
             if method not in ("GET", "HEAD"):  # the world holds read fixtures: never report a write that did not happen
                 msg = b'{"errors":[{"code":"METHOD_NOT_ALLOWED","message":"the eval world serves GET only"}]}'
                 raise urllib.error.HTTPError(url, 405, "HTTP 405", {"Content-Type": "application/json"}, io.BytesIO(msg))
