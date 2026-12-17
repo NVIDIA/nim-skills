@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The fake host is one tool kept in five skills (each skill folder must stand alone, and the eval
-image is built from that folder only). The source is tools/eval-fake/: edit it there and run
-tools/sync_eval_fake.py to write the copies. This test shows any copy that differs from the source
+image is built from that folder only). The source is tools/eval-fake/: edit it there and copy the
+file to the skills that hold it. This test shows any copy that differs from the source
 or from its siblings. A skill installed on its own has no source and no siblings, so it skips."""
 
 from pathlib import Path
@@ -57,4 +57,4 @@ def test_every_copy_matches_the_source_in_tools(skill):
         pytest.skip("no tools/eval-fake source or no such skill in this checkout")
     wanted = (*REQUIRED[skill], *ALWAYS)
     stale = [n for n in wanted if (fake_dir(skill) / n).read_bytes() != (SOURCE / n).read_bytes()]
-    assert not stale, f"{skill} differs from tools/eval-fake in {stale}: run python tools/sync_eval_fake.py"
+    assert not stale, f"{skill} differs from tools/eval-fake in {stale}: copy it from tools/eval-fake"

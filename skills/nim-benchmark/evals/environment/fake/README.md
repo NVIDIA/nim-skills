@@ -70,6 +70,6 @@ add the host to the `curl` shim's pattern in `../Dockerfile`, and run the tests:
 `fake_curl.py` (where present) and `tests/test_shared_copies.py` are one fake host kept in
 nim-select, nim-deploy, nim-smoke-check, nim-benchmark and nim-tune: each skill folder must stand alone, and
 its eval image is built from that folder only. Only `world.json`, `fixtures/` and the seeded files
-differ per skill. Change a shared file in `tools/eval-fake/` (see its README), run
-`python tools/sync_eval_fake.py`, and run the tests: `test_shared_copies.py` fails while a copy differs
+differ per skill. Change a shared file in `tools/eval-fake/` (see its README), copy it
+to the other skills, and run the tests: `test_shared_copies.py` fails while a copy differs
 (it skips when the source or the other skills are not in the checkout).
