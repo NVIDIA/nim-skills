@@ -65,7 +65,12 @@ def compare_perf(
     cand_manifest: dict[str, Any], base_manifest: dict[str, Any], cand_dir: Path, base_dir: Path
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """Speed verdicts per load, or a refusal when the setups differ."""
-    diff = manifest_diff(cand_manifest["perf"], base_manifest["perf"], nb_perf.MATCH_FIELDS)
+    candidate, baseline = cand_manifest["perf"], base_manifest["perf"]
+    diff = manifest_diff(candidate, baseline, nb_perf.MATCH_FIELDS)
+    # Docker performance runs made before docker_network was recorded used host networking.
+    if candidate.get("client_target") == baseline.get("client_target") == "docker":
+        if candidate.get("docker_network", "host") != baseline.get("docker_network", "host"):
+            diff.append("docker_network")
     if diff:
         return None, [mismatch("perf", diff)]
     cand_summary = current_summary(cand_dir, cand_manifest, "perf")

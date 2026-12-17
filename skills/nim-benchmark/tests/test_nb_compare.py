@@ -84,6 +84,23 @@ def make_acc_run(
     return folder
 
 
+@pytest.mark.parametrize("other_target", ["local", "kubernetes"])
+def test_perf_rejects_mixed_client_targets(tmp_path: Path, other_target: str) -> None:
+    candidate = make_perf_run(tmp_path / "candidate", [50] * 3, [20] * 3, [100] * 3,
+                              client_target="docker", docker_network="bridge")
+    baseline = make_perf_run(tmp_path / "baseline", [100] * 3, [20] * 3, [100] * 3,
+                             client_target=other_target)
+    verdict, errors = nb_compare.compare_perf(
+        nb_common.read_json(candidate / "manifest.json"),
+        nb_common.read_json(baseline / "manifest.json"),
+        candidate,
+        baseline,
+    )
+    assert verdict is None
+    assert errors[0]["code"] == "baseline_mismatch"
+    assert "client_target" in errors[0]["message"]
+
+
 def test_manifest_diff_names_only_the_fields_that_differ() -> None:
     a, b = {"x": 1, "y": 2, "z": 3}, {"x": 1, "y": 9, "z": 3}
     assert nb_compare.manifest_diff(a, b, ("x", "y", "z")) == ["y"]

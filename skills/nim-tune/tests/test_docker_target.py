@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+import pytest
 from testenv import base_env
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -180,7 +182,7 @@ def fake_secret(prefix: str = "") -> str:
 
 def go(tmp: Path, path: Path, env: dict[str, str], *extra: str) -> tuple[int, dict[str, Any]]:
     # a live run carries the user's approval of this exact file, as the dry run prints it
-    approval = [] if "--dry-run" in extra else ["--approved", rc.plan_id(path)]
+    approval = [] if {"--dry-run", "--approved"}.intersection(extra) else ["--approved", rc.plan_id(path)]
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), str(path), "--out", str(tmp / "r"), *extra, *approval],
         capture_output=True,
@@ -238,7 +240,8 @@ def test_docker_needs_one_replica_within_the_listed_gpus(tmp_path: Path) -> None
     assert code == 2 and "bad_candidate_gpus" in [e["code"] for e in out["errors"]]
 
 
-def test_ssh_runs_every_docker_command_as_one_quoted_line() -> None:
+def test_ssh_runs_every_docker_command_as_one_quoted_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NIM_TUNE_DOCKER", "/tmp/local-docker")
     t = targets.DockerTarget(
         {"name": "d1", "name_prefix": "p", "docker": {"image": "i", "gpus": "0", "ssh": "u@h"}},
         Path("."),
@@ -246,7 +249,12 @@ def test_ssh_runs_every_docker_command_as_one_quoted_line() -> None:
     )
     argv = t.host_argv(["docker", "run", "--gpus", '"device=0,1"', "-e", "A=b c"])
     assert argv[:5] == ["ssh", "-o", "BatchMode=yes", "--", "u@h"]  # "--": the host is no option
+    assert argv[5].startswith("docker run ")
     assert "'\"device=0,1\"'" in argv[5] and "'A=b c'" in argv[5]
+    with pytest.raises(targets.KubeError, match="unsupported probe"):
+        t.host_argv(["sh", "-c", "echo unexpected"])
+    with pytest.raises(targets.KubeError, match="unsupported Docker command"):
+        t.host_argv(["docker", "system", "prune"])
 
 
 def test_a_changed_candidate_never_resumes_into_old_results(tmp_path: Path) -> None:
@@ -353,6 +361,36 @@ def test_sudo_cannot_pass_host_variables(tmp_path: Path) -> None:
     assert code == 2 and "sudo_env" in [e["code"] for e in out["errors"]]
 
 
+def test_docker_sudo_requires_opt_in_before_any_probe(tmp_path: Path) -> None:
+    path, env = setup(tmp_path, candidates=[{"id": "before", "gpus": 2}])
+    c = json.loads(path.read_text())
+    c["docker"].update(sudo=True, env_from_host=[])
+    path.write_text(json.dumps(c))
+    sudo = tmp_path / "sudo"
+    sudo.write_text('#!/bin/sh\nprintf ran > "$SUDO_LOG"\nshift\nexec "$@"\n')
+    sudo.chmod(0o755)
+    log = tmp_path / "sudo.log"
+    env = {**env, "PATH": f"{tmp_path}{os.pathsep}{env['PATH']}", "SUDO_LOG": str(log)}
+    code, out = go(tmp_path, path, env, "--dry-run")
+    assert code == 5 and out["errors"][0]["code"] == "docker_sudo_not_authorized"
+    assert not log.exists()
+
+    code, out = go(tmp_path, path, env, "--dry-run", "--allow-docker-sudo")
+    assert code == 0 and log.read_text() == "ran"
+    assert out["facts"]["docker_access"] == {"host": "local", "sudo": True}
+    assert out["facts"]["plan_options"]["allow_docker_sudo"] is True
+    plan_id = out["facts"]["plan_id"]
+    assert plan_id != rc.plan_id(path)
+
+    log.unlink()
+    code, out = go(tmp_path, path, env, "--approved", plan_id)
+    assert code == 5 and out["errors"][0]["code"] == "docker_sudo_not_authorized"
+    assert not log.exists()
+
+    code, out = go(tmp_path, path, env, "--approved", plan_id, "--allow-docker-sudo")
+    assert code == 0 and log.read_text() == "ran", out
+
+
 def test_unsafe_docker_options_are_refused(tmp_path: Path) -> None:
     path, env = setup(tmp_path)
     c = json.loads(path.read_text())
@@ -386,7 +424,8 @@ def test_a_destination_that_starts_with_a_dash_is_refused(tmp_path: Path) -> Non
     )
     ssh.chmod(0o755)
     log = tmp_path / "ssh.log"
-    env = {**env, "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "FAKE_SSH_LOG": str(log)}
+    env = {**env, "PATH": os.pathsep.join((str(bin_dir), str(tmp_path), env["PATH"])),
+           "FAKE_SSH_LOG": str(log)}
     code, out = go(tmp_path, path, env, "--dry-run")
     assert code == 0 and "bad_ssh" not in [e["code"] for e in out.get("errors", [])], out
     assert set(log.read_text().split()) == {"alice@gpu-host-01"}  # every call went to the fake

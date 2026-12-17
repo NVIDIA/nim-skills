@@ -65,7 +65,7 @@ make a repeated image look fast.
 ## Where AIPerf runs
 | `--client` | what it does | needs |
 |---|---|---|
-| `docker` (default) | `docker run` of `--client-image` (default `python:3.12-slim`) with AIPerf 0.13.0 installed at start, on the host network, results in the run folder | Docker on this host; the endpoint reachable from it |
+| `docker` (default) | `docker run` of `--client-image` (default `python:3.12-slim`) with AIPerf 0.13.0 installed at start, on the Docker bridge network, results in the run folder | Docker on this host and an endpoint reachable from its bridge network. Ask before using `--allow-host-network` |
 | `local` | runs `aiperf` on this host | `pip install aiperf==0.13.0` |
 | `kubernetes` | `kubectl exec` into the pod you name with `--namespace` and `--pod`; AIPerf writes under `/tmp/nim-benchmark/<run folder hash>/` in the pod, so the baseline endpoint has its own folder; the script reads the export back | a running pod that has `aiperf` (and so `python3`); it never creates or deletes a pod |
 
@@ -151,11 +151,13 @@ This skill never restarts a NIM or changes its arguments. To measure another set
 changes it with `nim-deploy`, and the benchmark runs again.
 
 ## Errors
+Get permission before installing or upgrading dependencies on the host or in a pod. The user can also make the repair themselves. Once the client is ready, run a fresh `--dry-run` and ask separately for approval of its plan ID before sending load.
+
 | code | exit | fix |
 |---|---|---|
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL, the port, the network path and the served names |
-| `docker_missing`, `client_missing` | 3 | install Docker, `kubectl`, or `pip install aiperf==0.13.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
-| `client_version_mismatch` | 3 | install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`, then run `--dry-run` again |
+| `docker_missing`, `client_missing` | 3 | offer to install Docker, `kubectl`, or `pip install aiperf==0.13.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
+| `client_version_mismatch` | 3 | offer to install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`; once fixed, run `--dry-run` again |
 | `client_pod_not_found` | 3 | check `--namespace` and `--pod` (`kubectl get pod -n NS`) |
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
 | `tool_failed` | 4 | follow `errors[].fix`: stop an unstopped client before rerunning, restore folder or pod access after cleanup failures, or investigate a client timeout; read the saved log when the fix names one |
@@ -164,7 +166,8 @@ changes it with `nim-deploy`, and the benchmark runs again.
 | `handoff_not_verified` | 3 | the deploy run did not pass its checks; finish nim-deploy's verify step first |
 | `handoff_mismatch` | 3 | `--endpoint` or `--model` disagrees with the `--from` file; ask the user which one they mean |
 | `handoff_endpoint_required` | 2 | `--from` with `--api-key-env` requires the trusted URL for that key in `--endpoint` |
-| `handoff_unreachable_from_pod` | 3 | a deployment on this machine (a port-forward, or a local Docker NIM on `localhost`) cannot be reached from a client pod; use `--client docker` or `local`, or drop `--from` and give the in-cluster Service URL |
+| `handoff_unreachable_from_pod` | 3 | a deployment on this machine (a port-forward, or a local Docker NIM on `localhost`) cannot be reached from a client pod; use `--client local`, or drop `--from` and give the in-cluster Service URL |
+| `docker_endpoint_unreachable` | 3 | Docker bridge networking cannot reach a host loopback address; use `--client local`, give a reachable endpoint, or ask the user to authorize `--allow-host-network` before planning |
 | `bad_input`, `literal_secret` | 2 | fix the flag the message names; a key goes in a variable; a tokenizer with a scheme (`hf://org/model`) takes the plain id (`org/model`) |
 | `tokenizer_not_reachable` | 2 | `--tokenizer` is a host folder and the Docker or Kubernetes client cannot see it: use the Hugging Face id of the base model, or `--client local` |
 | `tokenizer_not_found` | 2 | with `--client local`, the tokenizer folder is not an absolute path or does not exist: give the absolute path or use the Hugging Face id |

@@ -1485,7 +1485,7 @@ def test_the_supervisor_outage_wait_ends_on_wall_time(
     path = campaign(tmp_path)
     clock, probes = [0.0], []
 
-    def reachable(c: Any, d: Any) -> bool:
+    def reachable(c: Any, d: Any, *, allow_sudo: bool = False) -> bool:
         probes.append(clock[0])
         if len(probes) == 1:
             return True  # answers at the start
@@ -2017,7 +2017,7 @@ def supervised(tmp_path: Path, monkeypatch: Any, results: list[tuple[int, dict[s
                                  "facts": {}, **payload})
 
     monkeypatch.setattr(rc, "run_child", fake_child)
-    monkeypatch.setattr(rc, "target_reachable", lambda c, d: True)
+    monkeypatch.setattr(rc, "target_reachable", lambda c, d, **_kw: True)
     monkeypatch.setattr(rc.time, "sleep", lambda s: None)
     monkeypatch.setattr(rc, "start_awake", lambda log: calls.append(["keep-awake"]) or None)
     argv = [str(path), "--out", str(tmp_path / "r"), *approve(path), "--supervise", *extra]
@@ -2138,7 +2138,7 @@ def test_stopping_the_supervisor_stops_its_attempt_and_frees_the_folder(
         return proc.returncode, ""
 
     monkeypatch.setattr(rc, "run_child", fake_child)
-    monkeypatch.setattr(rc, "target_reachable", lambda c, d: True)
+    monkeypatch.setattr(rc, "target_reachable", lambda c, d, **_kw: True)
     old = signal.getsignal(signal.SIGTERM)
     try:
         try:
@@ -2171,7 +2171,7 @@ def test_supervise_gives_up_when_the_target_stays_away(tmp_path: Path, monkeypat
     path = campaign(tmp_path)
     answers = iter([True])  # answers once at the start, then never again
     calls: list[Any] = []
-    monkeypatch.setattr(rc, "target_reachable", lambda c, d: next(answers, False))
+    monkeypatch.setattr(rc, "target_reachable", lambda c, d, **_kw: next(answers, False))
     monkeypatch.setattr(rc, "run_child", lambda cmd, env: calls.append(cmd) or (0, "{}"))
     monkeypatch.setattr(rc.time, "sleep", lambda s: None)
     try:
@@ -2197,7 +2197,7 @@ def test_supervise_fails_fast_when_the_target_never_answered(tmp_path: Path, mon
                                                              capsys: Any) -> None:
     path = campaign(tmp_path)
     calls: list[Any] = []
-    monkeypatch.setattr(rc, "target_reachable", lambda c, d: False)
+    monkeypatch.setattr(rc, "target_reachable", lambda c, d, **_kw: False)
     monkeypatch.setattr(rc, "run_child", lambda cmd, env: calls.append(cmd) or (0, "{}"))
     try:
         rc.main([str(path), "--out", str(tmp_path / "r"), *approve(path), "--supervise"])

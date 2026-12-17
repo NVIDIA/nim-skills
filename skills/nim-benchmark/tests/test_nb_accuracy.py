@@ -140,7 +140,7 @@ def test_default_limits_run_every_item_except_mmlu_pro() -> None:
 def test_gym_command_is_exact_and_holds_no_secret(tmp_path: Path) -> None:
     plan = make_plan(key_env="MY_KEY")
     argv = nb_accuracy.gym_argv(plan, "mmlu_pro", tmp_path, "nm")
-    assert argv[:5] == ["docker", "run", "--rm", "--name", "nm"]
+    assert argv[:7] == ["docker", "run", "--rm", "--name", "nm", "--network", "bridge"]
     tail = argv[argv.index(IMAGE) :]
     assert tail[:4] == [IMAGE, "eval", "run", "--benchmark"]
     joined = " ".join(tail)
@@ -149,6 +149,12 @@ def test_gym_command_is_exact_and_holds_no_secret(tmp_path: Path) -> None:
     assert "--max-output-tokens 4096" in joined and "--output /out/rollouts.jsonl" in joined
     assert "+policy_api_key=${oc.env:MY_KEY}" in tail
     assert argv[argv.index("-e", argv.index("HF_TOKEN") + 1) + 1] == "MY_KEY"
+
+
+@pytest.mark.parametrize("mode", ["bridge", "host"])
+def test_gym_uses_the_planned_docker_network(tmp_path: Path, mode: str) -> None:
+    argv = nb_accuracy.gym_argv(make_plan(docker_network=mode), "gsm8k", tmp_path, "nm")
+    assert argv[5:7] == ["--network", mode]
 
 
 def test_an_endpoint_without_a_key_gets_the_documented_placeholder(tmp_path: Path) -> None:
@@ -177,6 +183,13 @@ def test_items_hash_depends_on_the_items_not_the_answers() -> None:
     assert nb_accuracy.items_hash(a) != nb_accuracy.items_hash(c)
 
 
+@pytest.mark.parametrize("params", [None, {}, {"input": []}, {"input": "different item"}])
+def test_items_hash_requires_consistent_input_metadata(params: object) -> None:
+    rows = [rollout(0, 1.0), rollout(0, 1.0, repeat=1)]
+    rows[1]["responses_create_params"] = params
+    assert nb_accuracy.items_hash(rows) is None
+
+
 @pytest.mark.parametrize(
     ("rows", "agg", "limit", "repeats", "kind", "word"),
     [
@@ -195,6 +208,22 @@ def test_check_results_refuses_bad_output(
 ) -> None:
     got, why = nb_accuracy.check_results(rows, agg, limit, repeats)
     assert got == kind and word in why
+
+
+def test_check_results_rejects_uneven_repeats_even_when_total_matches() -> None:
+    rows = [rollout(0, 1.0, repeat) for repeat in range(3)] + [rollout(1, 1.0)]
+    assert nb_accuracy.check_results(rows, aggregate(2, 4), None, 2) == (
+        "tool_failed", "not every task has 2 rollouts",
+    )
+
+
+@pytest.mark.parametrize("reward", [None, True, "invalid", float("nan"), float("inf"), -0.1, 1.1])
+def test_check_results_rejects_invalid_rewards(reward: object) -> None:
+    row = rollout(0, 1.0)
+    row["reward"] = reward
+    assert nb_accuracy.check_results([row], aggregate(1, 1), None, 1) == (
+        "tool_failed", "a rollout reward must be a number between 0 and 1",
+    )
 
 
 def test_check_results_accepts_good_output_and_a_few_cut_answers() -> None:
