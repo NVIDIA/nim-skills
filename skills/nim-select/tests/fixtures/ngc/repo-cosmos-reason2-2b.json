@@ -1,0 +1,22 @@
+{
+ "description": "This container houses Cosmos Reason-2 reasoning vision language model (VLM) for physical AI and robotics that enables robots and vision AI agents to reason like humans, using prior knowledge, physics...",
+ "displayName": "Cosmos Reason-2-2B",
+ "labels": [
+  "nvaie:container:nvaie_supported"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 8828540510,
+ "latestTag": "latest",
+ "name": "cosmos-reason2-2b",
+ "namespace": "nim/nvidia",
+ "shortDescription": "Given a text prompt and an input video, think and generate the answer with respect to the input text prompt and video."
+}

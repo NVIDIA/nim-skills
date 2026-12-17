@@ -28,6 +28,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineargs
+import families
 import modelsource
 import nd_common as nd
 import nd_contract
@@ -47,6 +48,7 @@ SELECT_FIX = (
     "Pass the file written by nimselect.py select ... --out ~/.cache/nim-select/select.json, unchanged"
 )
 MODEL_FREE_PROFILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+NIM_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # A tuned argument that repeats one of these with another value disagrees with the select file.
 MERGE_FLAGS = ("--max-model-len", "--gpu-memory-utilization", "--kv-cache-dtype")
 ARGS_MODE_FLAGS = (*engineargs.PIN_FLAGS, "--enable-lora")
@@ -548,6 +550,7 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
         )
     if runner == "nimcli":
         plan.put("model", str(handoff["image"]), "select")
+    map_family(plan, handoff)
     if handoff.get("model_free") is True:
         map_model_free(plan, handoff)
     deploy_k8s = plan.target in K8S_TARGETS
@@ -566,6 +569,44 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
             plan.record["confirm"].append(f"select checked {key} {checked!r}, not {given!r}")
 
 
+def map_family(plan: Plan, handoff: dict[str, Any]) -> None:
+    """The family keys of EVERY hand-off: `family` (source `select`, never a stored default; a
+    value outside the six becomes `other` with a warning), where it came from, the NIM's own name,
+    the model and precision a native retriever serves (the file is hostile input: each value must
+    match its grammar), and the End of Support and pull notes of a catalog NIM. A select file
+    without these keys (an old one) maps nothing."""
+    value = handoff.get("family")
+    if isinstance(value, str) and value:
+        if value in nd_contract.FAMILIES:
+            plan.put("family", value, "select")
+        else:
+            plan.put("family", "other", "select")
+            plan.record["warnings"].append(
+                "the select file names a NIM family this skill does not know: it is treated as "
+                "'other' (health route only; set family=... to change it)"
+            )
+        if isinstance(handoff.get("family_source"), str):
+            plan.record["family_source"] = handoff["family_source"][:20]
+    for key, pattern in (
+        ("nim_name", NIM_NAME), ("engine_model_name", families.ENGINE_VALUE), ("precision", families.ENGINE_VALUE),
+    ):
+        found = handoff.get(key)
+        if isinstance(found, str) and pattern.fullmatch(found):
+            plan.put(key, found, "select")
+        elif found not in (None, ""):
+            plan.record["warnings"].append(f"handoff.{key} does not look like a value this skill can use: ignored")
+    if handoff.get("model_free") is True:
+        return  # its notes are written by map_model_free
+    if handoff.get("support_state") == "end_of_support":
+        plan.record["warnings"].append(
+            "NGC marks this NIM End of Support: NVIDIA no longer maintains it"
+        )
+    if handoff.get("pull") == "needs_login":
+        plan.record["warnings"].append(
+            "the image is not listed as guest-pullable: docker login to nvcr.io may be needed"
+        )
+
+
 def map_model_free(plan: Plan, handoff: dict[str, Any]) -> None:
     """The run inputs of a model-free hand-off: source, served name, engine arguments, family,
     HF token, cache size (Kubernetes) and the notes the user must see."""
@@ -582,10 +623,6 @@ def map_model_free(plan: Plan, handoff: dict[str, Any]) -> None:
     plan.put("model_path", source.canonical, "select")
     if handoff.get("served_model_name"):
         plan.put("served_model_name", str(handoff["served_model_name"]), "select")
-    if handoff.get("family") in nd_contract.FAMILIES:
-        plan.put("family", handoff["family"], "select")  # never stored as a default
-        if isinstance(handoff.get("family_source"), str):
-            plan.record["family_source"] = handoff["family_source"][:20]
     args = list(handoff.get("engine_args") or [])
     mode = nd_contract.normalize_mode(handoff.get("profile_mode"))
     if k8s:
@@ -991,6 +1028,8 @@ def summary(state: dict[str, Any]) -> dict[str, Any] | None:
                 same = current.get(name) == value
                 label = given["source"] if same else f"user (overrides {given['source']})"
                 sources[f"env.{name}"] = label
+        elif key in ("family", "nim_name", "engine_model_name", "precision") and key not in state.get("inputs", {}):
+            continue  # dropped when the image changed: nim-select's value was for the old image
         else:
             sources[key] = source_label(state, key, given)
     profile = dict(record["profile"])

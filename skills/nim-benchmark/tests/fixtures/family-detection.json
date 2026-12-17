@@ -1,0 +1,431 @@
+{
+  "markers_order": [
+    "other",
+    "reranking",
+    "embedding",
+    "bionemo",
+    "vlm",
+    "other"
+  ],
+  "names": [
+    {
+      "family": "embedding",
+      "text": "nim/nvidia/nemotron-embed"
+    },
+    {
+      "family": "reranking",
+      "text": "nim/nvidia/nemotron-rerank"
+    },
+    {
+      "family": "embedding",
+      "text": "nim/nvidia/llama-nemotron-embed-300m-v2"
+    },
+    {
+      "family": "embedding",
+      "text": "nim/nvidia/llama-3.2-nv-embedqa-1b-v2"
+    },
+    {
+      "family": "embedding",
+      "text": "nim/nvidia/nv-embedqa-e5-v5"
+    },
+    {
+      "family": "embedding",
+      "text": "nim/baai/bge-m3"
+    },
+    {
+      "family": "embedding",
+      "text": "nim/nvidia/nemotron-3-embed-1b"
+    },
+    {
+      "family": "embedding",
+      "text": "nim/nvidia/llama-nemotron-embed-vl-1b-v2"
+    },
+    {
+      "family": "reranking",
+      "text": "nim/nvidia/llama-nemotron-rerank-500m-v2"
+    },
+    {
+      "family": "reranking",
+      "text": "nim/nvidia/llama-3.2-nv-rerankqa-1b-v2-pb6"
+    },
+    {
+      "family": "reranking",
+      "text": "nim/nvidia/nv-rerankqa-mistral-4b-v3"
+    },
+    {
+      "family": "reranking",
+      "text": "nim/nvidia/llama-nemotron-rerank-vl-1b-v2"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/openfold/openfold2"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/mit/boltz2"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/nvidia/genmol"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/arc/evo2-40b"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/mit/diffdock"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/nvidia/molmim"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/ipd/proteinmpnn"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/colabfold/msa-search"
+    },
+    {
+      "family": "bionemo",
+      "text": "nim/meta/esm2-650m"
+    },
+    {
+      "family": "vlm",
+      "text": "nim/nvidia/nemotron-nano-12b-v2-vl"
+    },
+    {
+      "family": "vlm",
+      "text": "nim/nvidia/cosmos-reason2-2b"
+    },
+    {
+      "family": "vlm",
+      "text": "nim/nvidia/llama-3.1-nemotron-nano-vl-8b-v1"
+    },
+    {
+      "family": "vlm",
+      "text": "nim/meta/llama-3.2-11b-vision-instruct"
+    },
+    {
+      "family": "vlm",
+      "text": "nim/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+    },
+    {
+      "family": "vlm",
+      "text": "nim/microsoft/phi-4-multimodal-instruct"
+    },
+    {
+      "family": "other",
+      "text": "nim/nvidia/nvclip"
+    },
+    {
+      "family": "other",
+      "text": "nim/nvidia/cosmos-embed1"
+    },
+    {
+      "family": null,
+      "text": "nim/nvidia/nemotron-parse"
+    },
+    {
+      "family": null,
+      "text": "nim/nvidia/nemoretriever-parse"
+    },
+    {
+      "family": "other",
+      "text": "nim/nvidia/parakeet-ctc-1.1b-asr"
+    },
+    {
+      "family": "other",
+      "text": "nim/nvidia/nemotron-ocr-v2"
+    },
+    {
+      "family": null,
+      "text": "nim/nvidia/llama-3.1-nemoguard-8b-content-safety"
+    },
+    {
+      "family": "other",
+      "text": "nim/black-forest-labs/flux.1-dev"
+    },
+    {
+      "family": "other",
+      "text": "nim/nvidia/riva-tts"
+    },
+    {
+      "family": null,
+      "text": "nim/meta/llama-3.1-8b-instruct"
+    },
+    {
+      "family": null,
+      "text": "nim/nvidia/llama-3.3-nemotron-super-49b-v1.5"
+    },
+    {
+      "family": null,
+      "text": "nim/qwen/qwen3.5-35b-a3b"
+    },
+    {
+      "family": null,
+      "text": "nim/google/gemma-4-26b-a4b-it"
+    },
+    {
+      "family": null,
+      "text": "nim/openai/gpt-oss-120b"
+    },
+    {
+      "family": null,
+      "text": "nim/nvidia/vllm-model-free-nim"
+    },
+    {
+      "family": "embedding",
+      "text": "nvidia/Nemotron-3.5-Embed-1B-BF16"
+    },
+    {
+      "family": "reranking",
+      "text": "nvidia/Nemotron-3.5-Rerank-1B-BF16"
+    },
+    {
+      "family": "embedding",
+      "text": "nvidia/llama-nemotron-embed-1b-v2"
+    },
+    {
+      "family": "vlm",
+      "text": "Qwen/Qwen2-VL-2B-Instruct"
+    },
+    {
+      "family": null,
+      "text": "Qwen/Qwen3-0.6B"
+    },
+    {
+      "family": "bionemo",
+      "text": "openfold2"
+    },
+    {
+      "family": null,
+      "text": "meta/llama-3.1-8b-instruct"
+    }
+  ],
+  "precedence": [
+    {
+      "expect": {
+        "family": "embedding",
+        "source": "name"
+      },
+      "id": "name-only",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5"
+    },
+    {
+      "expect": {
+        "family": "bionemo",
+        "source": "name"
+      },
+      "id": "name-with-digest",
+      "image": "nvcr.io/nim/openfold/openfold2:2.7.0@sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+    },
+    {
+      "expect": {
+        "family": "reranking",
+        "source": "name"
+      },
+      "id": "mirror-host",
+      "image": "registry.example.com:5000/nim/nvidia/nemotron-rerank:2.5"
+    },
+    {
+      "expect": {
+        "family": "llm",
+        "source": "default"
+      },
+      "id": "llama-llm",
+      "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8"
+    },
+    {
+      "expect": {
+        "family": "embedding",
+        "source": "label"
+      },
+      "id": "unknown-name-label-embedding",
+      "image": "registry.example.com/acme/textvec:1",
+      "labels": {
+        "type": "embedding"
+      }
+    },
+    {
+      "expect": {
+        "family": "reranking",
+        "source": "label"
+      },
+      "id": "unknown-name-label-ranking",
+      "image": "registry.example.com/acme/scorer:1",
+      "labels": {
+        "type": "ranking"
+      }
+    },
+    {
+      "expect": {
+        "family": "bionemo",
+        "source": "label"
+      },
+      "id": "unknown-name-label-bionemo",
+      "image": "registry.example.com/acme/fold:1",
+      "labels": {
+        "type": "bionemo"
+      }
+    },
+    {
+      "expect": {
+        "family": "vlm",
+        "source": "name"
+      },
+      "id": "label-llm-never-overrides-a-vlm-name",
+      "image": "nvcr.io/nim/nvidia/nemotron-nano-12b-v2-vl:1.6.0",
+      "labels": {
+        "type": "llm"
+      }
+    },
+    {
+      "expect": {
+        "family": "llm",
+        "source": "default"
+      },
+      "id": "label-llm-on-an-unknown-name",
+      "image": "registry.example.com/acme/chat:1",
+      "labels": {
+        "type": "llm"
+      }
+    },
+    {
+      "expect": {
+        "family": "embedding",
+        "source": "label"
+      },
+      "id": "label-beats-name",
+      "image": "nvcr.io/nim/nvidia/nvclip:1",
+      "labels": {
+        "type": "embedding"
+      }
+    },
+    {
+      "expect": {
+        "family": "embedding",
+        "source": "name"
+      },
+      "id": "unknown-label-is-ignored",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "labels": {
+        "type": "something-new"
+      }
+    },
+    {
+      "expect": {
+        "family": "bionemo",
+        "source": "user"
+      },
+      "id": "user-beats-everything",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "labels": {
+        "type": "embedding"
+      },
+      "select": "reranking",
+      "user": "bionemo"
+    },
+    {
+      "expect": {
+        "family": "reranking",
+        "source": "select"
+      },
+      "id": "select-beats-name",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "select": "reranking"
+    },
+    {
+      "expect": {
+        "family": "vlm",
+        "source": "record"
+      },
+      "id": "record-beats-name",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "record_kind": "vlm"
+    },
+    {
+      "expect": {
+        "family": "other",
+        "source": "user"
+      },
+      "id": "unknown-user-value-is-other",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "user": "speech"
+    },
+    {
+      "expect": {
+        "family": "other",
+        "source": "select"
+      },
+      "id": "unknown-select-value-is-other",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "select": "speech"
+    },
+    {
+      "expect": {
+        "family": "reranking",
+        "source": "name"
+      },
+      "id": "served-id-only",
+      "served_id": "nvidia/Nemotron-3.5-Rerank-1B-BF16"
+    },
+    {
+      "expect": {
+        "family": "embedding",
+        "source": "name"
+      },
+      "id": "image-name-beats-served-id",
+      "image": "nvcr.io/nim/nvidia/nemotron-embed:2.5",
+      "served_id": "nvidia/Nemotron-3.5-Rerank-1B-BF16"
+    },
+    {
+      "expect": {
+        "family": "llm",
+        "source": "default"
+      },
+      "id": "nothing-known"
+    },
+    {
+      "expect": {
+        "family": "llm",
+        "source": "default"
+      },
+      "id": "model-free-is-never-named",
+      "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+      "labels": {
+        "type": "embedding"
+      },
+      "served_id": "nvidia/Nemotron-3.5-Embed-1B-BF16"
+    },
+    {
+      "expect": {
+        "family": "vlm",
+        "source": "select"
+      },
+      "id": "model-free-checkpoint-vlm",
+      "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+      "select": "vlm"
+    },
+    {
+      "expect": {
+        "family": "llm",
+        "source": "default"
+      },
+      "id": "model-free-sglang",
+      "image": "nvcr.io/nim/nvidia/sglang-model-free-nim:2.1.7"
+    },
+    {
+      "expect": {
+        "family": "vlm",
+        "source": "user"
+      },
+      "id": "model-free-user-says-vlm",
+      "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+      "user": "vlm"
+    }
+  ],
+  "schema": "family-detection-cases/v1"
+}

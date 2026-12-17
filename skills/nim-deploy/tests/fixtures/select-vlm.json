@@ -1,0 +1,429 @@
+{
+ "alternative": null,
+ "best_unconfirmed": {
+  "backend": "vllm",
+  "feat_lora": false,
+  "gpu": "h100-nvl",
+  "gpus_required": 2,
+  "min_cpu_count": null,
+  "min_vram_per_device_gb": null,
+  "pp": null,
+  "precision": "fp8",
+  "profile_id": "378430d863d5c4e6bfb46a9e315d5274b4faa7da7d6d48b53e538c407267bb4d",
+  "reasons": [
+   "vram_not_recorded"
+  ],
+  "system_memory_per_device_gb": null,
+  "tier": "direct",
+  "tp": 2,
+  "verdict": "unknown",
+  "why": [
+   "Built for this GPU (2321:10de)",
+   "The metadata does not record the VRAM it needs",
+   "Needs 2 GPUs; 8 are available"
+  ]
+ },
+ "environment_summary": {
+  "captured_at": "2026-10-23T00:00:00Z",
+  "conditions": [],
+  "context": null,
+  "driver_version": "580.126.09",
+  "gpus_known": true,
+  "groups": [
+   {
+    "arch": "amd64",
+    "compute_capability": "9.0",
+    "count": 8,
+    "idle": 8,
+    "idle_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "memory_gb": 100.48,
+    "memory_mib": 95830,
+    "name": "NVIDIA H100 NVL",
+    "pci_device_id": "2321:10de",
+    "pci_device_ids": [
+     "2321:10de"
+    ],
+    "placement": null,
+    "unified_memory": false
+   }
+  ],
+  "namespace": null,
+  "target": "host"
+ },
+ "family": "vlm",
+ "family_source": "name",
+ "geography": null,
+ "group": {
+  "available_gpus": 8,
+  "compute_capability": "9.0",
+  "count": 8,
+  "driver_version": "580.126.09",
+  "idle": 8,
+  "idle_indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "indices": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "memory_gb": 100.48,
+  "memory_mib": 95830,
+  "name": "NVIDIA H100 NVL",
+  "node_count": 1,
+  "pci_device_id": "2321:10de",
+  "pci_device_ids": [
+   "2321:10de"
+  ],
+  "pci_source": "nvidia-smi",
+  "unified_memory": false
+ },
+ "groups": [
+  {
+   "available_gpus": 8,
+   "count": 8,
+   "fits": 0,
+   "name": "NVIDIA H100 NVL",
+   "pci_device_id": "2321:10de",
+   "pci_device_ids": [
+    "2321:10de"
+   ],
+   "unknown": 4
+  }
+ ],
+ "handoff": {
+  "backend": "vllm",
+  "confirm_with": "list-model-profiles",
+  "family": "vlm",
+  "family_source": "name",
+  "gpu_count": 2,
+  "gpu_ids": [
+   0,
+   1
+  ],
+  "gpu_name": "NVIDIA H100 NVL",
+  "gpus": "device=0,1",
+  "image": "nvcr.io/nim/nvidia/nemotron-nano-12b-v2-vl:1.6.0",
+  "model": "nvidia/nemotron-nano-12b-v2-vl",
+  "model_profile": "378430d863d5c4e6bfb46a9e315d5274b4faa7da7d6d48b53e538c407267bb4d",
+  "nim_name": "nvidia/nemotron-nano-12b-v2-vl",
+  "profile_mode": "pinned",
+  "profile_scope": null,
+  "pull": "needs_login",
+  "support_state": "end_of_support",
+  "tunable": false,
+  "verdict": "unknown"
+ },
+ "image": "nvcr.io/nim/nvidia/nemotron-nano-12b-v2-vl:1.6.0",
+ "image_choice": {
+  "image": "nvcr.io/nim/nvidia/nemotron-nano-12b-v2-vl:1.6.0",
+  "kind": "newest",
+  "reason": "newest version: no image is confirmed to fit and this one comes first"
+ },
+ "image_facts": {
+  "architectures": [
+   "amd64",
+   "arm64"
+  ],
+  "can_guest_pull": null,
+  "display_name": "NVIDIA-Nemotron-Nano-12B-v2-VL",
+  "nvaie_supported": false,
+  "pull": "needs_login",
+  "size_gb": 10.59,
+  "support_state": "end_of_support"
+ },
+ "images_considered": [
+  {
+   "error": null,
+   "error_code": null,
+   "gpus": 2,
+   "image": "nvcr.io/nim/nvidia/nemotron-nano-12b-v2-vl:1.6.0",
+   "kind": "newest",
+   "metadata": "published",
+   "profile_id": "378430d863d5c4e6bfb46a9e315d5274b4faa7da7d6d48b53e538c407267bb4d",
+   "reasons": [
+    "vram_not_recorded"
+   ],
+   "rejected_counts": {
+    "gpu_mismatch": 29
+   },
+   "resource_id": "nim/nvidia/nemotron-nano-12b-v2-vl",
+   "tag": "1.6.0",
+   "tier": "direct",
+   "verdict": "unknown"
+  }
+ ],
+ "mapping": "exact",
+ "metadata": "published",
+ "model": "nvidia/nemotron-nano-12b-v2-vl",
+ "not_recorded": [
+  "disk_space_per_device_gb",
+  "max_gpu_count",
+  "min_cpu_count",
+  "min_driver_version",
+  "min_vram_per_device_gb",
+  "release_details.architecture",
+  "system_memory_per_device_gb"
+ ],
+ "notes": [
+  "No version tag is listed; using the repository's latestTag 1.6.0",
+  "The profile records no image, video or context limit; the first request with your real images is the test. nim-tune does not tune vision-language NIMs; nim-deploy can start it."
+ ],
+ "profiles_total": 33,
+ "recommended": null,
+ "region_excluded": null,
+ "rejected": {
+  "counts": {
+   "gpu_mismatch": 29
+  },
+  "examples": [
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "rtx-pro-6k-bse",
+    "gpus_required": 2,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": null,
+    "pp": null,
+    "precision": "nvfp4",
+    "profile_id": "8702a7a17b4c64172c83151ad7e83759f7038997f4ed9a400f982888800bb484",
+    "reasons": [
+     "gpu_mismatch",
+     "vram_not_recorded"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 2,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2bb5:10de); this GPU is 2321:10de",
+     "The metadata does not record the VRAM it needs",
+     "Needs 2 GPUs; 8 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "b200",
+    "gpus_required": 2,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": null,
+    "pp": null,
+    "precision": "nvfp4",
+    "profile_id": "accf98c00aa0c3ea4e5fd33bcd68da95241c578b9940d08b862de83e11e9a10a",
+    "reasons": [
+     "gpu_mismatch",
+     "vram_not_recorded"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 2,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2901:10de); this GPU is 2321:10de",
+     "The metadata does not record the VRAM it needs",
+     "Needs 2 GPUs; 8 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "gb200",
+    "gpus_required": 2,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": null,
+    "pp": null,
+    "precision": "nvfp4",
+    "profile_id": "cb6bdc7aae34d2e183c85c3b3eef700310fbabd7af8b971a645092b2f6542c7a",
+    "reasons": [
+     "gpu_mismatch",
+     "vram_not_recorded"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 2,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2941:10de); this GPU is 2321:10de",
+     "The metadata does not record the VRAM it needs",
+     "Needs 2 GPUs; 8 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "rtx-pro-6k-bwe",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": null,
+    "pp": null,
+    "precision": "nvfp4",
+    "profile_id": "2ce2f6ee882a37528de23906e0629713d9b7f118c7c336df82c5fb89c166689a",
+    "reasons": [
+     "gpu_mismatch",
+     "vram_not_recorded"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2bb1:10de); this GPU is 2321:10de",
+     "The metadata does not record the VRAM it needs",
+     "Needs 1 GPU; 8 are available"
+    ]
+   },
+   {
+    "backend": "vllm",
+    "feat_lora": false,
+    "gpu": "gb200",
+    "gpus_required": 1,
+    "min_cpu_count": null,
+    "min_vram_per_device_gb": null,
+    "pp": null,
+    "precision": "nvfp4",
+    "profile_id": "40f54d2af0a726cd798c23892ed79ef84524018866cdeee07bf36a00e9243b4a",
+    "reasons": [
+     "gpu_mismatch",
+     "vram_not_recorded"
+    ],
+    "system_memory_per_device_gb": null,
+    "tier": "agnostic",
+    "tp": 1,
+    "verdict": "rejected",
+    "why": [
+     "Built for another GPU (2941:10de); this GPU is 2321:10de",
+     "The metadata does not record the VRAM it needs",
+     "Needs 1 GPU; 8 are available"
+    ]
+   }
+  ],
+  "total": 29
+ },
+ "resource_id": "nim/nvidia/nemotron-nano-12b-v2-vl",
+ "shortlist": [],
+ "source": "ngc",
+ "support_page": "https://docs.nvidia.com/nim/vision-language-models/latest/support-matrix.html",
+ "tag": "1.6.0",
+ "unconfirmed": [
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": "h100-nvl",
+   "gpus_required": 2,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": null,
+   "pp": null,
+   "precision": "fp8",
+   "profile_id": "378430d863d5c4e6bfb46a9e315d5274b4faa7da7d6d48b53e538c407267bb4d",
+   "reasons": [
+    "vram_not_recorded"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "direct",
+   "tp": 2,
+   "verdict": "unknown",
+   "why": [
+    "Built for this GPU (2321:10de)",
+    "The metadata does not record the VRAM it needs",
+    "Needs 2 GPUs; 8 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": "h100-nvl",
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": null,
+   "pp": null,
+   "precision": "fp8",
+   "profile_id": "e2ee91b4b8febab9073938ce057e0c60233e1812fc25fb311e1e30fed59f9877",
+   "reasons": [
+    "vram_not_recorded"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "direct",
+   "tp": 1,
+   "verdict": "unknown",
+   "why": [
+    "Built for this GPU (2321:10de)",
+    "The metadata does not record the VRAM it needs",
+    "Needs 1 GPU; 8 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": null,
+   "gpus_required": 2,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": null,
+   "pp": null,
+   "precision": "bf16",
+   "profile_id": "6c6f0129d4cc329265ed1cb89768b108aeaf1ed58b89505c14628b6850edd6ee",
+   "reasons": [
+    "gpu_not_tested",
+    "vram_not_recorded"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "agnostic",
+   "tp": 2,
+   "verdict": "unknown",
+   "why": [
+    "GPU-agnostic profile not tested on this GPU (2321:10de); no tested GPU is recorded",
+    "The metadata does not record the VRAM it needs",
+    "Needs 2 GPUs; 8 are available"
+   ]
+  },
+  {
+   "backend": "vllm",
+   "feat_lora": false,
+   "gpu": null,
+   "gpus_required": 1,
+   "min_cpu_count": null,
+   "min_vram_per_device_gb": null,
+   "pp": null,
+   "precision": "bf16",
+   "profile_id": "3466e66503f9a3e335984bf876422282e8c4f507e96d4b7b602fc114ef059c33",
+   "reasons": [
+    "gpu_not_tested",
+    "vram_not_recorded"
+   ],
+   "system_memory_per_device_gb": null,
+   "tier": "agnostic",
+   "tp": 1,
+   "verdict": "unknown",
+   "why": [
+    "GPU-agnostic profile not tested on this GPU (2321:10de); no tested GPU is recorded",
+    "The metadata does not record the VRAM it needs",
+    "Needs 1 GPU; 8 are available"
+   ]
+  }
+ ],
+ "verdict": "unknown",
+ "warnings": [
+  "NGC marks this NIM End of Support: NVIDIA no longer maintains it. Say so, and ask whether the user still wants it before a hand-off."
+ ]
+}

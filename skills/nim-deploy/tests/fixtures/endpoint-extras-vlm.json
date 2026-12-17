@@ -1,0 +1,24 @@
+{
+  "family": "vlm",
+  "family_source": "name",
+  "profile_mode": "pinned",
+  "verified": true,
+  "gpus": 2,
+  "api": "openai-chat",
+  "request_path": "/v1/chat/completions",
+  "health_path": "/v1/health/ready",
+  "smoke_level": "image",
+  "smoke_checks": {
+    "text": "pass",
+    "image": "pass"
+  },
+  "startup_seconds": 85,
+  "nim_name": "nvidia/nemotron-nano-12b-v2-vl",
+  "modalities": [
+    "text",
+    "image"
+  ],
+  "runtime_env": {
+    "NIM_MODEL_PROFILE": "378430d863d5c4e6bfb46a9e315d5274b4faa7da7d6d48b53e538c407267bb4d"
+  }
+}

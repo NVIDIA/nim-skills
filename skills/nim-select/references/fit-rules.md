@@ -289,7 +289,7 @@ build for this GPU that records no VRAM need does not replace an earlier image t
 Else the first `does_not_fit`.
 An older `unknown` beats a newer `does_not_fit`. For example, undocumented VRAM leaves the older image unconfirmed while a recorded shortfall rules the newer image out. Report both outcomes so the user can decide.
 `image_choice.reason` says why in one sentence, with the checks each unknown image left open
-(`images_considered[].reasons`). No candidate with published metadata: exit 3 `no_metadata`. Every
+(`images_considered[].reasons`). No candidate with published metadata: exit 3 `no_metadata` (except for an embedding, reranking or BioNeMo NIM: the no-profile state, see `families.md`). Every
 candidate's metadata failed: exit 4 with that error. `ngc_unreachable` stops the command (exit 4)
 and keeps the images already checked in `images_considered`, but not while other images are read
 only for their records (GPU match).

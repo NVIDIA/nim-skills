@@ -1,17 +1,17 @@
 ---
 name: nim-benchmark
 description: >-
-  Measure a running text or vision-language NIM for speed with AIPerf or accuracy with NeMo Gym,
-  with an optional baseline and an approved plan ID. Use when asked to benchmark, load test, or
-  measure latency, throughput or accuracy, including a request to run aiperf directly, and to
-  read, compare or repair saved benchmark runs, plans, baselines or verdicts. Do not use for
-  tuning campaigns or tuning reports (nim-tune) or for deploying (nim-deploy). nimbench.py checks
-  endpoints and approvals, runs measurements and saves reports; --from checks a verified
-  nim-deploy endpoint.json. nb_perf.py runs AIPerf locally, in Docker or from a Kubernetes client
-  pod; nb_accuracy.py runs and scores NeMo Gym. nb_common.py probes model APIs, hashes plans and
-  masks credentials. nb_stats.py computes ranges and verdicts. nb_compare.py compares saved runs.
-  The optional bench_guard.py hook checks shell commands for direct benchmark tool use and
-  credential values.
+  Measure a running text, vision-language, embedding, reranking or BioNeMo NIM for speed and for
+  accuracy or quality, with an optional baseline and an approved plan ID. Use when asked to
+  benchmark, load test, or measure latency, throughput or accuracy, including a request to run
+  aiperf directly, and to read, compare or repair saved benchmark runs, plans, baselines or
+  verdicts. Do not use for tuning campaigns or tuning reports (nim-tune) or for deploying
+  (nim-deploy). nimbench.py checks endpoints and approvals, runs measurements and saves reports;
+  --from checks a verified nim-deploy endpoint.json. nb_perf.py runs AIPerf locally, in Docker or
+  from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym. nb_common.py probes model
+  APIs, hashes plans and masks credentials. nb_stats.py computes ranges and verdicts.
+  nb_compare.py compares saved runs. The optional bench_guard.py hook checks shell commands for
+  direct benchmark tool use and credential values.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -22,6 +22,9 @@ metadata:
     - aiperf
     - accuracy
     - nemo-gym
+    - embedding
+    - reranking
+    - bionemo
 ---
 
 # NIM benchmark
@@ -60,13 +63,14 @@ the network mode in the plan before asking for approval.
 | endpoint | yes | the user, an OpenAI-compatible URL; or `--from` the `endpoint.json` nim-deploy wrote | "Which endpoint URL serves the NIM?" |
 | model | yes | `/v1/models` of the endpoint; or the same `--from` file | "Which served model name?" |
 | mode | yes | the user: speed (`perf`), accuracy (`accuracy`) or both | "Speed, accuracy, or both?" |
-| model kind | yes | the user: a text model, or a vision-language model (VLM) that reads images | "Does the model read images?" |
+| family | yes | the user: `llm` (text), `vlm` (reads images), `embedding`, `reranking` or `bionemo` | "Is it a text, vision-language, embedding, reranking or BioNeMo NIM?" |
+| workload | no | the user, only to override the defaults the plan prints: shape, batch or passages, images, or the BioNeMo NIM name | "Any special workload?" |
 | baseline | no | the user: another endpoint URL, or a finished run folder | "Do you have a baseline to compare against?" |
-| tokenizer | `perf` | the user, a Hugging Face id that matches the model (for `hf://org/model` that is `org/model`, never `hf://`); `--client local` also takes an absolute folder | "Which tokenizer matches the model?" |
-| client | `perf` | `docker` (default), `local` (aiperf on this host) or `kubernetes` (a pod that has aiperf) | "Where may the load client run?" |
+| tokenizer | `perf` | the user, a Hugging Face id that matches the model (for `hf://org/model` that is `org/model`, never `hf://`); `--client local` also takes an absolute folder; for a retriever or VLM propose the served id and ask to confirm | "Which tokenizer matches the model?" |
+| client | `perf`, `check` | `docker` (default), `local` (aiperf on this host) or `kubernetes` (a pod that has aiperf); `bionemo` needs none | "Where may the load client run?" |
 | images | VLM `perf` | the user: images per request, and their size (default 512 x 512) | "How many images per request, and how large?" |
-| judge | VLM `accuracy` | the user: the URL and served name of a judge model that is not the model measured | "Which model should judge the answers? It sees the prompts, images and answers." |
-| gym image | `accuracy` | the user, NeMo Gym pinned as `name@sha256:...` | "Which NeMo Gym image, pinned by digest?" |
+| judge | Gym vision sets only | the user: the URL and served name of a judge model that is not the model measured | "Which model should judge the answers? It sees the prompts, images and answers." |
+| gym image | Gym sets only | the user, NeMo Gym pinned as `name@sha256:...` | "Which NeMo Gym image, pinned by digest?" |
 | key variable | if the endpoint needs a key | the user, the NAME of a variable | "Which variable holds the API key?" |
 | run folder | yes | `runs/RUN`, one folder for the whole benchmark | "Where should the results go?" |
 
@@ -74,10 +78,10 @@ the network mode in the plan before asking for approval.
 | step | command | on success | on failure |
 |---|---|---|---|
 | intake | Record the inputs; ask about the baseline | check | ask for the missing inputs together |
-| check | `scripts/nimbench.py check --endpoint URL --model NAME` | plan | `endpoint_unreachable`, `model_not_served`: follow the fix |
-| plan perf | `scripts/nimbench.py perf --endpoint URL --model NAME --tokenizer TOK --out runs/RUN --dry-run`; for a VLM add `--images-per-request N` | approve | fix each `errors[].fix` |
-| plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
-| approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs and how many runs; wait for yes | run | stop |
+| check | `scripts/nimbench.py check --endpoint URL --model NAME`; add `--family F` for anything but a text LLM | plan | `endpoint_unreachable`, `model_not_served`: follow the fix |
+| plan perf | `scripts/nimbench.py perf --endpoint URL --model NAME --tokenizer TOK --out runs/RUN --dry-run` (no tokenizer for `bionemo`); for a VLM add `--images-per-request N`; `--family F` for anything but a text LLM | approve | fix each `errors[].fix` |
+| plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; native suites need no gym image or judge (`--family F`); add `--vlm` and the judge flags only for the Gym vision sets | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
+| approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs, how many runs, and the request count and peak concurrency; wait for yes | run | stop |
 | run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | validate results | A client may still be running: confirm stop. Other failures: On failure below |
 | confirm stop | If a timed-out client may still be running, show the errors and ask the user before stopping the identified client | After the user confirms it stopped, follow On failure to retry once with the fix | While the stop is unconfirmed, start no more sets, baseline, comparison, or retry |
 | validate results | Use only the repeats and test sets the script counted after export or score validation. Keep incomplete loads and failed sets out of verdicts | report | Report valid results and list what is incomplete |
@@ -99,9 +103,10 @@ The endpoint base URL in the handoff must have no trailing `/v1`, credentials, q
 Reports show the handoff used at intake. That identifies the deployment recorded at intake.
 It cannot prove the same instance served every request.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
-`check` runs from this machine by default. For `perf`, use `--client local`. For `accuracy` or
-Docker `perf` against that loopback address, ask the user to authorize sharing the host network
-before including `--allow-host-network` in the dry run. A client pod cannot reach it
+`check` runs from this machine by default. For `perf`, use `--client local`. For a Gym `accuracy`
+set or Docker `perf` against that loopback address, ask the user to authorize sharing the host
+network before including `--allow-host-network` in the dry run (a native suite and a BioNeMo load
+run from this machine and need no Docker). A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
 `--endpoint` and the file's served model name with `--model`. `check` reports the deployment as
 `facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
@@ -114,8 +119,8 @@ API key variables must be set in the pod. See `references/perf.md`.
 ## What the modes do
 | mode | tool | what it measures | defaults |
 |---|---|---|---|
-| `perf` | AIPerf 0.13.0 in a client container, pod or this host | TTFT and ITL (average and p99), request time, tokens/s at each load | 1024 in and 256 out tokens, loads 8, 32 and 128, 3 repeats, fixed seeds, a fresh cache salt per run; a VLM also gets new random images per request |
-| `accuracy` | NeMo Gym, in its own Docker container | the score of each test set, with its 95% range | text: `gsm8k`, `ifeval`, `mmlu_pro` (2,000 items); VLM (`--vlm`): `labbench2_vlm`, `gdp_pdf`; temperature 0; `--full` runs every item |
+| `perf` | AIPerf 0.13.0 in a client container, pod or this host; BioNeMo: a small client in this process | text and VLM: TTFT and ITL (average and p99), request time, tokens/s at each load; other families in `references/families.md` | 1024 in and 256 out tokens, loads 8, 32 and 128, 3 repeats, fixed seeds, a fresh cache salt per run; a VLM also gets new random images per request |
+| `accuracy` | NeMo Gym, in its own Docker container; native suites run from this machine | the score of each test set, with its 95% range | text: `gsm8k`, `ifeval`, `mmlu_pro` (2,000 items); VLM (`--vlm`): `labbench2_vlm`, `gdp_pdf`; temperature 0; `--full` runs every item |
 
 Read `references/perf.md` for the workload, clients, images and AIPerf's known bugs. Read `references/accuracy.md` for the test sets, the judge for vision sets, the paired verdict and why answers get cut off.
 
@@ -124,17 +129,19 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 |---|---|---|
 | speed `better` or `worse` | the repeat ranges do not overlap and the change is over 2% | the change in percent, per load |
 | speed `within_noise` or `same` | ranges overlap, or the change is under 2% | no real difference was measured |
-| accuracy `pass` | the whole paired range is above minus the margin (default 1 point) | no drop beyond the margin |
+| accuracy `pass` | the whole paired range is above minus the margin (default 1 point; native suites 5, and only from 100 items) | no drop beyond the margin |
 | accuracy `fail` | the whole paired range is below minus the margin | accuracy dropped; do not promote |
 | accuracy `inconclusive` | the range straddles the margin, or the set has under 30 items | not proven; offer more items or sampled repeats |
 | no verdict | no baseline, an incomplete load, or a test set that failed | numbers only |
+
+Per family only that family's metrics decide. A native suite shows its chance level next to the score; BioNeMo values are "recorded, not a score".
 
 ## Outputs
 | file | holds |
 |---|---|
 | `manifest.json` | tool versions and images, workload, seeds, test sets, items hash, served models, plan ids; after `--from`, each section's `deployment` (the nim-deploy run, image and profile from the handoff at intake) |
 | `perf/cLOAD-rREPEAT/` | the AIPerf export file and console log of one run |
-| `accuracy/SET/` | Gym rollouts, the aggregate metrics file and `scores.json`; vision sets keep no rollouts, because they hold the images |
+| `accuracy/SET/` | Gym rollouts, the aggregate metrics file and `scores.json`; vision sets keep no rollouts, because they hold the images; a native suite keeps `scores.json` and `gates.json` only |
 | `baseline/` | the same files for a baseline endpoint run in this session |
 | `compare.json`, `report.md` | the verdicts, and the report with numbers only: no prompt and no answer |
 
@@ -165,9 +172,12 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 | Benchmark a shared production endpoint at load 128 | Ask the endpoint owner first; start with `--loads 8` |
 | Let the model under test judge the vision sets | Name a different judge model; the script refuses the same endpoint and model |
 | Compare a text-only speed run with a VLM run | The image settings must match; a different image size or count is refused |
+| Ask an embedding NIM for TTFT | latency, inputs per second and input tokens per second |
+| Load a BioNeMo NIM above its GPU count | loads at the GPU count and one above; a 503 is counted, not retried |
 
 ## References
 - Read `references/perf.md` for performance mode: loads, clients, the AIPerf bugs and the error codes.
 - Read `references/accuracy.md` for accuracy mode: test sets, the Gym image, verdict maths and the error codes.
 - Read `references/hook.md` when installing the skill, or when the guard denied a command.
 - Read `references/perf.md` "Model-free NIM" when the NIM serves a Hugging Face model or a local folder.
+- Read `references/families.md` when the NIM is not a chat LLM (loads, metrics, BioNeMo pools); `references/quality.md` has the native suites.

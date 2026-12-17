@@ -1,0 +1,33 @@
+{
+ "canGuestPull": true,
+ "description": "NVIDIA NeMo Retriever Multimodal Embedding NIM provides optimized inference for the **Nemotron 3.5 Embed** model family.",
+ "displayName": "Nemotron Embed",
+ "isPublic": true,
+ "labels": [
+  "nvaie:container:nvaie_supported"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 1320982177,
+ "latestTag": "latest",
+ "name": "nemotron-embed",
+ "namespace": "nim/nvidia",
+ "shortDescription": "World-class multimodal question-answering retrieval.",
+ "tags": [
+  "2.5.0",
+  "2.5",
+  "2.4.1",
+  "latest",
+  "2",
+  "2.4",
+  "2.4.0"
+ ]
+}

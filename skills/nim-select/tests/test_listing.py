@@ -781,6 +781,7 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
     gpt = rows["openai/gpt-oss-20b"]
     assert gpt == {
         "model": "openai/gpt-oss-20b",
+        "family": "llm",
         "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.5",
         "verdict": "fits",
         "kind": "newest",
@@ -825,6 +826,7 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
     assert facts["rows"] == [
         {
             "model": "meta/llama-3.1-8b-instruct",
+            "family": "llm",
             "image": f"nvcr.io/{LLAMA}:2.1.6",
             "verdict": "fits",
             "reasons": ["tested_in_other_image"],
@@ -835,6 +837,7 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
         },
         {
             "model": "openai/gpt-oss-20b",
+            "family": "llm",
             "image": "nvcr.io/nim/openai/gpt-oss-20b:2.1.5",
             "verdict": "fits",
             "reasons": [],
@@ -845,6 +848,7 @@ def test_the_ngc_list_on_8_h100_nvl(tmp_path: Path) -> None:
         },
         {
             "model": "meta/llama-4-scout-17b-16e-instruct",
+            "family": "llm",
             "image": f"nvcr.io/{SCOUT}:1.3.2",
             "verdict": "unknown",
             "reasons": scout["reasons"],
@@ -2463,3 +2467,93 @@ def test_live_lichan_list(tmp_path: Path) -> None:
     assert facts["skipped"]["not_a_nim"] >= 1 and facts["rows"]
     mapped = by_model(payload)["io.chancloud.com/cnd/qwen/qwen3.5-35b-a3b"]
     assert mapped["ngc_image"].startswith(f"nvcr.io/{QWEN35}:")
+
+
+# --- the family of a NIM ------------------------------------------------------------------------
+
+
+def test_family_names_golden() -> None:
+    """The golden family-detection.json (byte-equal in the four skills that read it): each name
+    gets the family it lists; a name with no marker is an LLM by default."""
+    golden = fixture_json("family-detection.json")
+    assert golden["schema"] == "family-detection-cases/v1"
+    for case in golden["names"]:
+        expected = (case["family"], "name") if case["family"] else ("llm", "default")
+        assert listing.family([case["text"]]) == expected, case["text"]
+        assert listing.family_of_name(case["text"]) == case["family"], case["text"]
+
+
+def test_family_reads_the_first_name_that_holds_a_marker() -> None:
+    assert listing.family(["nvidia/nemotron-embed", "Some Display Name"]) == ("embedding", "name")
+    assert listing.family(["", "Llama 3.2 Vision Instruct"]) == ("vlm", "name")
+    assert listing.family(["acme/chat", "Acme Rerank Pro"]) == ("reranking", "name")
+    assert listing.family([]) == ("llm", "default")
+    # a marker word also matches the word followed by digits, and `vl` is no part of `evolve`
+    assert listing.family(["nvidia/cosmos-embed1"]) == ("other", "name")
+    assert listing.family(["acme/evo2"]) == ("bionemo", "name")
+    assert listing.family(["acme/evolve-8b"]) == ("llm", "default")
+    # the order: a text-embedding NIM with `vl` is an embedding NIM, nvclip is no text embedding
+    assert listing.family(["nvidia/llama-nemotron-embed-vl-1b-v2"])[0] == "embedding"
+    assert listing.family(["nvidia/nvclip"])[0] == "other"
+
+
+def test_non_llm_tuple_is_unchanged() -> None:
+    """NON_LLM, what a list skips, is pinned member by member and in order (the family tuples are
+    separate, and every member of it belongs to exactly one family group or is claimed by none)."""
+    import hashlib
+
+    assert len(listing.NON_LLM) == 72
+    digest = hashlib.sha256("\n".join(listing.NON_LLM).encode()).hexdigest()
+    assert digest == "e0580809f65e36cd8d7ad73c4865002713bb79f098c30ce24224781fff147e3a"
+    assert listing.NON_LLM[0] == "asr" and listing.NON_LLM[-1] == "rdt"
+    groups = [markers for markers, _ in listing.FAMILY_GROUPS]
+    for member in listing.NON_LLM:
+        assert sum(member in markers for markers in groups) == 1, member
+    claimed = {m for markers in groups for m in markers}
+    assert claimed - set(listing.NON_LLM) == {"cosmos-embed", "rfd4", "esm", *listing.VLM}
+    # `parse` and `content-safety` serve chat: they stay LLMs
+    assert listing.family(["nvidia/nemotron-parse"]) == ("llm", "default")
+    assert listing.family(["nvidia/llama-3.1-nemoguard-8b-content-safety"]) == ("llm", "default")
+
+
+@pytest.mark.parametrize(
+    ("name", "backends", "expected"),
+    [
+        ("acme/foo-retriever", ["trt", "onnx"], ("other", "backend")),
+        ("acme/foo-retriever", ["pytorch", None, ""], ("other", "backend")),
+        ("acme/foo-retriever", ["vllm"], ("llm", "default")),
+        ("acme/foo-retriever", ["tensorrt-llm", "trt"], ("llm", "default")),
+        ("acme/foo-retriever", [], ("llm", "default")),
+        ("acme/foo-retriever", None, ("llm", "default")),
+        ("nvidia/nemotron-embed", ["trt"], ("embedding", "name")),  # the name wins
+    ],
+)
+def test_family_backend_safety_net(
+    name: str, backends: list[str | None] | None, expected: tuple[str, str]
+) -> None:
+    """A name the lists do not know whose profiles name only non-LLM backends is `other`."""
+    documents = [{"profiles": [{"profile_id": str(i), "inference_backend": b} for i, b in enumerate(backends or [])]}]
+    names = listing.backend_names(documents)
+    assert listing.family([name], names or None) == expected
+
+
+def test_list_rows_carry_family(tmp_path: Path) -> None:
+    code, payload, _ = run_list(tmp_path, ngc_routes(), "--source", "ngc")
+    assert code == 0
+    rows = by_model(payload)
+    assert rows["meta/llama-3.1-8b-instruct"]["family"] == "llm"
+    assert rows["meta/llama-4-scout-17b-16e-instruct"]["family"] == "llm"
+    shown = [row for row in payload["facts"]["rows"] if row["verdict"] in listing.SHOWN]
+    assert shown and all(row["family"] for row in shown)
+    brief = listing.brief({"model": "m", "family": "vlm", "verdict": "unknown", "gpu_type": "g"})
+    assert brief["family"] == "vlm" and "family" in listing.BRIEF_FIELDS
+
+
+def test_classify_still_puts_model_free_before_non_llm() -> None:
+    """The list still skips every family but llm and vlm, and a model-free name wins over a family
+    marker (`vllm-model-free-nim` holds none today; `model-free-embed` shows the order)."""
+    assert listing.classify(["vllm-model-free-nim"]) == "model_free"
+    assert listing.classify(["acme-model-free-embed"]) == "model_free"
+    assert listing.classify(["nemotron-embed"]) == "non_llm"
+    assert listing.classify(["openfold2"]) == "non_llm"
+    assert listing.classify(["nvidia/nemotron-nano-12b-v2-vl"]) is None  # a VLM is listed

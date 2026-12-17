@@ -1,0 +1,26 @@
+{
+ "profiles": [
+  {
+   "pipeline_parallel_size": 1,
+   "profile_id": "cb6b19a6d515f70d07097929ae1bf2bbeac7da5354bf549a1989dc42944d11b2",
+   "tensor_parallel_size": 1,
+   "tested_gpu_devices": [
+    "20b0:10de",
+    "20b2:10de",
+    "2330:10de",
+    "2335:10de",
+    "2348:10de",
+    "26b1:10de",
+    "26b9:10de",
+    "2901:10de",
+    "2941:10de",
+    "2bb1:10de",
+    "2bb5:10de",
+    "2e12:10de",
+    "3182:10de",
+    "31c2:10de"
+   ],
+   "workspace_hash": "c576cb2882419f4be3858b09e23160699385612cc33f588cbdecee94cbc00c6c"
+  }
+ ]
+}

@@ -2,11 +2,31 @@
   "family": "llm",
   "family_source": "checkpoint",
   "profile_mode": "pinned",
+  "verified": true,
+  "gpus": 1,
+  "api": "openai-chat",
+  "request_path": "/v1/chat/completions",
+  "health_path": "/v1/health/ready",
+  "smoke_level": "request",
+  "smoke_checks": {
+    "text": "pass"
+  },
+  "startup_seconds": 80,
+  "nim_name": null,
+  "modalities": [
+    "text"
+  ],
+  "runtime_env": {
+    "NIM_MODEL_PROFILE": "vllm-tp1-pp1"
+  },
   "model_free": true,
   "model_source": "hf://Qwen/Qwen3-0.6B",
   "model_revision": "main",
   "engine": "vllm",
-  "engine_args": ["--max-model-len", "8192"],
+  "engine_args": [
+    "--max-model-len",
+    "8192"
+  ],
   "max_model_len": 8192,
   "tokenizer_hint": "Qwen/Qwen3-0.6B"
 }

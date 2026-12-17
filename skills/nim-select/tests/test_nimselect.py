@@ -52,6 +52,17 @@ METADATA_PATH = "/v2/nim/metadata"
 H100_PCI = "2321:10de"
 
 
+def llm_handoff_keys(model: str, tunable: bool, pull: str = "guest") -> dict[str, Any]:
+    """The keys a hand-off of an LLM NIM carries besides the ones nim-deploy always read: its
+    family (an LLM by default, from no marker in the name), what a profile is (pinned: the id
+    goes to the NIM), the NIM's name, what NGC says of the image, and `tunable` (a vLLM text
+    LLM only)."""
+    return {
+        "family": "llm", "family_source": "default", "tunable": tunable, "profile_mode": "pinned",
+        "profile_scope": None, "nim_name": model, "support_state": "current", "pull": pull,
+    }  # fmt: skip
+
+
 def ngc_env(server: FakeNgc, **extra: str) -> dict[str, str]:
     return {"TEST_NGC_BASE": server.base, "NIM_SELECT_RETRY_DELAY": "0", **extra}
 
@@ -823,6 +834,7 @@ def assert_fits_with_handoff(payload: dict[str, Any]) -> dict[str, Any]:
         "gpu_count": 1,
         "gpu_name": "NVIDIA H100 NVL",
         "confirm_with": "list-model-profiles",
+        **llm_handoff_keys("meta/llama-3.1-8b-instruct", True),
     }
     assert facts["environment_summary"]["groups"][0]["pci_device_id"] == H100_PCI
     assert isinstance(facts, dict)
@@ -1256,6 +1268,7 @@ def test_select_newest_fits(tmp_path: Path) -> None:
         "gpu_count": 1,
         "gpu_name": "NVIDIA H100 NVL",
         "confirm_with": "list-model-profiles",
+        **llm_handoff_keys("meta/llama-3.1-8b-instruct", False),
     }
     assert considered(payload) == [
         ("2.1.4", "newest", "published", "fits"),
@@ -2675,6 +2688,7 @@ def test_select_on_a_dgx_spark_counts_the_gb10_test_2_1_5_records_for_the_same_p
         "gpu_count": 1,
         "gpu_name": "NVIDIA GB10",
         "confirm_with": "list-model-profiles",
+        **llm_handoff_keys("nvidia/nemotron-3.5-lightning-30b-a3b", True),
     }
     shortlist = [
         (r["profile_id"], r["precision"], r["reasons"], r["verdict"]) for r in facts["shortlist"]
@@ -2958,6 +2972,7 @@ def test_select_pinned_to_the_alternative_of_an_older_image_hands_it_off_as_fits
         "gpu_count": 1,
         "gpu_name": "NVIDIA GB10",
         "confirm_with": "list-model-profiles",
+        **llm_handoff_keys("nvidia/nemotron-3.5-lightning-30b-a3b", True),
     }
     assert [record["profile_id"] for record in facts["shortlist"]] == [LIGHTNING_NVFP4]
     assert facts["alternative"] is None
@@ -3555,6 +3570,7 @@ def test_select_profile_hands_off_that_profile_alone_unconfirmed(tmp_path: Path)
         "gpu_count": 1,
         "gpu_name": "NVIDIA GB10",
         "confirm_with": "list-model-profiles",
+        **llm_handoff_keys("nvidia/nemotron-3.5-lightning-30b-a3b", True),
     }
     assert (
         f"Only the profile {LIGHTNING_NVFP4} was checked (--profile): this result names no "

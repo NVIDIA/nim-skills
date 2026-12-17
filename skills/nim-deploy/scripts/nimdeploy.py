@@ -27,6 +27,7 @@ from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import approvals as ap
+import families
 import handoff as ho
 import nd_common as nd
 import nd_contract
@@ -75,6 +76,7 @@ def parse_pairs(state: str, pairs: list[str]) -> dict[str, str]:
     return values
 
 
+SELECTED_FOR_IMAGE = ("family", "nim_name", "engine_model_name", "precision")  # nim-select facts of one image
 RENDERED_STATES = ("validate", "approve")  # files exist and `set` is still allowed
 
 
@@ -122,11 +124,18 @@ def accept_inputs(
                    "Pass startup_timeout_min=N with N between 1 and 240")  # fmt: skip
     if "family" in values and values["family"] not in nd_contract.FAMILIES:
         refuse(state["state"], "bad_input", f"family must be one of {', '.join(nd_contract.FAMILIES)}",
-               "Pass family=llm (or vlm); a model-free NIM is one of these two")  # fmt: skip
+               "Pass family=llm, vlm, embedding, reranking, bionemo or other (a model-free NIM is llm or vlm)")  # fmt: skip
     if values.get("runner") and values["runner"] not in runners.registry():
         fix = f"Use one of: {', '.join(sorted(runners.registry()))}"
         refuse(state["state"], "bad_runner", f"unknown runner {values['runner']!r}", fix)
     old_image = nd.input_value(state, "image")
+    if source != "select" and "image" in values and old_image and (
+        families.repository_path(values["image"]) != families.repository_path(old_image)
+    ):
+        # what nim-select said about the old image does not hold for another one: detect again
+        for stale in SELECTED_FOR_IMAGE:
+            if (state.get("inputs", {}).get(stale) or {}).get("source") == "select":
+                del state["inputs"][stale]
     context_changed = (
         source == "user" and "context" in values
         and nd.input_value(state, "context") not in (None, values["context"])
@@ -211,6 +220,18 @@ def apply_defaults(state: dict[str, Any]) -> None:
     for key, entry in produced.items():
         if key not in inputs or inputs[key].get("source") in auto:
             inputs[key] = dict(entry)
+
+
+def refuse_unsupported_family(state: dict[str, Any]) -> None:
+    """Helm and the NIM Operator are not supported for a NeMo Retriever, BioNeMo or told-`other` NIM
+    (`families.refusal`): say so before the run asks for the inputs of that target. The renderer
+    keeps the same check as its second guard. Nothing is saved when this refuses."""
+    inputs = nd.run_inputs(state)
+    family, how = families.detect(inputs)
+    found = families.refusal(family, state["target"], how)
+    if found:
+        code, message, fix = found
+        refuse(state["state"], code, message, fix)
 
 
 def enter_render_when_ready(state: dict[str, Any]) -> bool:
@@ -298,6 +319,7 @@ def cmd_new(args: argparse.Namespace) -> None:
         # the files' values and the user's together, as handoff.build judged them: a tuned
         # --trust-remote-code is allowed by the user's confirm_remote_code, which is stored last
         check_model_inputs(state)
+    refuse_unsupported_family(state)  # after the checks, judged on the full state
     apply_defaults(state)
     nd.transition(state, "plan")
     enter_render_when_ready(state)
@@ -616,6 +638,10 @@ def finish_record(
         "attempts": state["attempts"],
         "ts": nd.utc_now().isoformat(),
     }
+    smoke = (state.get("verify") or {}).get("smoke") or {}
+    if smoke.get("smoke_level") in ("request", "image", "health_only"):  # a non-LLM smoke says how far it went
+        entry["smoke_level"] = smoke["smoke_level"]
+        entry["verified"] = bool(smoke.get("verified"))
     state["record_outcome"] = entry
     state["record_handoff"] = has_endpoint
     if skipped:

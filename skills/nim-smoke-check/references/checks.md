@@ -9,6 +9,10 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 or `not_applicable` (`references/model-features.md`). A check that runs sends the request below,
 with the switch, sampling and `max_tokens` of its plan entry.
 
+The checks below are the chat checks of an LLM or VLM NIM. A NIM that serves no chat
+(embedding, reranking, BioNeMo) has its own checks, requests and reasons in
+`references/families.md`; its chat checks are `not_applicable` (`not_chat_nim`).
+
 Each result has:
 
 | field | holds |
@@ -39,7 +43,7 @@ report's structure.
 | headers | `Content-Type: application/json` on every POST (vLLM answers another type with 400); `Accept: text/event-stream` for streams, else `application/json`; `Authorization: Bearer` only with `--api-key-env`, never sent on to a redirect, and over plain `http://` only to this machine unless `--allow-plain-http-key` (`key_over_plain_http`) | https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/utils/api_utils.py, https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/openai/chat_completion/api_router.py |
 | request id | `X-Request-Id: nsc-<run>-<check>-<n>`; NIM echoes it and passes it to the engine, so evidence matches server logs | https://docs.nvidia.com/nim/large-language-models/2.1.5/reference/logging-and-observability.html#x-request-id |
 | request fields | only `model`, `messages`, `max_tokens`, `temperature`, `top_p`, `top_k`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls` (only `true`, only in `tools_parallel`), `response_format`, `chat_template_kwargs` and `reasoning_effort` (both only from a documented switch). vLLM accepts unknown fields silently, so a wrong field gives a false result, not an error | https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/protocol.py |
-| routes | GET `/v1/health/live`, `/v1/health/ready`, `/health`, `/v1/models` (hosted, with a model id: `/v1/models/ID`), and on a self-hosted NIM `/v1/version` and `/v1/metadata`, which are recorded as evidence (`probe_version`, `probe_metadata`) and never judged; POST `/v1/chat/completions`. No route that changes state (LoRA load, `/sleep`, `/reset_*`, profiling) | https://docs.nvidia.com/nim/large-language-models/2.1.5/reference/api-reference.html#inference-endpoints |
+| routes | GET `/v1/health/live`, `/v1/health/ready`, `/health`, `/v1/models` (hosted, with a model id: `/v1/models/ID`), and on a self-hosted NIM `/v1/version` and `/v1/metadata`, which are recorded as evidence (`probe_version`, `probe_metadata`) and never judged, and `/openapi.json` once for a NIM of unknown kind (`probe_openapi`, evidence only); POST `/v1/chat/completions`, and for an embedding, reranking or BioNeMo NIM `/v1/embeddings`, `/v1/ranking` or the route of its record (`references/families.md`). No route that changes state (LoRA load, `/sleep`, `/reset_*`, profiling) | https://docs.nvidia.com/nim/large-language-models/2.1.5/reference/api-reference.html#inference-endpoints |
 | timeout | per chat request `60 s + max_tokens × 0.05 s`, at most 600 s; `--timeout S` gives every chat request S seconds instead (up to 3600: more for a slow NIM, or less); GETs 30 s, or S when lower. Slow profiles can exceed client timeouts, and the docs say: "Set the client request timeout to accommodate the expected generation time" | https://docs.nvidia.com/nim/large-language-models/2.1.5/troubleshooting/requests.html#requests-exceed-the-client-timeout |
 | retries | only these, once each: no reasoning (`reasoning_on`), `finish_reason` `length` (`reasoning_on`, twice the budget, at most 16384, never less than the first), plain text instead of a call (`tools`, then one named diagnostic), and `tools_stream` where the plan says (gpt-oss). Never after HTTP 429 | the sources of each check below |
 | answers | extra fields are accepted: "Clients should accept additional fields". A `tool_calls` of `[]`, `null` or missing means no call | https://docs.nvidia.com/nim/large-language-models/2.1.5/get-started/quickstart.html#send-a-chat-completion-request |
@@ -71,7 +75,7 @@ report's structure.
 | `response_too_large` | the body passed the read limit (8 MB JSON, 2 MB stream) |
 | `unauthorized` | 401 or 403: no key (pass `--api-key-env NAME`), or the key was refused |
 | `rate_limited` | 429: the endpoint's limit, not the model's; never retried. Hosted rate limits "vary per model" (https://forums.developer.nvidia.com/raw/300317) |
-| `model_not_served` | 404 ``The model `X` does not exist.`` (https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/serving.py) |
+| `model_not_served` | 404 ``The model `X` does not exist.`` (https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/entrypoints/serve/engine/serving.py). Only a 404 whose message names the model (or `param` is `model`) is this reason: a generic 404 such as `This route does not exist` is `wrong_route` on a NIM of unknown kind, else `http_error` |
 | `model_end_of_life` | hosted 410: the model "has reached its end of life" |
 | `http_error` | any other status than 200 |
 | `not_json` | a 200 that is not JSON, such as a proxy page, JSON nested deeper than 64 levels, or JSON with `NaN`, `Infinity` or a number too large for a float, which JSON does not have (such an answer is kept as text, and never ends the run) |
@@ -112,9 +116,9 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/resources/support-and-fa
 | | |
 |---|---|
 | sends | `GET /v1/models`; hosted with a model id: `GET /v1/models/ID`, which needs no key (the hosted list is a catalog subset) |
-| chooses | the requested id (`--model`) when it is served; with no `--model`, the one base model (a card whose `parent` is null: LoRA adapters name their base as `parent`); else it stops with `model_ambiguous`. A `--model` that is not served is never swapped for another model: however many base models are served, `models` fails with `model_not_served` (the served ids in the message) and no POST check runs |
+| chooses | the requested id (`--model`) when it is served; with no `--model`, the one base model (a card whose `parent` is null: LoRA adapters name their base as `parent`); else it stops with `model_ambiguous` (with no kind named, after the `/openapi.json` probe, as a kind that needs no served id takes none). A `--model` that is not served is never swapped for another model: however many base models are served, `models` fails with `model_not_served` (the served ids in the message) and no POST check runs |
 | pass | 200, a JSON list with the chosen id; the card's `id`, `root`, `parent`, `owned_by` (`vllm`, `sglang`: a hint to the backend) and `max_model_len` are recorded |
-| not applicable | never |
+| not applicable | a NIM with no OpenAI model list (a BioNeMo NIM, or a list in the `available_models` shape): the GET is kept as evidence and not judged (`not_this_kind`); `references/families.md` |
 
 | fail reason | when |
 |---|---|
@@ -123,7 +127,7 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/resources/support-and-fa
 | `http_error`, `not_json`, `bad_response_shape` | the list cannot be read (also: no card has a text `id`; a card whose `id` is not text is left out with a warning); the other checks still run with the requested id |
 
 Errors that stop the run: `model_ambiguous` and `no_models` (exit 3, ask the user), `endpoint_unreachable` (exit 4). These write no
-results and no report, so the rerun can use the same `--out`. The served id is
+results and no report, so the rerun can use the same `--out`. A failed `models` with no served id counts as a result only when `models` is a selected check (`--checks health` ends on health alone); the GET stays as evidence, and the selected checks that need the id are listed in `not_run`. The served id is
 `NIM_SERVED_MODEL_NAME` when set; the docs say to read it, not assume it.
 
 Sources: https://docs.nvidia.com/nim/large-language-models/2.1.5/get-started/quickstart.html#find-the-model-name,
@@ -413,9 +417,11 @@ https://docs.nvidia.com/nim/large-language-models/2.1.5/about-nim-llm/release-no
 | pass | all N answer 200 with text; each latency and the wall time are recorded |
 | warnings | through a kubectl port-forward every request reaches one pod, so the Service's load balancing is not tested (https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/); answers with reasoning but no `content` and `finish_reason` `length`: reasoning used the budget |
 | not applicable | only an out-of-scope family |
+| route check | on a NIM whose kind is only the default (nothing named it) and no chat check of the run has passed yet, one request is sent alone first: HTTP 404 or 405 is `wrong_route` and the N requests are not sent, and HTTP 429 is `rate_limited` with that request's evidence and no batch; otherwise the N follow, so the NIM gets N + 1 requests (evidence 1 to N + 1). After a passed chat check, or for a known kind, the N go at once |
 
 | fail reason | when |
 |---|---|
+| `wrong_route` | the route check got 404 or 405: the NIM does not serve chat, so its kind may be another one (`--kind`) |
 | `rejected_503` | 503: a queue limit is set (vLLM `--max-num-queued-reqs`, `--max-num-queued-tokens`; SGLang `--max-queued-requests`) |
 | `gateway_error` | 502 or 504 from a proxy or gateway |
 | `rate_limited` | 429; never retried |
@@ -476,7 +482,7 @@ Check results (`status` is the one a check gives with the reason):
 | `health_route_not_served` | not_applicable | health | neither ready nor `/health` is served |
 | `health_port_not_reached` | not_applicable | health | `NIM_HEALTH_PORT` moved the health routes to a port this run cannot reach |
 | `hosted_no_health_route` | not_applicable | health | the hosted API has no health route |
-| `no_models` | error, exit 3 | models | `/v1/models` lists no model |
+| `no_models` | error, exit 3 | models | `/v1/models` lists no model. With no kind named, the error waits for the `/openapi.json` probe: a BioNeMo NIM (it needs no served id) gets `models` `not_applicable` (`not_this_kind`) instead; every other kind keeps `no_models`. The same wait applies to `model_ambiguous` and to a 404 of `/v1/models` |
 | `empty_completion` | fail | chat, concurrency | no generated text, or zero completion tokens |
 | `control_tokens_in_content` | fail | chat, reasoning_on | raw control tokens in `content` |
 | `rejected_503` | fail | concurrency | a queue limit rejected a request |
@@ -523,7 +529,7 @@ Plan reasons (`scripts/nsc_features.py`), given before any request:
 | `documented_conflict` | test | the sources disagree; both are listed |
 | `documented_by_agent` | test | `--documented FEATURE=URL`, for a model with no record or a silent one |
 | `hosted_no_health_route` | not_applicable | the hosted API has no health route |
-| `out_of_scope` | not_applicable | embedding, reranking, speech, document parsers, safety classifiers |
+| `out_of_scope` | not_applicable | document parsers, safety classifiers (embedding and reranking have their own kinds, `references/families.md`) |
 | `no_capability_record` | not_applicable | no record matches the model and no `--documented` URL was given for the check's feature |
 | `not_documented` | not_applicable | no source documents it |
 | `not_documented_for_model` | not_applicable | a source says the model does not support it |
@@ -548,6 +554,7 @@ Errors that stop a run (`errors[0].code`):
 | `endpoint_unreachable` | 4 | `/v1/models` gets no answer, or the first chat request gets none (refused, reset): the run stops there (state `unreachable`); check the URL and the port. Not when the script's kubectl port-forward exited during that request: the next check restarts the forward, and its request counts as the first |
 | `first_request_timeout` | 4 | the NIM answered `/v1/models`, but the first chat request got no complete answer within its budget: the run stops there (state `timeout`), unless the port-forward exited during it, as for `endpoint_unreachable`. The NIM is reachable but slow: the fix suggests a larger `--timeout`, the budget of every chat request, up to 3600 s |
 | `port_forward_lost`, `pod_not_ready`, `kubectl_failed` | 4, 3, 4 | the port-forward stopped during the checks and cannot be restarted (`references/access.md`). The checks that ran keep `results.json`, `report.md` and their evidence; the others are listed in `not_run` and in a warning, and the message names the folder |
+| `kind_conflict` | 2 | `--kind` contradicts the kind of the record the image or served id matches (`llm` and `vlm` do not conflict): nothing was sent; drop `--kind` or pass the record's kind (`references/families.md`) |
 | `concurrency_too_high` | 2 | `--concurrency` above 8, or above 4 on the hosted API |
 | `key_over_plain_http` | 2 | a key would go over plain `http://` to a host that is not this machine (not loopback), without `--allow-plain-http-key`: the run stops before any request and sends nothing (`references/access.md`). With the flag, only once the user agrees, the key is sent and the run keeps a warning in `facts.warnings`, also when it stops early |
 | `bad_input` | 2 | a bad flag or value, such as `--concurrency 0`, `--wait-ready` with health left out, `http://` to the hosted API, a `--api-key-env` variable that is not set, a key shorter than 6 characters (too short to be masked), or a hosted run of chat checks with no key |

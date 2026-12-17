@@ -1,0 +1,32 @@
+{
+ "canGuestPull": true,
+ "description": "**Certified NIM:** NVIDIA-validated and supported for production use with [NVIDIA AI Enterprise](https://www.nvidia.com/en-us/data-center/products/ai-enterprise/).",
+ "displayName": "Nemotron Rerank",
+ "isPublic": true,
+ "labels": [
+  "nvaie:container:nvaie_supported"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 1147175913,
+ "latestTag": "latest",
+ "name": "nemotron-rerank",
+ "namespace": "nim/nvidia",
+ "shortDescription": "NVIDIA Nemotron Rerank NIM provides GPU-accelerated inference for document reranking in retrieval-augmented generation (RAG) and agentic retrieval applications",
+ "tags": [
+  "2.5",
+  "2.5.0",
+  "latest",
+  "2",
+  "2.4",
+  "2.4.0"
+ ]
+}

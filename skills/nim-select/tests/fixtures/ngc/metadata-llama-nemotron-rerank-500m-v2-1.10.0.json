@@ -1,0 +1,81 @@
+{
+ "profiles": [
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "1fee1bfdf3aad8d2d052c6247505ff743271ede5b25b57e9428da7155de2e6ec",
+   "tested_gpu_devices": [],
+   "workspace_hash": "a04520f66dd26c8ea744e36fd1589d3a3e3a6072acae264b11222dbaf245c105"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp8",
+   "profile_id": "318c87cd97111f4c32aeefce643babf188cb77f8e26a67b08a4179e1a75137db",
+   "tested_gpu_devices": [],
+   "workspace_hash": "37b1bf8d7bbe0c31186adc898748e9ea4a237366d283c7194fc2da2d47447375"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "4e22db14e51570d6aacd31b733c6a2de64973aa0e9284167cb0b68ef2fa0c7fd",
+   "tested_gpu_devices": [],
+   "workspace_hash": "f93af4fd7bb473b2a984b956881c3f065a481109c5bdbe1c67948bf03a770715"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "601a1adc83c05fd70326c41d268ab58e32a78191bf4773e59c6d58086c7a682d",
+   "tested_gpu_devices": [],
+   "workspace_hash": "c8a4a0a15783a30a7c3fdd0033dd52d499f7f7af8feab40b82096cbb8ab56b79"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "929ec26242a93ef1879e25d6a00c10f249d89406152e01fc450ff637066b1523",
+   "tested_gpu_devices": [],
+   "workspace_hash": "76e3dfb283d41441dffdbb568016334ef001b741eb29037d8bdfeba621e6f1f0"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "982719b227b1fd3702cfdd5b3dc2dc932aeff392bcb7a11216c074ee11fa332a",
+   "tested_gpu_devices": [],
+   "workspace_hash": "8156aa6a4ed97070d927bed6d4110b8263b48bc0bfad40ba823efb39a2e28645"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "bc88159216b34bf54275d2f24e6a815bb1f371409f420fdd35d53af018a9acd1",
+   "tested_gpu_devices": [],
+   "workspace_hash": "58aac54ca44ef026bee311a66db9ae6a01b72185a170e63ce664568b763fc5ed"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp8",
+   "profile_id": "d7789e44df725d500452a09c9e6c3429e5d2d2a034f21d303c3ddb8032b5418f",
+   "tested_gpu_devices": [],
+   "workspace_hash": "50ae499c43af7a631cbe1fad3c357fde7b1c6cd3cd32ea9e6146b7b2421be526"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp16",
+   "profile_id": "db4d450db3976015080adefa84614cd18a09af4ad2dace582d0c50a0e0c1084b",
+   "tested_gpu_devices": [],
+   "workspace_hash": "c52b43d92189c036c1458f9c21a1c15d02725a0939cc5e47209ae88baf07e546"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp8",
+   "profile_id": "df11f34a78531c4e8c58d13aa701aa70d2c0625a5e0bbd25524a5ce242467722",
+   "tested_gpu_devices": [],
+   "workspace_hash": "3e24daada1cbdde69f144c900c246169591ea53b12a049bd759c5d60c3eee008"
+  },
+  {
+   "feat_lora": false,
+   "precision": "fp8",
+   "profile_id": "e6016a9c64d58dc5fb3a76308789622b295ea61c5c7b1a828ee15e39deb0b941",
+   "tested_gpu_devices": [],
+   "workspace_hash": "77c9e49d9bd7b5cc266ff6b34aaa338b74e688487fe3e85c5f4a83c24571c83a"
+  }
+ ]
+}

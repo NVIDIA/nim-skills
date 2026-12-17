@@ -679,6 +679,244 @@ def test_delay_holds_each_post_and_get_delay_each_get() -> None:
     assert elapsed >= 0.4
 
 
+# --- the kinds that serve no chat -----------------------------------------------------------------
+
+EMBED_MODEL = "nvidia/Nemotron-3.5-Embed-1B-BF16"
+RERANK_MODEL = "nvidia/Nemotron-3.5-Rerank-1B-BF16"
+
+
+def embed(nim: kit.FakeNim, texts: list[str], input_type: str = "query") -> tuple[int, Any]:
+    body = {"model": nim.model, "input": texts, "input_type": input_type}
+    status, _, raw = call(nim.url, "/v1/embeddings", body)
+    return status, json.loads(raw)
+
+
+def cos(left: list[float], right: list[float]) -> float:
+    dot = sum(a * b for a, b in zip(left, right))
+    return dot / ((sum(a * a for a in left) ** 0.5) * (sum(b * b for b in right) ** 0.5) or 1.0)
+
+
+def rank(nim: kit.FakeNim, query: str, passages: list[str]) -> tuple[int, Any]:
+    body = {"model": nim.model, "query": {"text": query},
+            "passages": [{"text": text} for text in passages]}
+    status, _, raw = call(nim.url, "/v1/ranking", body)
+    return status, json.loads(raw)
+
+
+def test_kind_embedding_serves_its_route_and_answers_chat_with_404() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding") as nim:
+        status, body = embed(nim, ["hello world", "a second passage"])
+        assert status == 200 and body["object"] == "list" and len(body["data"]) == 2
+        assert [item["index"] for item in body["data"]] == [0, 1]
+        assert body["usage"]["prompt_tokens"] == 5
+        assert chat(nim.url, ask(nim, "hi"))[0] == 404
+        assert call(nim.url, "/v1/ranking", {"model": nim.model})[0] == 404
+        assert [s.path for s in nim.posts()] == ["/v1/embeddings", "/v1/chat/completions",
+                                                 "/v1/ranking"]
+        status, body = embed(nim, [])
+        assert status == 422 and body["detail"][0]["loc"] == ["body", "input"]
+        status, body = chat(nim.url, {"model": "nope", "input": ["x"]})
+        assert status == 404
+
+
+def test_family_models_health_and_metadata_have_the_retriever_shapes() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding") as nim:
+        card = json.loads(call(nim.url, "/v1/models")[2])["data"][0]
+        assert card == {"id": EMBED_MODEL, "object": "model", "created": kit.CREATED,
+                        "owned_by": "nvidia"}
+        assert json.loads(call(nim.url, "/v1/health/ready")[2]) == {
+            "object": "health.response", "message": "ready", "ready": True}
+        assert json.loads(call(nim.url, "/v1/health/live")[2])["live"] is True
+        metadata = json.loads(call(nim.url, "/v1/metadata")[2])
+        assert "selectedModelProfileId" not in metadata and metadata["modelInfo"]
+        assert call(nim.url, "/v1/models/" + EMBED_MODEL)[0] == 404
+    with kit.FakeNim("GenMol-2.0.0", kind="bionemo", bio_nim="genmol") as nim:
+        assert json.loads(call(nim.url, "/v1/models")[2]) == {"available_models": ["GenMol-2.0.0"]}
+        assert json.loads(call(nim.url, "/v1/health/ready")[2]) is True
+        assert call(nim.url, "/v1/metadata")[0] == 404
+
+
+def test_models_shape_overrides_the_shape_of_the_kind() -> None:
+    with kit.FakeNim("of2", kind="bionemo", models_shape="missing") as nim:
+        assert call(nim.url, "/v1/models")[0] == 404
+    with kit.FakeNim("of2", kind="bionemo", models_shape="openai") as nim:
+        assert json.loads(call(nim.url, "/v1/models")[2])["data"][0]["id"] == "of2"
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", models_shape="available_models") as nim:
+        assert json.loads(call(nim.url, "/v1/models")[2]) == {"available_models": [EMBED_MODEL]}
+
+
+def test_embed_ok_is_deterministic_and_texts_that_share_words_are_close() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", embed_dim=2048) as nim:
+        status, first = embed(nim, ["What is the capital of France?"])
+        _, again = embed(nim, ["What is the capital of France?"])
+        assert first == again and len(first["data"][0]["embedding"]) == 2048
+        _, body = embed(nim, ["What is the capital of France?",
+                              "Paris is the capital and largest city of France.",
+                              "Bananas are rich in potassium and grow in warm climates."])
+        query, near, far = (item["embedding"] for item in body["data"])
+        assert cos(query, near) > cos(query, far) + 0.1
+        assert abs(sum(v * v for v in query) - 1.0) < 1e-3
+        _, passage = embed(nim, ["What is the capital of France?"], "passage")
+        assert passage["data"][0]["embedding"] != first["data"][0]["embedding"]
+
+
+@pytest.mark.parametrize("flaw", ["wrong_dim", "empty", "nan", "batch_short",
+                                  "ignore_input_type", "inverted"])
+def test_embed_flaws(flaw: str) -> None:
+    text = "Paris is the capital of France."
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", embed_dim=64, embed=flaw) as nim:
+        status, body = embed(nim, [text, "Another text."])
+        assert status == 200
+        vectors = [item["embedding"] for item in body["data"]]
+        if flaw == "wrong_dim":
+            assert len(vectors[0]) == 32
+        elif flaw == "empty":
+            assert vectors == [[], []]
+        elif flaw == "nan":
+            assert vectors[0][0] is None and None not in vectors[0][1:]
+        elif flaw == "batch_short":
+            assert len(vectors) == 1
+        elif flaw == "ignore_input_type":
+            assert embed(nim, [text], "passage")[1]["data"][0]["embedding"] == vectors[0]
+        else:
+            query = embed(nim, ["What is the capital of France?"])[1]["data"][0]["embedding"]
+            both = embed(nim, [text, "Bananas are rich in potassium."], "passage")[1]["data"]
+            assert cos(query, both[0]["embedding"]) < cos(query, both[1]["embedding"])
+
+
+def test_rank_ok_gives_sorted_logits_and_the_shared_words_win() -> None:
+    with kit.FakeNim(RERANK_MODEL, kind="reranking") as nim:
+        status, body = rank(nim, "Which animal barks?", [
+            "The moon orbits the Earth.", "A dog barks at strangers.", "Bananas are yellow."])
+        assert status == 200 and body["usage"]["total_tokens"] == 48
+        assert [item["index"] for item in body["rankings"]] == [1, 0, 2]
+        logits = [item["logit"] for item in body["rankings"]]
+        assert logits == sorted(logits, reverse=True) and logits[0] < 0  # logits can be negative
+        assert rank(nim, "q", [])[0] == 422
+        assert call(nim.url, "/v1/ranking", {"model": "nope", "query": {"text": "q"},
+                                             "passages": [{"text": "p"}]})[0] == 404
+
+
+@pytest.mark.parametrize("flaw", ["reversed", "duplicate_index", "missing_index", "nan_logit",
+                                  "unsorted"])
+def test_rank_flaws(flaw: str) -> None:
+    passages = ["The moon orbits the Earth.", "A dog barks at strangers.", "Bananas are yellow."]
+    with kit.FakeNim(RERANK_MODEL, kind="reranking", rank=flaw) as nim:
+        items = rank(nim, "Which animal barks?", passages)[1]["rankings"]
+    if flaw == "reversed":
+        assert max(items, key=lambda item: item["logit"])["index"] != 1
+    elif flaw == "duplicate_index":
+        assert len({item["index"] for item in items}) == 2
+    elif flaw == "missing_index":
+        assert len(items) == 2
+    elif flaw == "nan_logit":
+        assert items[0]["logit"] is None
+    else:
+        logits = [item["logit"] for item in items]
+        assert logits == sorted(logits)
+
+
+@pytest.mark.parametrize(("nim_name", "body", "keys"), [
+    ("openfold2", {"sequence": "MKV", "selected_models": [1]},
+     {"structures_in_ranked_order", "of2_nim_handled_error_message"}),
+    ("boltz2", {"polymers": [{"id": "A", "molecule_type": "protein", "sequence": "MKV"}]},
+     {"structures", "confidence_scores"}),
+    ("genmol", {"smiles": None, "num_molecules": 2}, {"status", "molecules"}),
+])
+def test_bio_routes_answer_the_shape_of_their_nim(nim_name: str, body: dict, keys: set) -> None:
+    with kit.FakeNim("bio", kind="bionemo", bio_nim=nim_name) as nim:
+        route = kit.BIO_ROUTES[nim_name]
+        status, _, raw = call(nim.url, route, body)
+        assert status == 200 and keys <= set(json.loads(raw))
+        assert call(nim.url, "/v1/embeddings", {"input": ["x"]})[0] == 404
+        assert call(nim.url, "/v1/chat/completions", {})[0] == 404
+        other = next(path for name, path in kit.BIO_ROUTES.items() if name != nim_name)
+        assert call(nim.url, other, body)[0] == 404
+        if nim_name != "genmol":
+            assert call(nim.url, route, {})[0] == 422
+
+
+@pytest.mark.parametrize("flaw", ["failed", "empty"])
+@pytest.mark.parametrize("nim_name", ["openfold2", "boltz2", "genmol"])
+def test_bio_flaws(nim_name: str, flaw: str) -> None:
+    body = {"sequence": "MKV", "polymers": [{"id": "A"}]}
+    with kit.FakeNim("bio", kind="bionemo", bio_nim=nim_name, bio=flaw) as nim:
+        status, _, raw = call(nim.url, kit.BIO_ROUTES[nim_name], body)
+    answer = json.loads(raw)
+    assert status == 200  # the failure is in the body, not in the status
+    if flaw == "failed":
+        assert answer.get("status") == "failed" or answer.get(
+            "of2_nim_handled_error_message") not in (None, "no-handled-error")
+    else:
+        assert not any(answer.get(key) for key in
+                       ("structures_in_ranked_order", "structures", "molecules"))
+
+
+def test_bio_slow_waits_before_it_answers() -> None:
+    with kit.FakeNim("bio", kind="bionemo", bio="slow", delay=0.3) as nim:
+        began = time.monotonic()
+        status, _, _ = call(nim.url, kit.BIO_ROUTES["openfold2"], {"sequence": "MKV"})
+        assert status == 200 and time.monotonic() - began >= 0.3
+
+
+def test_infer_status_answers_every_inference_post_of_a_family_kind() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", infer_status=503) as nim:
+        assert embed(nim, ["x"])[0] == 503
+        assert call(nim.url, "/v1/models")[0] == 200  # only the inference route
+    with kit.FakeNim("bio", kind="bionemo", infer_status=400) as nim:
+        assert call(nim.url, kit.BIO_ROUTES["openfold2"], {"sequence": "M"})[0] == 400
+
+
+def test_openapi_lists_the_routes_of_the_kind_or_is_404() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding") as nim:
+        assert call(nim.url, "/openapi.json")[0] == 404
+    for kind, route in (("embedding", "/v1/embeddings"), ("reranking", "/v1/ranking"),
+                        ("bionemo", kit.BIO_ROUTES["openfold2"]), ("chat", "/v1/chat/completions")):
+        with kit.FakeNim("m/x", kind=kind, openapi="kind") as nim:
+            paths = json.loads(call(nim.url, "/openapi.json")[2])["paths"]
+            assert route in paths
+
+
+def test_family_health_states() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", health="loading") as nim:
+        assert call(nim.url, "/v1/health/ready")[0] == 503
+        assert call(nim.url, "/v1/health/live")[0] == 200
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", health="bare") as nim:
+        assert call(nim.url, "/v1/health/ready")[0] == 404 and call(nim.url, "/health")[0] == 200
+
+
+def test_family_posts_peak_counts_requests_in_flight() -> None:
+    with kit.FakeNim(EMBED_MODEL, kind="embedding", delay=0.2) as nim:
+        threads = [threading.Thread(target=embed, args=(nim, ["x"])) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert nim.peak == 3
+
+
+@pytest.mark.parametrize(("knob", "value"), [
+    ("kind", "speech"), ("embed", "wrong"), ("rank", "backwards"), ("bio", "fails"),
+    ("bio_nim", "alphafold"), ("models_shape", "list"), ("openapi", "yes"),
+])
+def test_a_misspelt_family_knob_is_refused(knob: str, value: str) -> None:
+    assert knob in kit.CHOICES
+    with pytest.raises(ValueError, match=knob):
+        kit.FakeNim(**{knob: value})
+
+
+def test_serve_mode_takes_the_kind_and_the_flaw_switches() -> None:
+    proc, url = serve("--model", EMBED_MODEL, "--kind", "embedding", "--embed", "wrong_dim",
+                      "--embed-dim", "64", "--openapi", "kind", "--models-shape", "openai")
+    try:
+        status, _, raw = call(url, "/v1/embeddings", {"model": EMBED_MODEL, "input": ["x"]})
+        assert status == 200 and len(json.loads(raw)["data"][0]["embedding"]) == 32
+        assert "/v1/embeddings" in json.loads(call(url, "/openapi.json")[2])["paths"]
+    finally:
+        proc.terminate()
+        assert proc.wait(timeout=10) == 0
+
+
 # --- fake kubectl and docker ----------------------------------------------------------------------
 
 SCOPE = ["--context", "lab", "-n", "nim"]
