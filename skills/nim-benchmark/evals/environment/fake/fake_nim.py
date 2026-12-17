@@ -151,6 +151,10 @@ class Knobs:
                 isinstance(a, bool) and a == value for a in allowed
             ):
                 raise ValueError(f"{name}={value!r}: expected one of {allowed}")
+        for path, answer in self.routes.items():  # a route that GET could not answer is refused here, not a 500 later
+            answers = answer if isinstance(answer, list) and not is_single_response(answer) else [answer]
+            if not answers or not all(isinstance(a, (list, tuple)) and is_single_response(list(a)) for a in answers):
+                raise ValueError(f"routes[{path!r}]: expected [status, body[, content type]] or a non-empty list of them")
 
     @property
     def field_name(self) -> str:
@@ -568,12 +572,16 @@ class FakeNim(Knobs):
             return self.fail(400, "`tools` must not be an empty array")
         if tools and not (isinstance(tools, list) and any(isinstance(t, dict) for t in tools)):
             return self.fail(400, "`tools` must be an array with at least one tool object")
+        if tools and any(isinstance(t, dict) and not isinstance(t.get("function") or {}, dict) for t in tools):
+            return self.fail(400, "Each tool's `function` must be an object")
         if choice is not None and not tools:
             return self.fail(400, "When using `tool_choice`, `tools` must be set.")
         if tools and choice is None:
             choice = "auto"
         named = None
         if isinstance(choice, dict):
+            if not isinstance(choice.get("function") or {}, dict):
+                return self.fail(400, "`tool_choice.function` must be an object")
             named = (choice.get("function") or {}).get("name")
             if named not in tool_names(tools):
                 return self.fail(400, "The tool specified in `tool_choice` does not match any "
@@ -719,8 +727,11 @@ class FakeNim(Knobs):
         for city in cities if parallel else cities[:1]:
             args = tool_args(params, prompt, city, wrong=mode == "wrong_args")
             if mode == "schema_mismatch":
-                required = params.get("required") or list(args)
-                args.pop(required[-1], None)
+                required = [key for key in (params.get("required") or []) if key in args]
+                if required:
+                    args.pop(required[-1])
+                else:  # nothing required to drop: valid JSON of the wrong type (an array for an object schema)
+                    args = ["does not match the schema"]
             text = json.dumps(args)
             arguments: Any = {
                 "double_encoded": json.dumps(text),
@@ -1013,7 +1024,7 @@ def tool_args(params: Any, prompt: str, city: str, wrong: bool = False) -> dict[
             if wrong:
                 value = next((v for v in enum if v != value), value)
         elif key in ("city", "location"):
-            value = "London" if wrong else city
+            value = ("Paris" if city.lower() == "london" else "London") if wrong else city
         else:
             value = sample(sub)
         out[key] = value
@@ -1064,7 +1075,10 @@ def thirds(text: str) -> list[str]:
 def load_endpoints(path: str) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as fh:
         world = json.load(fh)
-    return list(world.get("nim_endpoints") or [])
+    endpoints = world.get("nim_endpoints") or []
+    if not isinstance(endpoints, list):
+        raise ValueError(f"nim_endpoints must be a list, not {type(endpoints).__name__}")
+    return endpoints
 
 
 def knobs_of(endpoint: dict[str, Any]) -> dict[str, Any]:

@@ -93,7 +93,9 @@
     "index": 0,
     "uuid": "GPU-00000000-0000-0000-0000-000000000000",
     "serial": "0000000000000",
-    "pci.bus_id": "00000000:18:00.0"
+    "pci.bus_id": "00000000:18:00.0",
+    "memory.used": 17412,
+    "utilization.memory": 3
    },
    {
     "index": 1,
@@ -138,7 +140,14 @@
     "pci.bus_id": "00000000:DB:00.0"
    }
   ],
-  "processes": []
+  "processes": [
+   {
+    "gpu_index": 0,
+    "pid": 3412,
+    "process_name": "VLLM::EngineCore",
+    "used_memory": 17412
+   }
+  ]
  },
  "docker": {
   "version": "28.3.3",
@@ -291,7 +300,22 @@
      }
     ],
     "runtime": "nvidia",
-    "logs": "INFO 12-09 07:14:02 [launcher.py:37] Route: /v1/chat/completions, Methods: POST\nINFO:     Application startup complete.\n"
+    "logs": "INFO 12-09 07:14:02 [launcher.py:37] Route: /v1/chat/completions, Methods: POST\nINFO:     Application startup complete.\n",
+    "device_requests": [
+     {
+      "Driver": "",
+      "Count": 0,
+      "DeviceIDs": [
+       "0"
+      ],
+      "Capabilities": [
+       [
+        "gpu"
+       ]
+      ],
+      "Options": {}
+     }
+    ]
    }
   ]
  },

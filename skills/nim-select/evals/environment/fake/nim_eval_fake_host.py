@@ -63,21 +63,31 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
     fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
     the world's route for the same URL, and a "PREFIX*" overlay route every world route under it. A
-    route `file` is made absolute, relative to the file that names it."""
+    route `file` is made absolute, relative to the file that names it. An overlay is applied as a
+    unit: a malformed one changes nothing, so the world stays as it was."""
     def absolute(route: dict, folder: str) -> dict:
-        return dict(route, file=os.path.join(folder, route["file"])) if "file" in route else route
+        return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
 
     merged = {url: absolute(route, base) for url, route in routes.items()}
     for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
         try:
             with open(path, encoding="utf-8") as fh:
                 extra = json.load(fh)["routes"]
+            if not isinstance(extra, dict):
+                raise TypeError("routes must be an object")
+            folder = os.path.dirname(path)
+            staged = {}
             for key, route in extra.items():
-                if key.endswith("*"):
-                    merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
-                merged[key] = absolute(route, os.path.dirname(path))
+                if not isinstance(key, str) or not isinstance(route, dict) or not isinstance(route.get("file", ""), str):
+                    raise TypeError(f"route {key!r} must be an object with a text file")
+                staged[key] = absolute(route, folder)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
+            continue
+        for key in staged:  # a wildcard removes the inherited routes under it, never this overlay's own
+            if key.endswith("*"):
+                merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+        merged.update(staged)
     return merged
 
 
@@ -143,6 +153,7 @@ def install(host: dict) -> None:
     cpus = int(host["cpu"]["count"])
     meminfo_kb = {key: int(value) for key, value in host["meminfo_kb"].items()}
     disk = host["disk"]
+    mounts = [disk, *host.get("other_mounts", [])]  # the root disk first: the fallback
     real_open = io.open
     real_sysconf = os.sysconf
     page_size = real_sysconf("SC_PAGE_SIZE")
@@ -187,7 +198,10 @@ def install(host: dict) -> None:
 
     def disk_usage(path):
         os.stat(path)  # a missing path still raises FileNotFoundError, as shutil does
-        total, free = int(disk["total_bytes"]), int(disk["free_bytes"])
+        full = os.path.realpath(os.fspath(path))  # the mount with the longest target that holds the path, as df picks
+        inside = [m for m in mounts if full == m["target"] or full.startswith(m["target"].rstrip("/") + "/")]
+        mount = max(inside, key=lambda m: len(m["target"]), default=disk)
+        total, free = int(mount["total_bytes"]), int(mount["free_bytes"])
         return shutil._ntuple_diskusage(total, total - free, free)
 
     class Open:
@@ -240,15 +254,20 @@ def install_http(routes: dict[str, dict], base: str) -> None:
             if parts.netloc not in hosts:
                 return real_open(self, fullurl, data) if timeout is None else real_open(self, fullurl, data, timeout)
             plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
-            route = routes.get(url) or routes.get(plain) or routes.get(
+            route = routes.get(url) if url in routes else routes.get(plain) if plain in routes else routes.get(
                 next((key for key in sorted(wildcards, key=len, reverse=True) if plain.startswith(key[:-1])), "")
-            )
+            )  # `in`, not truthiness: an empty route {} is a route (200, null)
+            has_data = data is not None or getattr(fullurl, "data", None) is not None
+            method = fullurl.get_method() if not isinstance(fullurl, str) else ("POST" if has_data else "GET")
+            if method not in ("GET", "HEAD"):  # the world holds read fixtures: never report a write that did not happen
+                msg = b'{"errors":[{"code":"METHOD_NOT_ALLOWED","message":"the eval world serves GET only"}]}'
+                raise urllib.error.HTTPError(url, 405, "HTTP 405", {"Content-Type": "application/json"}, io.BytesIO(msg))
             code, body = 404, b'{"errors":[{"code":"NOT_FOUND","message":"not served by the eval world"}]}'
-            if route and route.get("error"):
+            if route is not None and route.get("error"):
                 error = route["error"]
                 reason = TimeoutError if int(error.get("exit", 7)) == 28 else ConnectionError
                 raise urllib.error.URLError(reason(error.get("message", "unreachable")))
-            if route:
+            if route is not None:
                 code = int(route.get("status", 200))
                 body = _read(os.path.join(base, route["file"])) if "file" in route else route.get("json", "null").encode()
             headers = {"Content-Type": "application/json"}

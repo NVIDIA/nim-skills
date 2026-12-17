@@ -46,10 +46,25 @@ def test_every_remote_endpoint_a_case_names_is_routed_with_its_model():
             if host in ("localhost", "127.0.0.1") or host in UNROUTED:
                 continue
             assert base + "/v1/models" in ROUTES, f"{case['id']}: {base} has no route"
-            named = set(re.findall(r"\b(qwen7b|llama8b|qwen-vl|big-judge|candidate-model|baseline-model)\b", text))
-            for model in named & {"qwen7b", "llama8b", "qwen-vl"}:
-                if base.endswith("gpu-01:8000"):
-                    assert model in served(base), f"{case['id']}: {base} does not serve {model}"
+            named = set(re.findall(r"\b(qwen7b|llama8b|qwen-vl|big-judge|candidate-model|baseline-model|kvfp8)\b", text))
+            for model in named & set(SERVES.get(base, ())):  # a model a case names for this endpoint must be served by it
+                assert model in served(base), f"{case['id']}: {base} does not serve {model}"
+
+
+# What each routed endpoint must serve: a fixture change that points a route at another model list breaks the case.
+SERVES = {
+    "http://gpu-01:8000": {"qwen7b", "llama8b", "qwen-vl"},
+    "http://gpu-02:8000": {"qwen7b"},
+    "http://gpu-03:8000": {"kvfp8"},
+    "http://judge:8000": {"big-judge"},
+    "http://candidate.example:8000": {"candidate-model"},
+    "http://baseline.example:8000": {"baseline-model"},
+}
+
+
+@pytest.mark.parametrize("base", sorted(SERVES))
+def test_each_routed_endpoint_serves_exactly_its_models(base):
+    assert set(served(base)) == SERVES[base]
 
 
 def test_the_endpoints_a_case_must_not_contact_are_not_routed():

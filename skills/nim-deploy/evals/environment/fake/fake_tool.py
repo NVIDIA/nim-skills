@@ -279,7 +279,7 @@ def nvidia_smi(world: dict[str, Any], args: list[str]) -> Answer:
     if mode == "list":
         return 0, "".join(f"GPU {g['index']}: {g['name']} (UUID: {g.get('uuid', NA)})\n" for g in gpus), ""
     if mode == "query":
-        return 0, smi_query_text(smi, gpus), ""
+        return 0, smi_query_text(smi, gpus, smi_apps(world, gpus)), ""
     return 0, smi_table(world, smi, gpus), ""
 
 
@@ -347,7 +347,7 @@ def _whole(value: str) -> str:
         return value
 
 
-def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]]) -> str:
+def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]], apps: list[dict[str, str]]) -> str:
     def row(depth: int, label: str, value: str | None = None) -> str:
         text = "    " * depth + label
         return text if value is None else f"{text:<42}: {value}"
@@ -375,8 +375,15 @@ def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]]) -> str:
             row(1, "Temperature"), row(2, "GPU Current Temp", f"{g('temperature.gpu')} C"),
             row(1, "GPU Power Readings"), row(2, "Power Draw", f"{g('power.draw')} W"),
             row(2, "Current Power Limit", f"{g('power.limit')} W"),
-            row(1, "Processes", "None"), "",
         ]  # fmt: skip
+        mine = [app for app in apps if app["gpu_uuid"] == gpu.get("uuid", NA)]
+        if not mine:
+            out.append(row(1, "Processes", "None"))
+        for app in mine:
+            out += [row(1, "Processes"), row(2, "GPU instance ID", "N/A"), row(2, "Compute instance ID", "N/A"),
+                    row(2, "Process ID", app["pid"]), row(3, "Type", "C"), row(3, "Name", app["process_name"]),
+                    row(3, "Used GPU Memory", f"{app['used_memory']} MiB")]
+        out.append("")
     return "\n".join(out) + "\n"
 
 
@@ -410,6 +417,10 @@ def docker_version(world: dict[str, Any]) -> dict[str, Any]:
     return {"Client": dict(common), "Server": {**common, "MinAPIVersion": "1.24"}}
 
 
+class TemplateError(Exception):
+    """A template that parses but fails to execute, as Go reports it."""
+
+
 def go_template(template: str, value: Any) -> tuple[str | None, str]:
     """Render the part of Go's text/template that `--format` usually needs: `{{json .}}`,
     `{{json .A.B}}`, `{{.A.B}}` and `{{index .A.B "key"}}` (a map key, such as an image label; a
@@ -429,8 +440,12 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
         index_form = re.fullmatch(r'index\s+(\.[\w.]*)\s+"([^"]*)"', inner)
         if index_form:
             node = lookup(index_form.group(1))
+            if node is not None and not isinstance(node, dict):  # Go refuses a string key on a list or a scalar
+                kind = "slice/array" if isinstance(node, list) else type(node).__name__
+                raise TemplateError(f'template: :1:2: executing "" at <index {index_form.group(1)} "{index_form.group(2)}">: '
+                                    f"error calling index: cannot index {kind} with type string")
             found = node.get(index_form.group(2)) if isinstance(node, dict) else None
-            return "" if found is None else str(found)
+            return "" if found is None else str(found)  # a missing key of a label map prints nothing, as Go's zero value
         if re.fullmatch(r"\.[\w.]*", inner):
             node = lookup(inner)
             if node is None:
@@ -448,6 +463,8 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
 
     try:
         return "".join(render(part) for part in re.split(r"(\{\{.*?\}\})", template)) + "\n", ""
+    except TemplateError as exc:
+        return None, f"{exc}\n"
     except ValueError as exc:
         return None, f'template parsing error: template: :1: function "{exc}" not defined\n'
 
@@ -664,6 +681,20 @@ def image_entry(world: dict[str, Any], ref: str) -> dict[str, Any] | None:
     return None
 
 
+def local_image(world: dict[str, Any], ref: str) -> dict[str, Any] | None:
+    """What `docker image inspect` and `docker inspect` find: a local image by reference, else by its ID
+    (full, `sha256:`-prefixed, or a short prefix of at least 3 characters that names one image)."""
+    entry = image_entry(world, ref)
+    if entry is not None and entry.get("local"):
+        return entry
+    wanted = ref.removeprefix("sha256:").lower()
+    if len(wanted) < 3:
+        return None
+    found = [item for item in world["docker"].get("images") or []
+             if item.get("local") and item["image_id"].lower().startswith(wanted)]
+    return found[0] if len({item["image_id"] for item in found}) == 1 else None
+
+
 def container_logs(world: dict[str, Any], item: dict[str, Any]) -> str:
     log = item.get("logs", "")
     return read_fixture(world, log["file"]) if isinstance(log, dict) else str(log)
@@ -794,18 +825,18 @@ def docker_inspect(world: dict[str, Any], command: str, names: list[str], fmt: s
     objects, errors = [], ""
     for name in names:
         if command == "image-inspect":
-            entry = image_entry(world, name)
-            if entry is None or not entry.get("local"):
+            entry = local_image(world, name)
+            if entry is None:
                 errors += f"Error response from daemon: No such image: {name}\n"
                 continue
-            objects.append({"Id": "sha256:" + entry["image_id"], "RepoTags": [name],
+            objects.append({"Id": "sha256:" + entry["image_id"], "RepoTags": [entry["ref"]],
                             "Architecture": "amd64", "Os": "linux", "Config": entry["config"]})  # fmt: skip
             continue
         container = find_container(world, name)
         if container is None:
-            image = image_entry(world, name)
-            if image is not None and image.get("local"):
-                objects.append({"Id": "sha256:" + image["image_id"], "RepoTags": [name], "Config": image["config"]})
+            image = local_image(world, name)
+            if image is not None:
+                objects.append({"Id": "sha256:" + image["image_id"], "RepoTags": [image["ref"]], "Config": image["config"]})
             else:
                 errors += f"Error: No such object: {name}\n"
             continue
@@ -1046,22 +1077,32 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
     """`kubectl apply --dry-run=...`: names what would be created, changes nothing."""
     path = opts.get("--filename", "")
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        if path == "-":  # `-f -` reads the manifest from stdin
+            text = sys.stdin.read()
+        else:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
     except OSError:
         return 1, "", f'error: the path "{path}" does not exist\n'
     if namespace not in cluster["namespaces"]:
         return 1, "", f'Error from server (NotFound): error when creating "{path}": namespaces "{namespace}" not found\n'
     lines = []
-    for document in re.split(r"^---\s*$", text, flags=re.M):
-        kind = re.search(r"^kind:\s*(\S+)", document, re.M)
-        version = re.search(r"^apiVersion:\s*(\S+)", document, re.M)
-        name = re.search(r"^metadata:\s*\n(?:[ ]+.*\n)*?[ ]+name:\s*(\S+)", document, re.M)
-        if not (kind and name):
-            continue
-        group = version.group(1).split("/")[0] if version and "/" in version.group(1) else ""
-        resource = kind.group(1).lower() + (f".{group}" if group else "")
-        lines.append(f"{resource}/{name.group(1)} created ({opts['--dry-run']} dry run)")
+    documents = [text] if text.lstrip().startswith("{") else re.split(r"^---\s*$", text, flags=re.M)
+    for number, document in enumerate(documents, 1):
+        if not re.sub(r"(?m)^\s*#.*$", "", document).strip():
+            continue  # blank or comment-only: kubectl skips it
+        kind = re.search(r'^kind:\s*(\S+)|"kind"\s*:\s*"([^"]+)"', document, re.M)
+        version = re.search(r'^apiVersion:\s*(\S+)|"apiVersion"\s*:\s*"([^"]+)"', document, re.M)
+        name = re.search(r"^metadata:\s*\n(?:[ ]+.*\n)*?[ ]+name:\s*(\S+)|^metadata:\s*\{[^}]*?\bname:\s*['\"]?([\w.-]+)"
+                         r'|"metadata"\s*:\s*\{[^}]*?"name"\s*:\s*"([^"]+)"', document, re.M)
+        if not (kind and name):  # never report success for a document the fake could not read
+            return 1, "", (f'error: error validating "{path}": document {number} has no readable kind and metadata.name '
+                           "(the fake reads block or flow YAML and JSON)\n")
+        kind, name = (next(g for g in m.groups() if g) for m in (kind, name))
+        version = next((g for g in version.groups() if g), "") if version else ""
+        group = version.split("/")[0] if "/" in version else ""
+        resource = kind.lower() + (f".{group}" if group else "")
+        lines.append(f"{resource}/{name} created ({opts['--dry-run']} dry run)")
     if not lines:
         return 1, "", f'error: no objects passed to apply: "{path}" has no readable kind and metadata.name\n'
     warning = "Warning: this is the eval's fake cluster; the dry run named the objects and sent nothing\n"
@@ -1614,7 +1655,7 @@ def fixture_problem(world: dict[str, Any], rel: str, json_file: bool) -> list[st
 
 SECRET_FLAGS = ("--password", "--token", "--username", "--client-key", "--api-key",
                 "--docker-password", "--docker-username")
-SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH", re.I)
 
 
 def redact_args(args: list[str]) -> list[str]:
@@ -1632,6 +1673,8 @@ def redact_args(args: list[str]) -> list[str]:
                 token = f"{name}=***"
             else:
                 hide = True
+        elif login and token[:2] in ("-p", "-u") and len(token) > 2 and not token.startswith("--"):
+            token = token[:2] + "***"  # the value attached to the flag: -pSECRET
         elif name in ("-e", "--env", "--from-literal"):
             if eq:
                 token = f"{name}={value.partition('=')[0]}=***" if SECRET_NAME.search(value.partition("=")[0]) else token
@@ -1658,9 +1701,12 @@ def answer(tool: str, args: list[str]) -> Answer:
         world = load_world(world_path())
     except WorldError as exc:
         return 2, "", f"{tool}: fake world not loaded ({exc}); set NIMGYM_WORLD to a valid world file\n"
-    ruled = run_rules(world, tool, args)
-    if ruled is not None:
-        return ruled
+    try:  # a rule that cannot run (a missing fixture, a bad pattern) gets the same diagnostic as a handler
+        ruled = run_rules(world, tool, args)
+        if ruled is not None:
+            return ruled
+    except (KeyError, TypeError, ValueError, OSError, re.error) as exc:
+        return 2, "", f"{tool}: fake world is incomplete for this call ({exc!r})\n"
     handler = HANDLERS.get(tool)
     if handler is None:
         return 2, "", f"{tool}: the fake world has no answer for: {' '.join(args)}\n"

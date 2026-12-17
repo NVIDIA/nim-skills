@@ -58,29 +58,41 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
     fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
     the world's route for the same URL, and a "PREFIX*" overlay route every world route under it. A
-    route `file` is made absolute, relative to the file that names it."""
+    route `file` is made absolute, relative to the file that names it. An overlay is applied as a
+    unit: a malformed one changes nothing, so the world stays as it was."""
     def absolute(route: dict, folder: str) -> dict:
-        return dict(route, file=os.path.join(folder, route["file"])) if "file" in route else route
+        return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
 
     merged = {url: absolute(route, base) for url, route in routes.items()}
     for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
         try:
             with open(path, encoding="utf-8") as fh:
                 extra = json.load(fh)["routes"]
+            if not isinstance(extra, dict):
+                raise TypeError("routes must be an object")
+            folder = os.path.dirname(path)
+            staged = {}
             for key, route in extra.items():
-                if key.endswith("*"):
-                    merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
-                merged[key] = absolute(route, os.path.dirname(path))
+                if not isinstance(key, str) or not isinstance(route, dict) or not isinstance(route.get("file", ""), str):
+                    raise TypeError(f"route {key!r} must be an object with a text file")
+                staged[key] = absolute(route, folder)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
+            continue
+        for key in staged:  # a wildcard removes the inherited routes under it, never this overlay's own
+            if key.endswith("*"):
+                merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+        merged.update(staged)
     return merged
 
 
 def find_route(routes: dict[str, dict], url: str) -> dict | None:
     parts = urllib.parse.urlsplit(url)
     plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
-    if url in routes or plain in routes:
-        return routes.get(url) or routes[plain]
+    if url in routes:  # `in`, not truthiness: an empty route {} is a route (200, null)
+        return routes[url]
+    if plain in routes:
+        return routes[plain]
     prefixes = sorted((key for key in routes if key.endswith("*")), key=len, reverse=True)
     key = next((key for key in prefixes if plain.startswith(key[:-1])), None)
     return routes[key] if key else None
@@ -231,8 +243,14 @@ def main(argv: list[str]) -> int:
     real, args = argv[0], argv[1:]
     routes, base = load_routes()
     opts = parse(args) if routes else None
-    if opts and opts["urls"] and all(find_route(routes, url) for url in opts["urls"]):
-        return serve(opts, routes, base)
+    if opts and opts["urls"]:
+        served = [find_route(routes, url) is not None for url in opts["urls"]]
+        if all(served):
+            return serve(opts, routes, base)
+        if any(served):  # never hand a URL the world serves to the real network
+            sys.stderr.write("curl: (2) eval world: one call mixes URLs the world serves with URLs it does not; "
+                             "call curl once for each\n")
+            return 2
     os.execv(real, [real, *args])
     return 127  # not reached
 

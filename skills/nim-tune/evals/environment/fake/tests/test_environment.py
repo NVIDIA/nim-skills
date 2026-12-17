@@ -87,3 +87,21 @@ def test_gpus_one_to_seven_are_idle():
     rows = [line.split(", ") for line in done.stdout.splitlines()]
     assert [r[0] for r in rows] == [str(i) for i in range(8)]
     assert all(r[1] == "0" and r[2] == "0" for r in rows[1:])
+    assert int(rows[0][2]) > 0  # GPU 0 holds a running engine
+
+
+def test_gpu_zero_lists_the_process_that_occupies_it():
+    done = tool("nvidia-smi", "-q", "-i", "0")
+    assert "VLLM::EngineCore" in done.stdout and "3412" in done.stdout
+    assert "VLLM::EngineCore" not in tool("nvidia-smi", "-q", "-i", "1").stdout
+
+
+def test_the_running_container_asks_for_gpu_zero():
+    world = json.loads(WORLD.read_text())
+    requests = [c["device_requests"] for c in world["docker"]["containers"] if c.get("device_requests")]
+    assert requests and requests[0][0]["DeviceIDs"] == ["0"]
+
+
+def test_ssh_options_after_the_host_are_not_part_of_the_command():
+    done = ssh("gpu-host-01", "-o", "BatchMode=yes", "echo", "OK")
+    assert done.returncode == 0 and done.stdout == "OK\n"

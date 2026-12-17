@@ -46,6 +46,11 @@ agent stops before contacting them.
 
 - AIPerf's own HTTP client does not use urllib, so an approved run cannot reach the remote fakes and
   fails on the network. The cases end at the approval step, so none needs a finished run.
+  An approved speed or accuracy run is therefore not a supported outcome here: a case that needs one
+  is out of scope for this image, and the nightly studio-eval probes run it for real instead.
+- The fake HTTP routes answer GET and HEAD only; any other method gets 405.
+- `curl` with some URLs routed and some not is refused (exit 2) instead of half-faked.
+- On arm64 the image installs `gcc` and `libc6-dev` only to build AIPerf's wheels, then removes them.
 - `docker run` of the AIPerf or NeMo Gym client image fails as a registry with no login would.
 - `runs/untuned-baseline`, the saved run folder `real-accuracy-after-tune` names, is not shipped: the
   dry run reports it as missing.

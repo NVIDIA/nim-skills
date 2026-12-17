@@ -34,8 +34,20 @@ RUN set -eu; \
 # `aiperf --version` and the keyed launcher's imports pass as on a real client host. It cannot reach
 # the fake remote endpoints with its own HTTP client, so no load test runs; the cases stop at the
 # approval step.
-RUN python3 -m pip install --no-cache-dir aiperf==0.13.0 \
-    && aiperf --version 2>&1 | grep -q '0\.13\.0'
+# On arm64 AIPerf's `crick` dependency has no wheel and builds from source, so a C compiler is
+# installed for the install and removed again. The x86-64 path installs the wheel as before.
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$arch" = arm64 ]; then \
+      apt-get -o Acquire::Retries=3 update; \
+      apt-get -o Acquire::Retries=3 install -y --no-install-recommends gcc libc6-dev; \
+    fi; \
+    python3 -m pip install --no-cache-dir aiperf==0.13.0; \
+    if [ "$arch" = arm64 ]; then \
+      apt-get purge -y --auto-remove gcc libc6-dev; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    aiperf --version 2>&1 | grep -q '0\.13\.0'
 
 # A fake 8x H100 NVL client host for the agent evals: a Docker daemon that runs one NIM container, a
 # fake NIM endpoint on localhost port 8000, and the remote endpoints the cases name (gpu-01, gpu-02,

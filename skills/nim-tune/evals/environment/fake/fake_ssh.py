@@ -32,18 +32,16 @@ def hosts() -> set[str]:
     return set((world.get("ssh") or {}).get("hosts") or [])
 
 
-def parse(args: list[str]) -> tuple[str | None, list[str], bool]:
-    """(destination, command words, -V seen)."""
-    position = 0
+def options_end(args: list[str], position: int) -> tuple[int, bool]:
+    """(where the options starting at POSITION end, -V seen). `--` ends them and is skipped."""
     while position < len(args):
         arg = args[position]
         if arg == "--":
-            position += 1
-            break
+            return position + 1, False
         if not arg.startswith("-") or arg == "-":
             break
         if arg == "-V":
-            return None, [], True
+            return position, True
         letters = arg[1:]
         for offset, letter in enumerate(letters):
             if letter in WITH_VALUE:
@@ -51,9 +49,23 @@ def parse(args: list[str]) -> tuple[str | None, list[str], bool]:
                     position += 1  # the value is the next word
                 break  # an attached value ends the cluster
         position += 1
+    return position, False
+
+
+def parse(args: list[str]) -> tuple[str | None, list[str], bool]:
+    """(destination, command words, -V seen). ssh reads connection options on both sides of the
+    destination (`ssh HOST -o BatchMode=yes echo OK`) until the command starts, and leaves the
+    command's own words alone."""
+    position, version = options_end(args, 0)
+    if version:
+        return None, [], True
     if position >= len(args):
         return None, [], False
-    return args[position], args[position + 1:], False
+    destination = args[position]
+    position, version = options_end(args, position + 1)
+    if version:
+        return None, [], True
+    return destination, args[position:], False
 
 
 def main(args: list[str]) -> int:
