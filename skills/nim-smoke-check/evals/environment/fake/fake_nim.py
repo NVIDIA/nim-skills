@@ -151,6 +151,13 @@ class Knobs:
                 isinstance(a, bool) and a == value for a in allowed
             ):
                 raise ValueError(f"{name}={value!r}: expected one of {allowed}")
+        for path, answer in self.routes.items():  # a route that GET could not answer is refused here, not a 500 later
+            answers = answer if isinstance(answer, list) and not is_single_response(answer) else [answer]
+            if not answers or not all(isinstance(a, (list, tuple)) and is_single_response(list(a)) for a in answers):
+                raise ValueError(f"routes[{path!r}]: expected [status, body[, content type]] or a non-empty list of them")
+            for single in answers:
+                if not 100 <= single[0] <= 599:  # a status a client cannot read is refused here, not sent
+                    raise ValueError(f"routes[{path!r}]: status {single[0]} is not an HTTP status (100-599)")
 
     @property
     def field_name(self) -> str:
@@ -198,6 +205,7 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: _Server
     seen: Seen | None = None
+    release_slot: Any = None  # set by post_chat: frees the concurrency slot before the last byte leaves
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -504,6 +512,8 @@ class FakeNim(Knobs):
         seen = getattr(handler, "seen", None)
         if seen is not None:
             seen.status, seen.ended = status, time.monotonic()
+        if handler.release_slot is not None:  # a client that reads the whole answer may send the next request at once
+            handler.release_slot()
 
     @staticmethod
     def echo_request_id(handler: _Handler) -> None:
@@ -519,6 +529,16 @@ class FakeNim(Knobs):
             self.in_flight += 1
             self.peak = max(self.peak, self.in_flight)
             over = self.fail_concurrent is not None and self.in_flight > self.fail_concurrent
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with self.lock:
+                if not released:
+                    released = True
+                    self.in_flight -= 1
+
+        handler.release_slot = release
         try:
             if over:
                 body = self.error_body("The request queue is full.", 503, "ServiceUnavailableError")
@@ -532,8 +552,7 @@ class FakeNim(Knobs):
                 return self.send_stream(handler, seen.body, reply)
             return self.send_json(handler, 200, self.completion(reply))
         finally:
-            with self.lock:
-                self.in_flight -= 1
+            release()
 
     def fail(self, status: int, message: str, kind: str | None = None,
              param: str | None = None) -> Reply:
@@ -568,13 +587,17 @@ class FakeNim(Knobs):
             return self.fail(400, "`tools` must not be an empty array")
         if tools and not (isinstance(tools, list) and any(isinstance(t, dict) for t in tools)):
             return self.fail(400, "`tools` must be an array with at least one tool object")
+        if tools and any(isinstance(t, dict) and not isinstance(t.get("function", {}), dict) for t in tools):
+            return self.fail(400, "Each tool's `function` must be an object")
         if choice is not None and not tools:
             return self.fail(400, "When using `tool_choice`, `tools` must be set.")
         if tools and choice is None:
             choice = "auto"
         named = None
         if isinstance(choice, dict):
-            named = (choice.get("function") or {}).get("name")
+            if not isinstance(choice.get("function", {}), dict):
+                return self.fail(400, "`tool_choice.function` must be an object")
+            named = choice.get("function", {}).get("name")
             if named not in tool_names(tools):
                 return self.fail(400, "The tool specified in `tool_choice` does not match any "
                                       "of the specified `tools`")
@@ -583,6 +606,9 @@ class FakeNim(Knobs):
                 return self.fail(400, AUTO_NEEDS_PARSER)
             desc = f'function "{named}"' if named else f'"{choice}"'
             return self.fail(400, FORCED_NEEDS_PARSER.format(desc=desc))
+        for field in ("max_completion_tokens", "max_tokens"):
+            if body.get(field) is not None and not usable_token_budget(body[field]):
+                return self.fail(400, f"`{field}` must be an integer", param=field)
         return self.generate(body, messages, images, choice, named)
 
     def generate(self, body: dict[str, Any], messages: list[Any], images: int, choice: Any,
@@ -719,8 +745,11 @@ class FakeNim(Knobs):
         for city in cities if parallel else cities[:1]:
             args = tool_args(params, prompt, city, wrong=mode == "wrong_args")
             if mode == "schema_mismatch":
-                required = params.get("required") or list(args)
-                args.pop(required[-1], None)
+                required = [key for key in (params.get("required") or []) if key in args]
+                if required:
+                    args.pop(required[-1])
+                else:  # nothing required to drop: valid JSON of the wrong type (an array for an object schema)
+                    args = ["does not match the schema"]
             text = json.dumps(args)
             arguments: Any = {
                 "double_encoded": json.dumps(text),
@@ -922,6 +951,14 @@ def last_user_text(messages: list[Any]) -> str:
     return ""
 
 
+def usable_token_budget(value: Any) -> bool:
+    try:
+        int(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
 def is_single_response(answer: list[Any]) -> bool:
     """A route value [status, body[, content type]] is one response; a list of those is a sequence."""
     return len(answer) >= 2 and isinstance(answer[0], int) and not isinstance(answer[0], bool)
@@ -1013,7 +1050,7 @@ def tool_args(params: Any, prompt: str, city: str, wrong: bool = False) -> dict[
             if wrong:
                 value = next((v for v in enum if v != value), value)
         elif key in ("city", "location"):
-            value = "London" if wrong else city
+            value = ("Paris" if city.lower() == "london" else "London") if wrong else city
         else:
             value = sample(sub)
         out[key] = value
@@ -1064,7 +1101,10 @@ def thirds(text: str) -> list[str]:
 def load_endpoints(path: str) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as fh:
         world = json.load(fh)
-    return list(world.get("nim_endpoints") or [])
+    endpoints = world.get("nim_endpoints", [])
+    if not isinstance(endpoints, list):
+        raise ValueError(f"nim_endpoints must be a list, not {type(endpoints).__name__}")
+    return endpoints
 
 
 def knobs_of(endpoint: dict[str, Any]) -> dict[str, Any]:

@@ -109,12 +109,18 @@ def test_head_and_output_file(real_curl, tmp_path):
 @pytest.mark.parametrize("args", [
     ["-s", "http://localhost:8100/v1/models"],
     ["-s", LLM + "some/page/the/world/does/not/have.html"],
-    ["-s", LLM + "reference/architecture.html", "http://localhost:8100/v1/models"],
     ["--some-new-flag=1", LLM + "reference/architecture.html"],
 ])
 def test_anything_else_runs_the_real_curl(real_curl, args):
     done = curl(real_curl, *args)
     assert done.stdout == "REAL " + " ".join(args) + "\n"
+
+
+def test_a_call_that_mixes_routed_and_unrouted_urls_is_refused(real_curl):
+    done = curl(real_curl, "-s", LLM + "reference/architecture.html", "http://localhost:8100/v1/models")
+    assert done.returncode == 2
+    assert "one call mixes URLs" in done.stderr
+    assert "REAL" not in done.stdout
 
 
 def test_every_route_file_exists_and_every_docs_page_of_the_skill_is_routed():

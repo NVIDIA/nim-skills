@@ -40,6 +40,14 @@ COPY fake/fake_tool.py fake/fake_nim.py fake/fake_curl.py fake/nim_eval_fake_hos
 COPY fake/fixtures/ /opt/nim-eval-fake/fixtures/
 ENV NIMGYM_WORLD=/opt/nim-eval-fake/world.json
 
+# The agent's own web fetch tool would read the real docs.nvidia.com, past the snapshots and a
+# case's http overlay. Claude Code reads managed settings from this path whatever the project or
+# user settings say, so its WebFetch is refused for that host and the agent uses curl or Python.
+RUN mkdir -p /etc/claude-code \
+    && printf '%s\n' '{"permissions": {"deny": ["WebFetch(domain:docs.nvidia.com)"]}}' \
+      > /etc/claude-code/managed-settings.json \
+    && python3 -I -m json.tool /etc/claude-code/managed-settings.json > /dev/null
+
 # Fail the build on a broken world: bad regex, missing fixture, inconsistent host facts, bad knobs.
 RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.json \
     && python3 -I /opt/nim-eval-fake/fake_nim.py --check /opt/nim-eval-fake/world.json

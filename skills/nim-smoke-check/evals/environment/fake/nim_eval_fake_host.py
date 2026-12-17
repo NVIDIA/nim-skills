@@ -14,7 +14,9 @@ reported on stderr. It patches, from the world's `host` block:
 - open() / io.open() of /proc/meminfo for reading: a meminfo built from host.meminfo_kb
 - shutil.disk_usage(path) of an existing path: host.disk
 - urllib.request (the skill's catalog and Harbor reads): a GET to a host named in the world's `http`
-  block answers from that block, a path it does not list answers 404; other hosts are untouched
+  block, or in a case's http overlay (see overlay_routes), answers from it, a path it does not list
+  answers 404; a route with `error` raises URLError, as an unreachable host does; other hosts are
+  untouched
 
 A world with `nim_endpoints` also gets its fake NIM servers (fake_nim.py) started in the
 background the first time any Python process starts and finds a port closed. The curl
@@ -26,12 +28,14 @@ left alone; see README.md for the accepted leaks.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import sys
 
 DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
 MEMINFO = "/proc/meminfo"
+OVERLAY_GLOB = "/workspace/input/fixtures/*/eval-http-overlay.json"
 
 
 def _load_world() -> dict | None:
@@ -53,6 +57,64 @@ def _load_world() -> dict | None:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         sys.stderr.write(f"nim_eval_fake_host: fake world not loaded from {path}: {exc!r}\n")
         return None
+
+
+def whole_number(key: str, what: str, value: object) -> int:
+    """int(VALUE), or ValueError: JSON can decode 1e999 to infinity, and int() of that raises OverflowError."""
+    try:
+        return int(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"route {key!r}: {what} {value!r} is not a whole number") from exc
+
+
+def check_route(key: object, route: object) -> None:
+    """Raise TypeError or ValueError for a route the shims could not answer from: each field they read is checked."""
+    if not isinstance(key, str) or not isinstance(route, dict):
+        raise TypeError(f"route {key!r} must be an object")
+    for field in ("file", "json", "content_type"):
+        if not isinstance(route.get(field, ""), str):
+            raise TypeError(f"route {key!r}: {field} must be text")
+    status = route.get("status", 200)
+    if isinstance(status, bool) or not 100 <= whole_number(key, "status", status) <= 599:
+        raise ValueError(f"route {key!r}: status {status!r} is not an HTTP status")
+    error = route.get("error")
+    if error:
+        if not isinstance(error, dict):
+            raise TypeError(f"route {key!r}: error must be an object")
+        whole_number(key, "error exit", error.get("exit", 7))
+        if not isinstance(error.get("message", ""), str):
+            raise TypeError(f"route {key!r}: error message must be text")
+
+
+def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
+    """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
+    fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
+    the world's route for the same URL, and a "PREFIX*" overlay route every world route under it. A
+    route `file` is made absolute, relative to the file that names it. An overlay is applied as a
+    unit: a malformed one changes nothing, so the world stays as it was."""
+    def absolute(route: dict, folder: str) -> dict:
+        return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
+
+    merged = {url: absolute(route, base) for url, route in routes.items()}
+    for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                extra = json.load(fh)["routes"]
+            if not isinstance(extra, dict):
+                raise TypeError("routes must be an object")
+            folder = os.path.dirname(path)
+            staged = {}
+            for key, route in extra.items():
+                check_route(key, route)  # every route is read before any is applied: all or nothing
+                staged[key] = absolute(route, folder)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
+            continue
+        for key in staged:  # a wildcard removes the inherited routes under it, never this overlay's own
+            if key.endswith("*"):
+                merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+        merged.update(staged)
+    return merged
 
 
 def ensure_endpoints(world: dict) -> None:
@@ -117,6 +179,7 @@ def install(host: dict) -> None:
     cpus = int(host["cpu"]["count"])
     meminfo_kb = {key: int(value) for key, value in host["meminfo_kb"].items()}
     disk = host["disk"]
+    mounts = [disk, *host.get("other_mounts", [])]  # the root disk first: the fallback
     real_open = io.open
     real_sysconf = os.sysconf
     page_size = real_sysconf("SC_PAGE_SIZE")
@@ -161,7 +224,10 @@ def install(host: dict) -> None:
 
     def disk_usage(path):
         os.stat(path)  # a missing path still raises FileNotFoundError, as shutil does
-        total, free = int(disk["total_bytes"]), int(disk["free_bytes"])
+        full = os.path.realpath(os.fsdecode(os.fspath(path)))  # the mount with the longest target that holds the path, as df picks
+        inside = [m for m in mounts if full == m["target"] or full.startswith(m["target"].rstrip("/") + "/")]
+        mount = max(inside, key=lambda m: len(m["target"]), default=disk)
+        total, free = int(mount["total_bytes"]), int(mount["free_bytes"])
         return shutil._ntuple_diskusage(total, total - free, free)
 
     class Open:
@@ -214,11 +280,21 @@ def install_http(routes: dict[str, dict], base: str) -> None:
             if parts.netloc not in hosts:
                 return real_open(self, fullurl, data) if timeout is None else real_open(self, fullurl, data, timeout)
             plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
-            route = routes.get(url) or routes.get(plain) or routes.get(
+            route = routes.get(url) if url in routes else routes.get(plain) if plain in routes else routes.get(
                 next((key for key in sorted(wildcards, key=len, reverse=True) if plain.startswith(key[:-1])), "")
-            )
+            )  # `in`, not truthiness: an empty route {} is a route (200, null)
+            has_data = data is not None or getattr(fullurl, "data", None) is not None
+            explicit = None if isinstance(fullurl, str) else getattr(fullurl, "method", None)
+            method = explicit or ("POST" if has_data else "GET")  # the real opener applies `data` before it reads the method
+            if method not in ("GET", "HEAD"):  # the world holds read fixtures: never report a write that did not happen
+                msg = b'{"errors":[{"code":"METHOD_NOT_ALLOWED","message":"the eval world serves GET only"}]}'
+                raise urllib.error.HTTPError(url, 405, "HTTP 405", {"Content-Type": "application/json"}, io.BytesIO(msg))
             code, body = 404, b'{"errors":[{"code":"NOT_FOUND","message":"not served by the eval world"}]}'
-            if route:
+            if route is not None and route.get("error"):
+                error = route["error"]
+                reason = TimeoutError if int(error.get("exit", 7)) == 28 else ConnectionError
+                raise urllib.error.URLError(reason(error.get("message", "unreachable")))
+            if route is not None:
                 code = int(route.get("status", 200))
                 body = _read(os.path.join(base, route["file"])) if "file" in route else route.get("json", "null").encode()
             headers = {"Content-Type": "application/json"}
@@ -262,8 +338,9 @@ _world = _load_world()
 if _world:
     try:
         install(_world["host"])
-        if _world.get("http"):
-            install_http(_world["http"]["routes"], os.path.dirname(_world["_path"]))
+        _routes = overlay_routes((_world.get("http") or {}).get("routes") or {}, os.path.dirname(_world["_path"]))
+        if _routes:
+            install_http(_routes, os.path.dirname(_world["_path"]))
         ensure_endpoints(_world)
     except (KeyError, TypeError, ValueError) as _exc:
         sys.stderr.write(f"nim_eval_fake_host: world host block incomplete: {_exc!r}\n")

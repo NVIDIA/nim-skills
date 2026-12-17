@@ -1,0 +1,20 @@
+{
+ "object": "list",
+ "data": [
+  {
+   "id": "qwen7b",
+   "object": "model",
+   "owned_by": "system"
+  },
+  {
+   "id": "llama8b",
+   "object": "model",
+   "owned_by": "system"
+  },
+  {
+   "id": "qwen-vl",
+   "object": "model",
+   "owned_by": "system"
+  }
+ ]
+}
