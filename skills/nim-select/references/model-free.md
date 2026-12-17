@@ -56,8 +56,8 @@ Credentials are names, never values: a public `hf://` model and a local folder n
 repository lists `HF_TOKEN`; `ngc://` lists `NGC_API_KEY`; `s3://`, `gs://` and `modelscope://` list the
 variables the NIM reads, which nim-deploy does not pass. This skill sends and reads no token, and the
 user never pastes one in chat: they export it in the shell that runs nim-deploy. A token pasted in chat
-is exposed: do not use or repeat it, and tell the user to revoke it on Hugging Face and export a new one
-in that shell.
+is exposed: do not use or repeat it, and tell the user to revoke it with the service that issued it
+(Hugging Face for `HF_TOKEN`, NGC for `NGC_API_KEY`) and export a new one in that shell.
 
 ## What to say
 Numbers are copied from the script's output, never computed.
