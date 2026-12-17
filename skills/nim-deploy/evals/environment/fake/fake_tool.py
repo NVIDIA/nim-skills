@@ -1083,12 +1083,55 @@ def kubectl(world: dict[str, Any], args: list[str]) -> Answer:
     return 1, "", f'error: unknown command "{command}" for "kubectl"\n'
 
 
+def yaml_scalar(text: str) -> str | None:
+    """The value of a one-line YAML scalar: quotes removed, a trailing ` # comment` dropped; None when empty."""
+    text = text.strip()
+    if text[:1] in ("'", '"'):
+        end = text.find(text[0], 1)
+        return text[1:end] if end > 0 else None
+    return re.split(r"\s+#", text, maxsplit=1)[0].strip() or None
+
+
+def flow_name(text: str, start: int) -> str | None:
+    """The `name` entry at the top level of the flow mapping whose body starts at TEXT[START] (just after its `{`)."""
+    entries, depth, quote, begin = [], 1, "", start
+    for index in range(start, len(text)):
+        char = text[index]
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in ("'", '"'):
+            quote = char
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                entries.append(text[begin:index])
+                break
+        elif char == "," and depth == 1:
+            entries.append(text[begin:index])
+            begin = index + 1
+    for entry in entries:
+        key, _, value = entry.partition(":")
+        if key.strip().strip("'\"") == "name":
+            return yaml_scalar(value)
+    return None
+
+
 def metadata_name(document: str) -> str | None:
-    """metadata.name of a block YAML, flow YAML or JSON manifest; a nested label called `name` does not count."""
-    flow = re.search(r"^metadata:\s*\{[^}]*?\bname:\s*['\"]?([\w.-]+)|\"metadata\"\s*:\s*\{[^}]*?\"name\"\s*:\s*\"([^\"]+)\"",
-                     document, re.M)
+    """metadata.name of a block YAML, flow YAML or JSON manifest. Only the direct `name` counts: a label called
+    `name`, nested in `labels`, never does."""
+    if document.lstrip().startswith("{"):
+        try:
+            data = json.loads(document)
+        except ValueError:
+            return None
+        metadata = data.get("metadata") if isinstance(data, dict) else None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        return name if isinstance(name, str) and name else None
+    flow = re.search(r"^metadata:[ \t]*\{", document, re.M)
     if flow:
-        return next(g for g in flow.groups() if g)
+        return flow_name(document, flow.end())
     lines = document.splitlines()
     for start, line in enumerate(lines):
         if not re.fullmatch(r"metadata:\s*", line):
@@ -1101,9 +1144,9 @@ def metadata_name(document: str) -> str | None:
             if indent == 0:
                 break
             child_indent = indent if child_indent is None else child_indent
-            found = re.fullmatch(r"\s*name:\s*(\S+)\s*", child) if indent == child_indent else None
+            found = re.fullmatch(r"\s*name:\s*(.*)", child) if indent == child_indent else None
             if found:
-                return found.group(1)
+                return yaml_scalar(found.group(1))
         return None
     return None
 

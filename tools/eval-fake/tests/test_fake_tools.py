@@ -110,6 +110,31 @@ def test_dry_run_never_reports_success_for_a_document_it_cannot_read(monkeypatch
     assert code == 1 and out == "" and "document 2" in err
 
 
+@pytest.mark.parametrize("metadata,name", [
+    ('metadata: {"labels":{"name":"label"},"name":"real"}', "real"),     # flow YAML, nested label first
+    ("metadata: {labels: {name: label}, name: real}", "real"),
+    ("metadata: {name: 'quoted, with comma', labels: {a: b}}", "quoted, with comma"),
+    ("metadata:\n  name: 'demo'", "demo"),                                # quotes are not part of the name
+    ('metadata:\n  name: "demo" # note', "demo"),
+    ("metadata:\n  name: demo # note", "demo"),
+])
+def test_dry_run_reads_the_direct_name_as_a_plain_scalar(monkeypatch, metadata, name):
+    code, out, _ = dry_run(f"apiVersion: v1\nkind: ConfigMap\n{metadata}\n", monkeypatch)
+    assert code == 0 and out == f"configmap/{name} created (server dry run)\n"
+
+
+@pytest.mark.parametrize("metadata", ["metadata: {labels: {name: label}}", 'metadata: {"labels":{"name":"label"}}', "metadata:\n  labels:\n    name: label"])
+def test_dry_run_rejects_a_manifest_whose_only_name_is_a_nested_label(monkeypatch, metadata):
+    assert dry_run(f"apiVersion: v1\nkind: ConfigMap\n{metadata}\n", monkeypatch)[0] == 1
+
+
+def test_dry_run_reads_the_direct_name_of_a_json_manifest(monkeypatch):
+    nested_first = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"labels": {"name": "label"}, "name": "real"}})
+    assert dry_run(nested_first, monkeypatch)[1] == "configmap/real created (server dry run)\n"
+    only_label = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"labels": {"name": "label"}}})
+    assert dry_run(only_label, monkeypatch)[0] == 1
+
+
 def test_dry_run_splits_json_streams_and_separators_with_a_comment(monkeypatch):
     first = json.dumps({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "one"}})
     second = json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "two"}})
