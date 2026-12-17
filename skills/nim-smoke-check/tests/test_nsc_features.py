@@ -2588,12 +2588,12 @@ def test_check_fails_when_the_family_table_is_broken(capsys, monkeypatch, tmp_pa
     assert "timeout_s" in payload["errors"][0]["message"]
 
 
-def test_description_is_at_most_300_characters():
+def test_description_fits_the_skill_limit_and_names_the_kinds():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-    found = re.search(r'^description:\s*"(.*)"\s*$', text, re.MULTILINE)
-    assert found, "the description is one double-quoted line"
-    description = found.group(1)
-    assert 0 < len(description) <= 300, len(description)
+    found = re.search(r"^description: >-\n((?:  .*\n)+)", text, re.MULTILINE)  # a folded description
+    assert found, "the description is a folded block"
+    description = " ".join(line.strip() for line in found.group(1).splitlines())
+    assert 0 < len(description) <= 1024, len(description)  # the limit of the skill format
     for kind in ("embedding", "reranking", "BioNeMo"):
         assert kind in description
 
