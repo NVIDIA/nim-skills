@@ -55,7 +55,9 @@ Without a revision the NIM downloads `main` at its first start, which can move: 
 Credentials are names, never values: a public `hf://` model and a local folder need none; a gated
 repository lists `HF_TOKEN`; `ngc://` lists `NGC_API_KEY`; `s3://`, `gs://` and `modelscope://` list the
 variables the NIM reads, which nim-deploy does not pass. This skill sends and reads no token, and the
-user never pastes one in chat: they export it in the shell that runs nim-deploy.
+user never pastes one in chat: they export it in the shell that runs nim-deploy. A token pasted in chat
+is exposed: do not use or repeat it, and tell the user to revoke it on Hugging Face and export a new one
+in that shell.
 
 ## What to say
 Numbers are copied from the script's output, never computed.
