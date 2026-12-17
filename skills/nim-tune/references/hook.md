@@ -9,10 +9,11 @@ Read this when installing `nim-tune`, or when the guard denied a command. `scrip
 enforces the skill's must-never rules on every Bash call the agent makes.
 
 ## Install (Claude Code)
-Add the hook to the project's `.claude/settings.json` (or `.claude/settings.local.json` for one
-person). Show the user the snippet; do not edit user-level settings from the skill. Use an
-absolute path or one that starts at `$CLAUDE_PROJECT_DIR` or `$HOME`, because a hook runs in the
-session's current folder:
+Enable this hook only after the current user explicitly approves the project settings change.
+If the project requires administrator approval, obtain it as well. Add the snippet to the project's `.claude/settings.json` (or `.claude/settings.local.json` for one
+person). Show the user the snippet and leave user-level settings alone. Use an absolute path or
+one that starts at `$CLAUDE_PROJECT_DIR` or `$HOME`, because a hook runs in the session's current
+folder:
 
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
@@ -26,6 +27,19 @@ with the reason on stderr, and it exits 2 itself on unreadable input or any inte
 event without a command string is denied. An event of another tool (valid JSON with no Bash
 command) is allowed. Other agents: run the same script
 from their hook configuration, or in CI over the commands they ran.
+
+## Inputs, output, and privacy
+
+The Bash `PreToolUse` matcher invokes the guard before Claude Code runs a Bash command.
+The guard reads the event JSON from stdin and inspects the command in `tool_input.command`.
+A normal allow decision exits 0 silently. A denied call exits 2 and prints the rule and
+remediation to stderr. This may include an environment variable name. The guard does not log
+command text or credential values, write files, or send requests. Claude Code's own logging
+settings apply to the tool call and hook output.
+
+To audit a decision, run the local `--check` example below with a command that contains no
+credentials. The hook is disabled by removing its entry from the project settings. Obtain
+the current user's explicit approval before editing those settings to remove it.
 
 ## What it denies
 | rule | denied | fix |

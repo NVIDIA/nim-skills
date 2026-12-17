@@ -596,9 +596,14 @@ def test_k8s_without_context_is_bad_input() -> None:
     assert json.loads(proc.stdout)["errors"][0]["code"] == "unpinned_kubectl"
 
 
-def test_usage_error_is_contract_json() -> None:
+@pytest.mark.parametrize(
+    "args",
+    [["podman", "p1"], ["docker", "p1", "--sudo", "--require-launch"]],
+    ids=["unknown-mode", "standalone-sudo"],
+)
+def test_usage_error_is_contract_json(args: list[str]) -> None:
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "podman", "p1"],
+        [sys.executable, str(SCRIPT), *args],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,

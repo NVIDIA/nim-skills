@@ -1,0 +1,18 @@
+{
+  "schema": "nim-deploy/endpoint-v1",
+  "result": "ok",
+  "model": "meta/llama-3.1-8b-instruct",
+  "served_models": [
+    "meta/llama-3.1-8b-instruct"
+  ],
+  "image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.1.4",
+  "model_profile": "092ed4213624e774d24cdaf84e3b6222839bab2008a21d3c214ab46626366f90",
+  "profile_check": "match",
+  "recorded_at": "2026-12-15T10:00:00+00:00",
+  "run_id": "20261215T100000-docker-llama",
+  "target": "docker",
+  "endpoint": "https://nim.example.test/service?mode=eval",
+  "context": null,
+  "namespace": null,
+  "port_forward": null
+}

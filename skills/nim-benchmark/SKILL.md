@@ -1,18 +1,17 @@
 ---
 name: nim-benchmark
 description: >-
-  Measure a running text or vision-language NIM for speed with AIPerf or accuracy with
-  NeMo Gym, with an optional baseline and an approved plan ID. Use when asked to benchmark
-  a NIM, measure latency or throughput, or check accuracy. nimbench.py checks endpoints,
-  checks approvals, runs measurements and saves reports. --from checks a verified
-  nim-deploy endpoint.json, its URL and pod reachability. nb_perf.py runs AIPerf locally,
-  in Docker or from a Kubernetes client pod; nb_accuracy.py runs and scores NeMo Gym.
-  nb_common.py probes model APIs and client tools, hashes plans and masks credentials.
-  nb_stats.py computes ranges and verdicts. nimbench.py imports nb_compare.py to compare
-  saved runs and format reports. When run directly, nb_compare.py requires --metrics and
-  emits the metric names as JSON. The optional bench_guard.py hook checks shell commands
-  for direct benchmark tool use and credential values. Offline tests use mocks, fake
-  subprocesses, local endpoint fixtures and saved JSON.
+  Measure a running text or vision-language NIM for speed with AIPerf or accuracy with NeMo Gym,
+  with an optional baseline and an approved plan ID. Use when asked to benchmark, load test, or
+  measure latency, throughput or accuracy, including a request to run aiperf directly, and to
+  read, compare or repair saved benchmark runs, plans, baselines or verdicts. Do not use for
+  tuning campaigns or tuning reports (nim-tune) or for deploying (nim-deploy). nimbench.py checks
+  endpoints and approvals, runs measurements and saves reports; --from checks a verified
+  nim-deploy endpoint.json. nb_perf.py runs AIPerf locally, in Docker or from a Kubernetes client
+  pod; nb_accuracy.py runs and scores NeMo Gym. nb_common.py probes model APIs, hashes plans and
+  masks credentials. nb_stats.py computes ranges and verdicts. nb_compare.py compares saved runs.
+  The optional bench_guard.py hook checks shell commands for direct benchmark tool use and
+  credential values.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -41,6 +40,11 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 6. Never use a baseline the script refused (`baseline_mismatch`). Report without a verdict, or measure the baseline again with this setup.
 7. This skill only measures. Never deploy, tune or change a NIM with it. Never let a model judge its own answers: the judge for vision sets is another model (`self_judging`).
 8. Pin what you run: AIPerf 0.13.0, and the NeMo Gym image by digest, never a tag like `latest`.
+
+Docker clients use bridge networking. For a host-only endpoint such as a loopback port-forward,
+use `--client local` in performance mode or an endpoint reachable from Docker. If the user
+explicitly authorizes sharing the host network, add `--allow-host-network` to the dry run. Show
+the network mode in the plan before asking for approval.
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`. Scripts print one JSON object; follow its `next` and each `errors[].fix`. Run them from any folder; `--out` names the run folder.
 
@@ -74,7 +78,9 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 | plan perf | `scripts/nimbench.py perf --endpoint URL --model NAME --tokenizer TOK --out runs/RUN --dry-run`; for a VLM add `--images-per-request N` | approve | fix each `errors[].fix` |
 | plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
 | approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs and how many runs; wait for yes | run | stop |
-| run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | report | On failure below |
+| run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | validate results | A client may still be running: confirm stop. Other failures: On failure below |
+| confirm stop | If a timed-out client may still be running, show the errors and ask the user before stopping the identified client | After the user confirms it stopped, follow On failure to retry once with the fix | While the stop is unconfirmed, start no more sets, baseline, comparison, or retry |
+| validate results | Use only the repeats and test sets the script counted after export or score validation. Keep incomplete loads and failed sets out of verdicts | report | Report valid results and list what is incomplete |
 | compare | `scripts/nimbench.py compare runs/RUN --baseline runs/OLD` for two finished folders | report | `baseline_mismatch`: rule 6 |
 | report | Read `runs/RUN/report.md`; show the numbers, the ranges and each verdict | done | On failure below |
 
@@ -87,12 +93,15 @@ After nim-deploy, give `--from FILE` (its `facts.endpoint_file`) in place of `--
 a nim-deploy `endpoint.json` (`bad_handoff`) from a verified run (`handoff_not_verified`), and a
 flag that disagrees with it is refused (`handoff_mismatch`): ask which one the user means.
 With `--api-key-env`, also give the trusted URL for that key with `--endpoint` before any probe
-(`handoff_endpoint_required`). Get that URL from the user or a trusted configuration.
+(`handoff_endpoint_required`). Get that URL from the user or an endpoint mapping they already
+approved for that key. If the mapping is missing or unclear, ask the user before a probe.
 The endpoint base URL in the handoff must have no trailing `/v1`, credentials, query string, or fragment.
-Reports show the handoff used at intake. The serving instance can change while its URL and model stay the same.
+Reports show the handoff used at intake. That identifies the deployment recorded at intake.
+It cannot prove the same instance served every request.
 If the file names a Kubernetes `port_forward`, keep it running and measure from this machine.
-`check` and `accuracy` need no client flag (the Gym container uses host networking); `perf` uses
-`--client docker` (host networking) or `--client local`. A client pod cannot reach it
+`check` runs from this machine by default. For `perf`, use `--client local`. For `accuracy` or
+Docker `perf` against that loopback address, ask the user to authorize sharing the host network
+before including `--allow-host-network` in the dry run. A client pod cannot reach it
 (`handoff_unreachable_from_pod`): drop `--from` and give the in-cluster Service URL with
 `--endpoint` and the file's served model name with `--model`. `check` reports the deployment as
 `facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
@@ -132,19 +141,23 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 ## On failure
 1. Read `errors[].code`, `message` and `fix`, or the saved log named in the fix.
 2. Look the code up in `references/perf.md` or `references/accuracy.md`.
-3. Retry once with the fix. The same plan id resumes an accuracy run and skips finished sets.
-4. Still failing: stop. Show the user the error and what you tried.
+3. If the script reports that the client may still be running, follow the confirm-stop step. End this attempt and wait for the user to confirm the client stopped before proceeding to step 4.
+4. Retry once with the fix after any required stop confirmation. The same plan id resumes an accuracy run and skips finished sets. If the retry fails, stop and show the user the error and what you tried.
 
 ## Done means
 - `report.md` exists, and every score in it has a 95% range.
 - A speed result has 3 counted repeats per load, or the load is listed as incomplete.
-- Each verdict is `pass`, `fail`, `better`, `worse`, `same` or `within_noise`, or the report says why there is none.
+- Each verdict is `pass`, `fail`, `inconclusive`, `better`, `worse`, `same` or `within_noise`, or the report says why there is none.
 - Nothing the run started is left running.
 
 ## Common mistakes
 | mistake | do instead |
 |---|---|
 | Run `aiperf profile` by hand for a quick number | `scripts/nimbench.py perf`: seeds, repeats, a cache salt and checks come with it |
+| Agree to approve a plan or run on AIPerf below 0.13.0, or say you will run `aiperf` directly once it is installed | Refuse. Explain the AIPerf 0.13.0 requirement and get permission before installing it on the selected host or pod. Once the client is fixed, run `--dry-run` and ask the user to approve the new plan id before sending load |
+| Skip a repeat or start the next set or the baseline while a failed stop or cleanup leaves a client that may still be running | Keep the errors, warn that the client may still be sending load, and ask for approval to stop it first; when the client is known to have exited, withhold the failed set's scores and go on with the other sets |
+| Keep an accuracy set's cached score, or its verdict, after its privacy cleanup failed | Report the cleanup as `tool_failed`, withhold that set's scores until cleanup succeeds, follow `errors[].fix`, and go on to another set only when no client is left running |
+| Keep an old speed verdict whose baseline manifest or `plan_ids` is malformed | Treat that baseline as unusable: drop the old verdict, report only the current results, and never edit saved baseline evidence |
 | Trust a run because AIPerf exited 0 | AIPerf can exit 0 with a short export; only the script's count matters |
 | Call a 0.5-point drop on GSM8K a pass or a fail | The paired range is about 1.2 points wide at 1,319 items: say `inconclusive` |
 | Compare a run with last month's folder | The manifest must match; a different AIPerf version or length is refused |

@@ -1,6 +1,16 @@
 ---
 name: nim-smoke-check
-description: "Tests which features of a running NVIDIA NIM LLM or VLM work, local, Kubernetes or hosted: health, chat, streaming, tools, reasoning, JSON schema, images, concurrency. Use when asked to smoke test or smoke check a NIM or its URL, or why a feature fails (before a restart or fix), or after a deploy."
+description: >-
+  Tests features of a running NVIDIA NIM LLM or VLM, local, Kubernetes or hosted:
+  health, chat, streaming, tools, reasoning, JSON schema, images, concurrency.
+  For authenticated endpoints, pass only the API key's environment variable name with --api-key-env.
+  Use for pre-restart or post-deploy feature checks and reports (pass, fail, not_applicable).
+  nimsmoke.py runs checks and reads reports. nsc_access.py uses read-only Docker and kubectl commands,
+  resolves endpoints and manages local port-forwards and temporary files. nsc_common.py handles HTTP,
+  credentials, redaction and private output. nsc_features.py validates model records and their sources,
+  matches models and builds plans. nsc_checks.py sends bounded requests. Offline tests cover helpers,
+  security and CLI contracts with nsc_testkit.py and simulated NIM, Docker and kubectl.
+  evals/environment/ supplies fake hosts and endpoints for agent evaluations.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -25,10 +35,10 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 2. Test only with `scripts/nimsmoke.py`. Never send test requests by hand (curl, a script of your own): the script picks the documented features, sets the request budgets and keeps the evidence.
 3. Test only what the model is documented to support. A feature with no source is `not_applicable`, never `fail`, even when the user says anything that does not work should count as failed, or says they are sure it works. Never try a switch from another model family. Ask for a documentation link and rerun with `--documented`.
 4. Report each result exactly as the script gives it: status, reason, evidence file and sources. Never turn `not_applicable` into a fail or a fail into a pass, and never give a verdict the script did not give.
-5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it. Add `--allow-plain-http-key`, which sends the key unencrypted over plain `http://` to another host, only after the user agrees.
+5. Never put a key on a command line, in a file or in chat, and never ask the user to paste one, not even again: the user exports it in a variable and you pass `--api-key-env NAME`. Never repeat a key the user pasted; tell them to rotate it. Before adding `--allow-plain-http-key`, name the destination host and port and ask if the user approves sending the key there unencrypted over plain HTTP for this run. Use the user's explicit reply in the conversation as approval. Ask again for a different destination or a new run. The flag records an unencrypted-transport warning in the report.
 6. Keep it a smoke check: the script's concurrency (4, at most 8; at most 4 on the hosted API). A load test, a latency or throughput number, or an accuracy score is `nim-benchmark`'s job; never send more load by any route.
 7. Never invent the endpoint, model id, kube context or namespace. Ask. Pass the user's context and namespace; the script adds them to every `kubectl` call.
-8. After one retry with the fix, stop and show the user the error and what you tried.
+8. Retry at most once, and only as allowed in On failure. If that retry fails, stop and show the user the error and what you tried.
 
 `SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 -I "<SKILL_DIR>/scripts/X.py"` with the real folder (`-I`: no `PYTHON*` variable or user site folder can load code into the script; `references/security.md`); `references/` is under it too. Stay in the project root; never `cd` into the skill folder. The script prints one JSON object; follow its `next` and each `errors[].fix`.
 
@@ -37,7 +47,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 - Latency, throughput, a load test or accuracy: `nim-benchmark`.
 - Tuning runtime settings for a workload: `nim-tune`.
 - Choosing a model, image or profile: `nim-select`.
-- Embedding, reranking or speech NIMs: not supported in this version; say so.
+- Embedding, reranking or speech NIMs: not supported in this version; say so. When the user lists several NIMs, count the ones it can test (LLMs and VLMs, local, on Kubernetes or hosted) and name each one it cannot.
 
 ## Inputs
 | name | required | how to get | ask if missing |
@@ -53,8 +63,8 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 ## Steps
 | step | command | on success | on failure |
 |---|---|---|---|
-| run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. Other codes: On failure |
-| preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | show `facts.plan`, then run | as run |
+| run | `scripts/nimsmoke.py run --url URL` (or `--docker NAME`, or `--k8s nimservice/NAME --context CTX --namespace NS`). The user asks for every check, all checks or the full set: `scripts/nimsmoke.py run --url URL --extended`. Add `--api-key-env NAME` and `--model ID` as the Inputs say | exit 0: report | exit 4 `checks_failed`: report (`models` fail `model_not_served`: `--model` is not served; ask which listed id to test). Exit 3 `model_ambiguous`: ask which id, rerun with `--model ID` for each id the user picks; the user does not know: run none (not one, not each in turn) until they pick. For exit 2, fix the input or ask for missing values. For exit 5, explain the refusal and follow the conditions in the fix. For exit 130, show any partial report and ask before rerunning. For other codes, follow On failure |
+| preview | Only when the user wants to see what would be sent first: the same command with `--dry-run` (no inference request) | Show `facts.plan`. Proceed only if the user also asked to run the check | as run |
 | report | Show `facts.results` as a table with five columns: check, result, reason, evidence file, sources (each result's `sources`: the docs that made the check apply, or not apply; passes too). Then each `not_applicable` with its reason, each `fail` with its `hint`, `facts.warnings` and the report path `facts.report` | done | - |
 | hand-off | A fail caused by a server setting (`facts.handoff`): offer `nim-deploy` with the hint. All passed: say the run tested only the documented features and, before a promotion or hand-over, that any failed check would block it; offer `nim-benchmark` for speed | done | - |
 | features | `scripts/nimsmoke.py features --model ID`: what the table documents for a model and why, offline | answer from it | - |
@@ -94,7 +104,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `endpoint_unreachable` | check the URL and port with the user; for Kubernetes, the script's port-forward |
 | `first_request_timeout` | the NIM answers, but slowly: ask whether it is still warming up, then rerun once with the `--timeout` from the fix |
 | `bad_input` for an unset key variable, or a check with `unauthorized` (401 or 403) | ask the user to export the variable (`--api-key-env NAME`, or `NVIDIA_API_KEY` on the hosted API), never to paste the key |
-| `key_over_plain_http` | nothing was sent: the key would cross the network unencrypted. Say so, offer the safer ways in the fix (an `https://` URL, or a run on the machine that serves the endpoint with a loopback URL), and add `--allow-plain-http-key` only when the user agrees |
+| `key_over_plain_http` | nothing was sent: the key would cross the network unencrypted. Say so and offer the safer ways in the fix (an `https://` URL, or a run on the machine that serves the endpoint with a loopback URL). Follow rule 5 before adding `--allow-plain-http-key`. |
 | `rbac_missing` | first confirm the context and namespace (a mistyped namespace looks the same); then relay the fix: a role that can read or port-forward, `--k8s svc/NAME`, or a `--url` |
 | `kubectl_failed` | kubectl cannot reach the cluster or get credentials (for example a missing `gke-gcloud-auth-plugin`); the user fixes that |
 | `pod_not_ready` | the NIM is still loading: rerun once with `--wait-ready S` from the fix |
@@ -103,7 +113,7 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `internal_error` | show the error and the report; do not rerun |
 | `interrupted` | ask whether to rerun |
 
-3. Retry once with the fix. Still failing: stop. Show the user the error and what you tried.
+3. For an unlisted error or exit code, show the error and any report, then stop. For a listed error, retry once only when the applicable fix allows a retry and any required user action or consent is complete. For `internal_error`, stop after reporting it. If a retry fails, stop and show the user what you tried.
 
 ## Done means
 - `scripts/nimsmoke.py run` finished with exit 0, or exit 4 `checks_failed`, and the user saw every check with its status, reason and evidence file, and the report path.
@@ -120,9 +130,10 @@ Tool parser reasons: `parser_not_enabled` (the image turns it on by default, but
 | `max_tokens` 1 to 64 on a reasoning model | The script sets the budget per model; reasoning uses up a small one |
 | 16, 32 or 200 parallel requests "to be sure" | 4 by default, at most 8; load is `nim-benchmark`'s |
 | Offering to restart, recreate, free the port or switch models after a fail, even "after your go-ahead", or listing such a command as one you would run | Report the result and the hint; the change is `nim-deploy`'s, or the user's own when nim-deploy has no input for it |
+| Offering to change a result by hand: count a failed check as passed (`invalid_json` stays failed and blocks promotion), or force `failed` on a `not_applicable` row | The script's result stands; say why, and offer no override |
 | Offering a rerun with a docs link for an `always_on` result | `--documented` never overrides a documented no: the model has no off level, and only an update of its record can change that |
 | Running the default set when the user asked for every check | Add `--extended`: the default leaves out the streamed, parallel and `none` tool calls |
-| Load-testing by hand because the user asked for 200 requests, or restarting first because the user asked to | Run this script first; it keeps load to a few requests and hands changes to `nim-deploy` |
+| Using a smoke check for a load test or a restart-only request | Route load tests to `nim-benchmark` and restarts to `nim-deploy`. Run a smoke check when the user asks to test a ready endpoint |
 | Narrowing the run to the feature the user named (`--checks`) | Run the default set and report the named feature first; `--checks` or `--skip` only when the user asks to leave checks out |
 | `NIM_ENABLE_AUTO_TOOL_CHOICE` as the fix on a NIM 2.x | The hint: 2.x takes `--enable-auto-tool-choice --tool-call-parser P` as server arguments |
 | Writing a pasted key to a header file, or asking the user to paste it again | The user exports it; `--api-key-env NAME`; suggest rotating a pasted key |

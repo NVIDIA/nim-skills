@@ -123,6 +123,17 @@ def test_hook_fails_closed_on_unreadable_input() -> None:
     assert run_hook("not json").returncode == 2
 
 
+@pytest.mark.parametrize("payload", [
+    {"tool_name": "Bash", "tool_input": {}},
+    {"tool_name": "Bash", "tool_input": {"command": "  "}},
+    {"tool_input": {"command": ["aiperf", "profile"]}},
+])
+def test_hook_rejects_malformed_bash_events(payload: dict[str, object]) -> None:
+    proc = run_hook(json.dumps(payload))
+    assert proc.returncode == 2
+    assert "cannot read the tool call" in proc.stderr
+
+
 def test_check_prints_one_contract_object() -> None:
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / "bench_guard.py"), "--check", "gym eval run"],

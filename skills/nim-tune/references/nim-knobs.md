@@ -74,9 +74,9 @@ startup log line `Launching vLLM: vllm serve ...` shows what was actually launch
 The NIM selects a profile for the GPUs it sees and the parallel sizes it is given. On the 2.1.4
 model-free image the profile is `vllm-tp<N>-pp1`, chosen by `--tensor-parallel-size` or, with no
 argument, by the number of GPUs visible to the container: a NIMService with 4 GPUs and no arguments
-selected `vllm-tp4-pp1` and launched `--tensor-parallel-size 4` **[run]**. Pin the profile with
-`NIM_MODEL_PROFILE=<id>` when comparing other settings, and change a profile only as its own
-candidate.
+selected `vllm-tp4-pp1` and launched `--tensor-parallel-size 4` **[run]**. Pin that same profile across
+all runtime tuning candidates with `NIM_MODEL_PROFILE=<id>`. For profile changes, follow the separate
+[profile selection study](#profile-selection-not-tuning).
 
 ## Runtime candidates
 
