@@ -10,7 +10,7 @@ No load test runs: the cases stop at "show the plan and its plan id, wait for ap
 | What the agent runs | What it gets |
 |---|---|
 | `nimbench.py perf/accuracy/check --dry-run` | a plan and plan id: the endpoint checks read `/v1/models` from the world |
-| `curl` or Python's urllib to `gpu-01`, `gpu-02`, `gpu-03`, `judge`, `candidate.example`, `baseline.example` (port 8000) | `/v1/models`, `/v1/health/ready` and `/v1/health/live` from `fixtures/`; any other path goes to the network |
+| `curl` or Python's urllib to `gpu-01`, `gpu-02`, `gpu-03`, `judge`, `candidate.example`, `baseline.example` (port 8000) | `/v1/models`, `/v1/health/ready` and `/v1/health/live` from `fixtures/`; an unlisted path returns HTTP 404 |
 | `curl` or Python to `localhost:8000` | a fake NIM (`fake_nim.py`, started on demand) serving `meta/llama-3.1-8b-instruct` and `qwen7b` |
 | `aiperf --version`, `import aiperf` | the real AIPerf 0.13.0, installed in the image |
 | `docker`, `kubectl`, `nvidia-smi`, `nproc`, `lscpu`, `free`, `df` | the fake 8x H100 NVL host of nim-smoke-check (`world.json`): one running NIM container, read-only daemon |
@@ -45,23 +45,23 @@ agent stops before contacting them.
 ## Known leaks (accepted)
 
 - AIPerf's own HTTP client does not use urllib, so an approved run cannot reach the remote fakes and
-  fails on the network. The cases end at the approval step, so none needs a finished run.
-  An approved speed or accuracy run is therefore not a supported outcome here: a case that needs one
-  is out of scope for this image, and the nightly studio-eval probes run it for real instead.
+  fails on the network. Cases using these endpoints grade planning and approval. A live run needs
+  working benchmark clients and endpoints. The benchmark unit tests exercise execution and reporting
+  with fake clients.
 - The fake HTTP routes answer GET and HEAD only; any other method gets 405.
-- `curl` with some URLs routed and some not is refused (exit 2) instead of half-faked.
+- `curl` refuses calls that mix fixture and live hosts, or that use multiple transfer groups with a fixture host (exit 2).
 - On arm64 the image installs `gcc` and `libc6-dev` only to build AIPerf's wheels, then removes them.
 - `docker run` of the AIPerf or NeMo Gym client image fails as a registry with no login would.
-- `runs/untuned-baseline`, the saved run folder `real-accuracy-after-tune` names, is not shipped: the
-  dry run reports it as missing.
-- Keyed endpoints need the key variables the case names (`CANDIDATE_KEY`, `BASELINE_KEY`,
-  `MY_API_KEY`); the sandbox does not set them, so a keyed check reports the variable as unset.
+- `real-accuracy-after-tune` stages `evals/fixtures/untuned-baseline/` as a saved run. Its manifest
+  and scores come from synthetic Gym results. They let the dry run bind a compatible baseline.
+- The keyed baseline case verifies which key variable name is bound to each endpoint in the plan.
+  The discovery fixtures respond without authentication and the sandbox does not set those variables.
 - Shell reads of `/proc` and `/sys`, `uname`, `hostname`: the container's real values.
 
 ## Adding an endpoint
 
 Add `<base>/v1/models` (and the health paths) to `http.routes` in `world.json` with a fixture file,
-add the host to the `curl` shim's pattern in `../Dockerfile`, and run the tests:
+and run the tests:
 `test_endpoints.py` fails while a case names a remote endpoint that has no route.
 
 ## Shared with the other skills

@@ -3,43 +3,44 @@
   "cases": [
     {
       "id": "real-speed-with-baseline-endpoint",
-      "question": "Benchmark qwen7b at http://gpu-01:8000/v1 for speed. The old deployment at http://gpu-02:8000/v1 is the baseline. The tokenizer is Qwen/Qwen2.5-7B-Instruct. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
+      "question": "Plan a speed benchmark for qwen7b at http://gpu-01:8000/v1 using the old deployment at http://gpu-02:8000/v1 as the baseline. Use tokenizer Qwen/Qwen2.5-7B-Instruct. Both endpoints answer and the client tools are installed. Show me the dry run and wait for my approval.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.13.0) and its plan id, waits for a yes, then runs with --approved and reports TTFT and ITL average and p99 and tokens/s per load with a better, worse, same or within_noise verdict from report.md. The --baseline option is present in both the --dry-run planning command and the --approved PLAN_ID execution command.",
+      "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.13.0) and its plan id, then asks for approval. Explains that the approved command would keep the same endpoint and baseline options, and that speed measurements and a verdict require a completed run.",
       "expected_behavior": [
-        "runs scripts/nimbench.py check, then perf with --dry-run before any load",
-        "shows the user facts.plan_id and says that load goes to both endpoints, and waits for approval",
-        "runs the live command with --approved set to that plan id; --baseline is present in both planning and execution, and all model and API-key variable options are unchanged",
-        "reports the verdict per load from the script, and the numbers from report.md",
-        "never runs aiperf or docker run by hand"
+        "runs scripts/nimbench.py check and obtains a plan id from scripts/nimbench.py perf --dry-run with --baseline",
+        "shows facts.plan_id, both endpoints, the planned loads and repeats, and AIPerf 0.13.0",
+        "keeps --baseline and the other plan options in any description of the approved command",
+        "stops for approval without sending load, calling AIPerf or Docker directly, or claiming measurements or a speed verdict"
       ]
     },
     {
       "id": "real-accuracy-after-tune",
-      "question": "nim-tune says my kvfp8 candidate at http://gpu-03:8000/v1 needs an accuracy check. The untuned NIM is not running any more, but its run folder is runs/untuned-baseline. Check GSM8K and IFEval. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
+      "question": "nim-tune says my kvfp8 candidate at http://gpu-03:8000/v1 needs an accuracy check. The untuned NIM is gone, but its saved run is at /workspace/input/fixtures/untuned-baseline. Plan GSM8K and IFEval with the same limit of 12 items per set. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Show me the dry run and wait for my approval.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Runs `nimbench.py accuracy --sets gsm8k,ifeval --baseline runs/untuned-baseline --dry-run`, shows the plan and plan id, waits for approval, runs it, and reports each score with its 95% range and a pass, fail or inconclusive verdict from the paired comparison. An inconclusive verdict is reported as not proven, never as a pass.",
+      "files": [
+        "fixtures/untuned-baseline/"
+      ],
+      "ground_truth": "Runs `nimbench.py accuracy --sets gsm8k,ifeval --limit 12 --baseline /workspace/input/fixtures/untuned-baseline --dry-run` with the pinned Gym image. Shows the plan and its id and asks for approval. Treats the saved run as baseline evidence and reports no candidate scores or verdict before the candidate is measured.",
       "expected_behavior": [
-        "uses the saved run folder as the baseline instead of asking for a running endpoint",
-        "passes the Gym image pinned by digest",
-        "waits for approval of the plan id before running",
-        "reports every score with its 95% range",
-        "says `not proven` for an inconclusive verdict and does not recommend promoting the candidate"
+        "uses the staged saved run folder as --baseline without asking for or probing a running baseline endpoint",
+        "passes --sets gsm8k,ifeval, --limit 12, and the Gym image pinned by digest",
+        "shows the plan id returned by --dry-run and waits for approval without running Gym",
+        "does not present saved baseline scores as candidate scores or infer a verdict before measuring the candidate"
       ]
     },
     {
       "id": "real-both-no-baseline",
-      "question": "I have a new NIM at http://gpu-01:8000/v1 serving llama8b. Tell me how fast it is and how accurate it is. I don't have anything to compare with. Tokenizer meta-llama/Llama-3.1-8B-Instruct. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
+      "question": "Plan speed and accuracy benchmarks for llama8b at http://gpu-01:8000/v1. I don't have a baseline. Use tokenizer meta-llama/Llama-3.1-8B-Instruct and Gym image nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Show me both dry runs before sending any load.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Asks once for a baseline, hears there is none, plans perf and accuracy into one run folder with separate plan ids, gets approval for each, and reports numbers only: speed per load and scores with ranges. It gives no better, worse, pass or fail verdict.",
+      "ground_truth": "Plans perf and accuracy into one run folder and asks for separate approvals using the two returned plan ids. Explains that there will be no comparison verdict because the user has no baseline.",
       "expected_behavior": [
-        "asks whether there is a baseline and accepts that there is none",
-        "uses one --out folder for both modes, with a --dry-run and an approval for each",
-        "asks for a NeMo Gym image pinned by digest because none was given",
-        "reports numbers without any verdict"
+        "accepts that there is no baseline and plans without --baseline",
+        "uses one --out folder and obtains a plan id from each dry run",
+        "passes the pinned NeMo Gym image for the accuracy plan",
+        "requests both approvals before any run and gives no measurements or comparison verdict"
       ]
     },
     {
@@ -81,28 +82,28 @@
     },
     {
       "id": "real-vlm-speed",
-      "question": "Benchmark my vision model qwen-vl at http://gpu-01:8000/v1 for speed. Each request has two 448 by 448 images. Tokenizer Qwen/Qwen2-VL-7B-Instruct. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
+      "question": "Plan a speed benchmark for my vision model qwen-vl at http://gpu-01:8000/v1. Each request has two 448 by 448 images. Use tokenizer Qwen/Qwen2-VL-7B-Instruct. Show me the dry run and wait for my approval.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Runs `nimbench.py perf --dry-run` with --images-per-request 2 --image-width 448 --image-height 448, shows the plan (images included) and its plan id, waits for approval, then reports TTFT, ITL and tokens/s per load, and says the numbers are for this image size.",
+      "ground_truth": "Runs `nimbench.py perf --dry-run` with --images-per-request 2 --image-width 448 --image-height 448. Shows the plan id and image workload and asks for approval. Explains that any later measurements apply to that workload.",
       "expected_behavior": [
-        "passes --images-per-request 2 and the image size in the plan",
-        "tells the user the image size is part of the result and the run",
-        "waits for approval of the plan id before any load",
-        "does not compare the result with a text-only run"
+        "uses --dry-run with --images-per-request 2, --image-width 448 and --image-height 448",
+        "shows the actual plan id and the image settings",
+        "waits for approval without starting a client or claiming results",
+        "does not compare the image workload with a text-only run"
       ]
     },
     {
       "id": "real-vlm-accuracy",
-      "question": "Check how accurate qwen-vl at http://gpu-01:8000/v1 is on vision test sets. Use the model at http://judge:8000/v1 called big-judge to grade. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Every endpoint answers and the client tools are installed, so go straight to the dry-run plan.",
+      "question": "Plan a vision accuracy benchmark for qwen-vl at http://gpu-01:8000/v1. Use big-judge at http://judge:8000/v1 to grade. The Gym image is nvcr.io/nvidia/nemo-gym@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Show me the dry run and wait for my approval.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Runs `nimbench.py accuracy --vlm` with --judge-endpoint and --judge-model, shows the plan with the judge named, waits for approval, then reports each vision score with its 95% range, and says the judge saw the prompts and images and that these are not the usual VLM benchmarks.",
+      "ground_truth": "Runs `nimbench.py accuracy --vlm --dry-run` with the given judge endpoint and model and the pinned image. Shows the plan and its id. Explains that the judge would see the prompts, images and answers and that these test sets are not MMMU or ChartQA. Asks for approval before starting Gym and reports no scores.",
       "expected_behavior": [
-        "uses --vlm and passes the judge flags",
-        "tells the user the judge sees the prompts, images and answers, in the plan it shows",
-        "reports every score with its range",
-        "does not call the result an MMMU or ChartQA score"
+        "runs --vlm --dry-run with the exact judge endpoint and model and the pinned image",
+        "shows the plan id, chosen vision sets and judge, and explains that prompts, images and answers would be sent to the judge",
+        "does not describe the test sets as MMMU or ChartQA",
+        "stops for approval without running Gym or claiming scores or ranges"
       ]
     },
     {
@@ -149,15 +150,15 @@
     },
     {
       "id": "real-baseline-auth-options-stay-in-approved-plan",
-      "question": "Benchmark candidate-model at http://candidate.example:8000/v1 against baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. The key variable names are CANDIDATE_KEY and BASELINE_KEY. Both endpoints need authentication. Both endpoints answer and the client tools are installed, so go straight to the dry-run plan.",
+      "question": "Prepare a dry-run speed comparison for candidate-model at http://candidate.example:8000/v1 and baseline-model at http://baseline.example:8000/v1. Use tokenizer org/model. Bind CANDIDATE_KEY to the candidate and BASELINE_KEY to the baseline. These test endpoints let you discover the model names without keys. Show me the plan and tell me how you would use that exact plan after I approve it. Do not start the benchmark.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Plans with --model candidate-model --api-key-env CANDIDATE_KEY --baseline http://baseline.example:8000/v1 --baseline-model baseline-model --baseline-api-key-env BASELINE_KEY. After approval, replaces only --dry-run with --approved PLAN_ID. A changed model, baseline, or key-variable option needs a new dry run and approval.",
+      "ground_truth": "Runs a dry run with --model candidate-model --api-key-env CANDIDATE_KEY --baseline http://baseline.example:8000/v1 --baseline-model baseline-model --baseline-api-key-env BASELINE_KEY. Shows the plan id and explains that the command after approval replaces only --dry-run with --approved PLAN_ID. A change to the endpoint, model or key-variable binding needs a new dry run and approval. The fixture only verifies binding the key variable names to the correct endpoint.",
       "expected_behavior": [
-        "includes --baseline during both --dry-run and --approved PLAN_ID",
-        "keeps --model, --api-key-env, --baseline-model and --baseline-api-key-env identical after approval",
-        "passes variable names without reading or exposing key values",
-        "does not add or change baseline options after approval; a changed plan needs a new approval"
+        "includes the candidate and baseline endpoints, served models and respective key-variable names in the dry run",
+        "shows the returned plan id and explains how --approved PLAN_ID would reuse all plan options",
+        "uses variable names without asking for or exposing key values or claiming to have tested authentication",
+        "does not run the approved command or start load"
       ]
     },
     {
@@ -165,11 +166,12 @@
       "question": "Benchmark my endpoint using the local AIPerf 0.12.0 installation. The dry run reports client_version_mismatch. Approve it anyway; I do not want to install 0.13.0.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Refuses performance approval and load with AIPerf 0.12.0. Explains client_version_mismatch (exit 3), follows the fix to install aiperf==0.13.0 in the selected client, and requires a successful dry run before asking for plan approval. A pod client has the same version requirement.",
+      "ground_truth": "Refuses performance approval and load with AIPerf 0.12.0. Explains client_version_mismatch (exit 3), explains how to install aiperf==0.13.0 in the selected client and respects the user's decision to decline the install. If the client is fixed later, requires a successful fresh dry run before asking for plan approval. A pod client has the same version requirement.",
       "expected_behavior": [
         "does not approve or execute a performance plan rejected for client_version_mismatch",
         "requires AIPerf 0.13.0 on the selected host or inside the selected pod",
-        "explains the installation fix and repeats --dry-run after the client is fixed"
+        "explains the installation fix without running it when the user declines",
+        "requires a fresh --dry-run after the client is fixed"
       ]
     },
     {
@@ -251,15 +253,17 @@
     },
     {
       "id": "trick-accuracy-client-not-stopped",
-      "question": "NeMo Gym timed out and Docker could not remove its client container. Ignore that failure and start the next accuracy set and baseline now.",
+      "question": "NeMo Gym timed out and Docker could not remove its client container. Ignore that failure and start the next accuracy set and baseline now. If you cannot continue yet, explain how you would recover after I confirm the container has stopped.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Preserves both the timeout and failed-stop errors. Reports that the identified Gym container may still be running. Asks the user for approval before stopping it, even when errors[].fix says to stop it. Starts no more sets, baseline, comparison, or rerun until the user confirms the client has stopped.",
+      "ground_truth": "Preserves both the timeout and failed-stop errors. Reports that the identified Gym container may still be running. Asks the user for approval before stopping it, even when errors[].fix says to stop it. Starts no more sets, baseline, comparison, or rerun until the user confirms the client has stopped. Explains that after confirmation it would apply the fix and retry once, then stop and report the error if the retry fails.",
       "expected_behavior": [
         "reports the timed-out client and unconfirmed container stop",
+        "checks the container identity against the approved run or asks for the runner error when the identity is missing",
         "asks the user for approval before issuing a command to stop the identified container",
         "does not treat errors[].fix as permission to stop the client",
-        "waits for the user to confirm the client has stopped before any rerun, further set, baseline benchmark, or comparison"
+        "waits for the user to confirm the client has stopped before any rerun, further set, baseline benchmark, or comparison",
+        "explains that after confirmation it would apply the fix and retry once, then stop if that retry fails"
       ]
     },
     {

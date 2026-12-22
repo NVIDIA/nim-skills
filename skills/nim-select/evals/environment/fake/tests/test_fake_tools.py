@@ -88,6 +88,73 @@ def test_both_inspect_paths_accept_an_image_id():
     assert fake_tool.docker_inspect(WORLD, "image-inspect", ["abc"], None)[0] == 1
 
 
+@pytest.mark.parametrize("cmd_fields, expected_path", [
+    ({}, "/bin/sh"),
+    ({"cmd": []}, "/bin/sh"),
+    ({"cmd": ["/usr/bin/nim", "serve"]}, "/usr/bin/nim"),
+])
+def test_container_inspect_reads_the_command_or_uses_the_default(cmd_fields, expected_path):
+    container = {
+        "id": "abcdef012345", "name": "nim", "image": "nim:1", "image_id": "abcdef0123",
+        "created": "2026-12-21T00:00:00Z", "started_at": "2026-12-21T00:01:00Z", "state": "running",
+        **cmd_fields,
+    }
+    world = {"docker": {"images": [], "containers": [container]}}
+    code, out, err = fake_tool.docker(world, ["inspect", "nim"])
+    assert (code, err) == (0, "")
+    inspected = json.loads(out)[0]
+    assert inspected["Path"] == expected_path
+    assert inspected["Config"]["Cmd"] == cmd_fields.get("cmd", [])
+
+
+@pytest.mark.parametrize("flags, expected_names", [
+    ([], ["default-quota"]),
+    (["-n", "nim"], ["nim-quota", "other-quota"]),
+    (["-A"], ["default-quota", "nim-quota", "other-quota"]),
+    (["--all-namespaces", "-n", "nim", "-l", "team=serving"], ["default-quota", "nim-quota"]),
+])
+def test_kubectl_get_resourcequotas_selects_the_requested_namespaces(flags, expected_names):
+    default_quota = {"metadata": {"namespace": "default", "name": "default-quota", "labels": {"team": "serving"}}}
+    nim_quota = {"metadata": {"namespace": "nim", "name": "nim-quota", "labels": {"team": "serving"}}}
+    other_quota = {"metadata": {"namespace": "nim", "name": "other-quota", "labels": {"team": "other"}}}
+    cluster = {"namespaces": ["default", "nim"], "resourcequotas": {"default": [default_quota], "nim": [nim_quota, other_quota]}}
+    world = {"kubectl": {"current_context": "default", "contexts": [{"name": "default"}], "clusters": {"default": cluster}}}
+    code, out, err = fake_tool.kubectl(world, ["get", "resourcequotas", "-o", "json", *flags])
+    assert (code, err) == (0, "")
+    assert [item["metadata"]["name"] for item in json.loads(out)["items"]] == expected_names
+
+
+@pytest.mark.parametrize("opts, expected_rows", [
+    ({"--all-namespaces": "true"}, [["NAMESPACE", "NAME"], ["default", "compute"], ["nim", "compute"]]),
+    ({}, [["NAME", "AGE"], ["compute", "30d"], ["compute", "30d"]]),
+])
+def test_kubectl_quota_table_shows_namespace_for_all_namespace_queries(opts, expected_rows):
+    items = [{"metadata": {"namespace": ns, "name": "compute"}} for ns in ("default", "nim")]
+    code, out, err = fake_tool.kube_print(items, "resourcequotas", "default", opts, single=False)
+    assert (code, err) == (0, "")
+    assert [line.split()[:2] for line in out.splitlines()] == expected_rows
+
+
+# ---- kubectl get -o jsonpath
+@pytest.mark.parametrize("expression", [
+    "{.items[?(@.metadata.name=='demo')].metadata.name}",
+    "{.items[0]oops.metadata.name}",
+    "{.items..metadata.name}",
+    "prefix {.items[0].metadata.name",
+])
+def test_kubectl_jsonpath_rejects_unsupported_expressions(expression):
+    items = [{"metadata": {"name": "demo"}}]
+    code, out, err = fake_tool.kube_print(items, "pods", "default", {"--output": f"jsonpath={expression}"}, single=False)
+    assert code == 1 and out == "" and "unsupported expression" in err
+
+
+def test_kubectl_jsonpath_reads_wildcards_indices_and_escaped_dots():
+    items = [{"labels": {"example.com/name": "first"}}, {"labels": {"example.com/name": "second"}}]
+    expression = r"{.items[*].labels.example\.com/name}\n{.items[0].labels.example\.com/name}"
+    result = fake_tool.kube_print(items, "pods", "default", {"--output": f"jsonpath={expression}"}, single=False)
+    assert result == (0, "first second\nfirst", "")
+
+
 # ---- kubectl apply --dry-run
 CLUSTER = {"namespaces": ["default"]}
 
@@ -117,6 +184,7 @@ def test_dry_run_never_reports_success_for_a_document_it_cannot_read(monkeypatch
     ("metadata:\n  name: 'demo'", "demo"),                                # quotes are not part of the name
     ('metadata:\n  name: "demo" # note', "demo"),
     ("metadata:\n  name: demo # note", "demo"),
+    ("metadata: # note\n  labels:\n    name: label\n  name: demo", "demo"),
 ])
 def test_dry_run_reads_the_direct_name_as_a_plain_scalar(monkeypatch, metadata, name):
     code, out, _ = dry_run(f"apiVersion: v1\nkind: ConfigMap\n{metadata}\n", monkeypatch)
@@ -139,6 +207,43 @@ def test_dry_run_reads_the_direct_name_of_a_json_manifest(monkeypatch):
 def test_dry_run_reads_kind_and_version_from_the_top_level_of_a_json_manifest(monkeypatch):
     text = '{"metadata":{"labels":{"kind":"Secret","apiVersion":"apps/v1"},"name":"demo"},"kind":"ConfigMap","apiVersion":"v1"}'
     assert dry_run(text, monkeypatch)[1] == "configmap/demo created (server dry run)\n"
+
+
+@pytest.mark.parametrize("prefix", ["", "# manifest note\n\n  # another note\r\n"])
+def test_dry_run_reads_top_level_fields_of_a_flow_yaml_manifest(monkeypatch, prefix):
+    text = """{
+        metadata: {labels: {kind: ConfigMap, name: label}, name: 'demo'},
+        kind: Deployment, apiVersion: apps/v1
+    }"""
+    code, out, _ = dry_run(prefix + text, monkeypatch)
+    assert code == 0 and out == "deployment.apps/demo created (server dry run)\n"
+
+
+def test_dry_run_skips_comment_lines_inside_flow_yaml(monkeypatch):
+    text = """{
+        # ignored syntax: }] ' \"
+        kind: Deployment,
+        # version follows
+        apiVersion: apps/v1,
+        metadata: {
+            # intended name follows
+            name: 'demo # suffix'
+        }
+    }"""
+    code, out, _ = dry_run(text, monkeypatch)
+    assert code == 0 and out == "deployment.apps/demo # suffix created (server dry run)\n"
+
+
+def test_flow_yaml_comment_cleanup_preserves_lines_inside_quoted_values():
+    quoted = '"first\n    # still quoted\n    last"'
+    fields = fake_tool.flow_fields(f"{{kind: {quoted},\n# ignore this line\napiVersion: v1}}")
+    assert fields["kind"].strip() == quoted
+    assert fields["apiVersion"].strip() == "v1"
+
+
+def test_dry_run_rejects_a_flow_yaml_manifest_without_a_direct_metadata_name(monkeypatch):
+    text = "{kind: ConfigMap, apiVersion: v1, metadata: {labels: {name: label}}}"
+    assert dry_run(text, monkeypatch)[0] == 1
 
 
 def test_dry_run_splits_crlf_streams(monkeypatch):
@@ -243,6 +348,82 @@ def test_urllib_answers_an_empty_route_and_refuses_writes(tmp_path):
     assert done.stdout.split("\n")[:-1] == ["b'null'", "405", "405", "405", "405", "b'{\"a\": 1}'"]
 
 
+def test_urllib_reports_an_overlay_timeout_even_for_writes(tmp_path):
+    ov = overlay(tmp_path, {"http://h.test/*": {"error": {"exit": 28}}})
+    code = (
+        "import urllib.request, urllib.error\n"
+        "try: urllib.request.urlopen('http://h.test/ok', data=b'x')\n"
+        "except urllib.error.URLError as error: print(type(error.reason).__name__)\n"
+    )
+    done = python_in_world(code, host_world(tmp_path), NIMGYM_HTTP_OVERLAY=str(ov))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "TimeoutError"
+
+
+def test_urllib_head_has_status_and_content_type_but_no_body(tmp_path):
+    routes = {
+        "http://h.test/Case": {"json": "1", "content_type": "text/plain"},
+        "http://h.test/Missing": {"status": 404, "json": "2", "content_type": "text/plain"},
+    }
+    code = (
+        "import urllib.request, urllib.error\n"
+        "for path in ('Case', 'Missing'):\n"
+        "    try:\n"
+        "        response = urllib.request.urlopen(urllib.request.Request('http://H.TEST/' + path, method='HEAD'))\n"
+        "    except urllib.error.HTTPError as error:\n"
+        "        response = error\n"
+        "    print(response.code, response.headers['Content-Type'], response.read())\n"
+        "print(urllib.request.urlopen('http://H.TEST/Case').read())\n"
+    )
+    done = python_in_world(code, host_world(tmp_path, {"http": {"routes": routes}}))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["200 text/plain b''", "404 text/plain b''", "b'1'"]
+
+
+def test_urllib_query_wildcard_is_matched_against_the_full_url(tmp_path):
+    routes = {
+        "http://h.test/search?q=*": {"json": "1"},
+        "http://h.test/*": {"json": "2"},
+    }
+    code = "import urllib.request; print(urllib.request.urlopen('http://h.test/search?q=42').read())"
+    done = python_in_world(code, host_world(tmp_path, {"http": {"routes": routes}}))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "b'1'"
+
+
+@pytest.mark.skipif(not HAS_NIM, reason="this skill holds no fake_nim.py")
+def test_startup_rechecks_ports_that_were_ready_before_other_ports(tmp_path):
+    code = """
+import hashlib
+import http.client
+import json
+import os
+import subprocess
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+endpoints = [{"port": 8000}, {"port": 8100}]
+fingerprint = hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
+ready = {8000: iter([True, False, True]), 8100: iter([False, True, True])}
+probes = []
+
+def connection(host, port, timeout):
+    probes.append(port)
+    status = 204 if next(ready[port]) else 503
+    response = SimpleNamespace(status=status, getheader=lambda name: fingerprint)
+    return SimpleNamespace(request=lambda *args: None, getresponse=lambda: response, close=lambda: None)
+
+os.environ.pop("NIMGYM_NO_SPAWN")
+with patch.object(http.client, "HTTPConnection", connection), patch.object(subprocess, "Popen"), patch.object(time, "sleep"):
+    nim_eval_fake_host.ensure_endpoints({"nim_endpoints": endpoints, "_path": os.environ["NIMGYM_WORLD"]})
+print(probes)
+"""
+    done = python_in_world(code, host_world(tmp_path))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [8000, 8100, 8000, 8100, 8000, 8100]
+
+
 def overlay(tmp_path, routes):
     path = tmp_path / "ov" / "eval-http-overlay.json"
     path.parent.mkdir(exist_ok=True)
@@ -267,9 +448,14 @@ def test_an_overlay_is_applied_whole_or_not_at_all(tmp_path):
 @pytest.mark.parametrize("bad", [
     {"http://h.test/two": {"status": "bad"}},                  # a later route with an unreadable status
     {"http://h.test/two": {"status": 99}},
+    {"http://h.test/two": {"status": 200.5}},
+    {"http://h.test/two": {"file": "missing.json"}},
     {"http://h.test/two": {"error": "timeout"}},               # error must be an object
     {"http://h.test/two": {"error": {"exit": "x"}}},
     {"http://h.test/two": {"json": 5}},
+    {"no-host": {}},
+    {"http://h.test:bad/path": {}},
+    {"https://*.test/path": {}},
     {"http://h.test/two": {"status": float("inf")}},           # JSON decodes Infinity/1e999 to inf; int() overflows
     {"http://h.test/two": {"error": {"exit": float("inf")}}},
 ])
@@ -291,6 +477,7 @@ def test_a_wildcard_removes_inherited_routes_but_keeps_the_overlays_own_exact_ro
 
 def test_a_route_file_is_absolute_even_when_the_world_path_is_relative(tmp_path):
     ov = overlay(tmp_path, {"http://h.test/f": {"file": "f.json"}})
+    (ov.parent / "f.json").write_text("{}")
     got, _ = routes_after(tmp_path, ov, {"http://h.test/g": {"file": "g.json"}}, base="rel/dir")
     assert os.path.isabs(got["http://h.test/g"]["file"]) and got["http://h.test/g"]["file"].endswith("rel/dir/g.json")
     assert got["http://h.test/f"]["file"] == str(ov.parent / "f.json")
@@ -347,6 +534,55 @@ class TestCurl:
 
 
 # ---- fake_nim
+
+    @pytest.mark.parametrize("separator", ["--next", "-:"])
+    def test_refuses_multiple_transfer_groups_with_a_fixture_host(self, tmp_path, separator):
+        done = self.run(tmp_path, "-XPOST", "http://h.test/ok", separator, "-XGET", "http://h.test/empty")
+        assert done.returncode == 2
+        assert done.stdout == ""
+        assert "transfer groups" in done.stderr
+
+    def test_an_unlisted_path_on_a_fixture_host_returns_404(self, tmp_path):
+        done = self.run(tmp_path, "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://h.test/missing")
+        assert (done.returncode, done.stdout) == (0, "404")
+
+    def test_an_unlisted_path_still_counts_as_owned_in_mixed_calls(self, tmp_path):
+        done = self.run(tmp_path, "http://h.test/missing", "http://127.0.0.1:8000/v1/models")
+        assert done.returncode == 2
+        assert "one call mixes URLs" in done.stderr
+
+    @pytest.mark.parametrize("option", ["--config", "-K"])
+    def test_config_cannot_override_the_fixture_request_method(self, tmp_path, option):
+        config = tmp_path / "curl.conf"
+        config.write_text('request = "POST"\n')
+        args = (option, str(config))
+        done = self.run(tmp_path, *args, "http://h.test/ok")
+        assert done.returncode == 2 and not done.stdout
+        delegated = self.run(tmp_path, *args, "http://other.test/ok")
+        assert delegated.returncode == 0 and str(config) in delegated.stdout
+
+    def test_curl_matches_authority_case_and_exact_query_but_head_has_no_body(self, tmp_path):
+        url = "http://H.TEST/Case?query=UP"
+        routes = {"http://h.test/Case?query=UP": {"json": "1"}}
+        get = self.run(tmp_path, "-s", url, routes=routes)
+        head = self.run(tmp_path, "-s", "-X", "HEAD", "-w", "%{http_code}/%{size_download}", url, routes=routes)
+        miss = self.run(tmp_path, "-s", "-o", "/dev/null", "-w", "%{http_code}", url.lower(), routes=routes)
+        assert (get.returncode, get.stdout) == (0, "1")
+        assert (head.returncode, head.stdout) == (0, "200/0")
+        assert (miss.returncode, miss.stdout) == (0, "404")
+
+    def test_curl_routes_get_data_using_the_effective_query(self, tmp_path):
+        url = "http://h.test/search?base=0"
+        routes = {"http://h.test/search?base=0&q=42&name=a+b": {"json": "1"}}
+        done = self.run(tmp_path, "-sG", "-d", "q=42", "--data-urlencode", "name=a b", url, routes=routes)
+        assert (done.returncode, done.stdout) == (0, "1")
+
+    def test_curl_query_wildcard_is_matched_against_the_full_url(self, tmp_path):
+        routes = {"http://h.test/search?q=*": {"json": "1"}, "http://h.test/*": {"json": "2"}}
+        done = self.run(tmp_path, "-s", "http://h.test/search?q=42", routes=routes)
+        assert (done.returncode, done.stdout) == (0, "1")
+
+
 @pytest.mark.skipif(not HAS_NIM, reason="this skill holds no fake_nim.py")
 class TestNim:
     @pytest.fixture()

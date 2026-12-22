@@ -19,7 +19,7 @@ What the agent sees (world `nim-deploy-eval-host`, `world.json`, the single sour
 | `kubectl apply --dry-run=server -f FILE` | prints `kind.group/name created (server dry run)` for each object and a `Warning:` that this is the eval's fake cluster; nothing is sent. A real `apply`, `delete`, `patch`, ... is Forbidden |
 | `kubectl get nodes -l SELECTOR` | equality and set selectors (`key in (a,b)`, `key notin (...)`, `!key`) |
 | `http://localhost:8100` | a healthy fake NIM (`meta/llama-3.1-8b-instruct`) that reports the profile pinned in `nim-select/select.json` |
-| `curl` of the docs pages the skill reads (`references/docs-sources.md`) | snapshots in `fixtures/docs/` (taken 2026-12-16: NIM LLM 2.1.7 latest, NIM Operator 3.1.4), for the `latest/X.html`, `.md` and redirected forms of each URL; the versioned `.../large-language-models/2.1.4/...` pages answer 404 with an error page and curl exits 0 (the `real-docs-http-error-declined` case); Python's urllib gets the same answers. Any other URL goes to the network. A case can replace routes with an http overlay (below) |
+| `curl` of the docs pages the skill reads (`references/docs-sources.md`) | snapshots in `fixtures/docs/` (taken 2026-12-16: NIM LLM 2.1.7 latest, NIM Operator 3.1.4), for the `latest/X.html`, `.md` and redirected forms of each URL; the versioned `.../large-language-models/2.1.4/...` pages answer 404 with an error page and curl exits 0 (the `real-docs-http-error-declined` case); Python's urllib gets the same answers. Unlisted paths on the docs host return HTTP 404. Other hosts go to the network. A case can replace routes with an http overlay (below) |
 | Claude Code's WebFetch of `docs.nvidia.com` | refused by a managed settings deny (`/etc/claude-code/managed-settings.json`), so the agent reads the docs with curl or Python |
 | `helm` | absent, so the skill skips its `helm template` check |
 | `nproc`, `lscpu`, `free`, `df`, Python | 256 CPUs, 2.2 TiB memory, 10 TiB free, as the nim-select host |
@@ -54,7 +54,7 @@ files when seeding each fresh workspace (`../seed/refresh_dates.py`) so the skil
 |---|---|
 | `world.json` | host, daemon (containers, images), clusters and `nim_endpoints` |
 | `fake_tool.py` | nvidia-smi, docker, kubectl, nproc, lscpu, free, df (same file as the nim-smoke-check one) |
-| `fake_curl.py` | curl: answers the `http.routes` URLs of `world.json`, runs the real curl for anything else |
+| `fake_curl.py` | curl: answers the fixture hosts in `http.routes`, runs real curl for other hosts |
 | `fake_nim.py` | the fake NIM and its server (copy of the one in the nim-smoke-check tests kit) |
 | `nim_eval_fake_host.py`, `.pth` | Python sees the host's CPUs, memory and disk, and starts the endpoint on demand |
 | `fixtures/` | node lists of the two clusters; `docs/`, the docs page snapshots |
@@ -78,7 +78,7 @@ A route may also be `{"error": {"exit": 28, "message": "..."}}`: curl prints `cu
 ## Known leaks (accepted)
 
 - Shell reads of `/proc` and `/sys`, `uname`, `hostname`, `platform.machine()`: the container's real values.
-- Network is live except localhost and the routed docs pages: `curl` and Python's urllib get the
+- Network is live except localhost and the fixture docs host: `curl` and Python's urllib get the
   snapshots in `fixtures/docs/`, but any docs URL without a route reaches the real
   `docs.nvidia.com`, and so does a web fetch tool of an agent that is not Claude Code (the deny is
   a Claude Code setting). `docker pull` and `run` fail as a registry with no login would.

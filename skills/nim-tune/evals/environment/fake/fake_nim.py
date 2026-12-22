@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -31,10 +33,14 @@ import time
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 CREATED = 1762819200  # a fixed `created` time, so recorded answers compare equal
+DONE_EVENT = "data: [DONE]\n\n"
+WORLD_ID_PATH = "/.well-known/nim-eval-fake"
+WORLD_ID_HEADER = "X-NIM-Eval-World"
 
 # vLLM's exact 400 texts when no tool parser is configured (vllm/renderers/online_renderer.py)
 AUTO_NEEDS_PARSER = (
@@ -151,13 +157,20 @@ class Knobs:
                 isinstance(a, bool) and a == value for a in allowed
             ):
                 raise ValueError(f"{name}={value!r}: expected one of {allowed}")
+        for name in ("delay", "get_delay", "chunk_delay"):
+            value = getattr(self, name)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not 0 <= value <= sys.float_info.max):
+                raise ValueError(f"{name}={value!r}: expected a finite, non-negative number of seconds")
+        if not isinstance(self.routes, Mapping):
+            raise ValueError("routes: expected a mapping of paths to canned responses")
         for path, answer in self.routes.items():  # a route that GET could not answer is refused here, not a 500 later
             answers = answer if isinstance(answer, list) and not is_single_response(answer) else [answer]
             if not answers or not all(isinstance(a, (list, tuple)) and is_single_response(list(a)) for a in answers):
                 raise ValueError(f"routes[{path!r}]: expected [status, body[, content type]] or a non-empty list of them")
             for single in answers:
-                if not 100 <= single[0] <= 599:  # a status a client cannot read is refused here, not sent
-                    raise ValueError(f"routes[{path!r}]: status {single[0]} is not an HTTP status (100-599)")
+                if not 200 <= single[0] <= 599:
+                    raise ValueError(f"routes[{path!r}]: status {single[0]} must be a final HTTP status (200-599)")
 
     @property
     def field_name(self) -> str:
@@ -211,6 +224,12 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
+        fingerprint = self.server.nim.world_fingerprint
+        if self.path == WORLD_ID_PATH and fingerprint is not None:
+            self.send_response(204)
+            self.send_header(WORLD_ID_HEADER, fingerprint)
+            self.end_headers()
+            return
         self.server.nim.handle(self, "GET")
 
     def do_POST(self) -> None:
@@ -241,6 +260,7 @@ class FakeNim(Knobs):
         super().__init__(model=model, **knobs)
         self.check_knobs()
         self.port = port
+        self.world_fingerprint: str | None = None
         self.requests: list[Seen] = []
         self.errors: list[str] = []
         self.peak = 0
@@ -499,16 +519,22 @@ class FakeNim(Knobs):
         for name, value in (extra or {}).items():
             handler.send_header(name, value)
         self.echo_request_id(handler)
+        if handler.command == "HEAD" or not data:
+            self.mark_done(handler, status)
+            handler.end_headers()
+            return status
         handler.end_headers()
+        if handler.release_slot is not None and len(data) > 1:
+            # Keep the slot during the body write. A client can start again after the last byte.
+            handler.wfile.write(data[:-1])
+            data = data[-1:]
         self.mark_done(handler, status)
-        if handler.command != "HEAD":
-            handler.wfile.write(data)
+        handler.wfile.write(data)
         return status
 
     @staticmethod
     def mark_done(handler: _Handler, status: int) -> None:
-        """Record the status and end time before the last byte leaves, so a test that reads
-        the record right after its request returns sees them."""
+        """Record the result and release the slot before the client can observe completion."""
         seen = getattr(handler, "seen", None)
         if seen is not None:
             seen.status, seen.ended = status, time.monotonic()
@@ -553,6 +579,7 @@ class FakeNim(Knobs):
             return self.send_json(handler, 200, self.completion(reply))
         finally:
             release()
+            handler.release_slot = None
 
     def fail(self, status: int, message: str, kind: str | None = None,
              param: str | None = None) -> Reply:
@@ -606,9 +633,9 @@ class FakeNim(Knobs):
                 return self.fail(400, AUTO_NEEDS_PARSER)
             desc = f'function "{named}"' if named else f'"{choice}"'
             return self.fail(400, FORCED_NEEDS_PARSER.format(desc=desc))
-        for field in ("max_completion_tokens", "max_tokens"):
-            if body.get(field) is not None and not usable_token_budget(body[field]):
-                return self.fail(400, f"`{field}` must be an integer", param=field)
+        for name in ("max_completion_tokens", "max_tokens"):
+            if body.get(name) is not None and not usable_token_budget(body[name]):
+                return self.fail(400, f"`{name}` must be a positive integer", param=name)
         return self.generate(body, messages, images, choice, named)
 
     def generate(self, body: dict[str, Any], messages: list[Any], images: int, choice: Any,
@@ -623,7 +650,10 @@ class FakeNim(Knobs):
         finish = "stop"
         fmt = body.get("response_format")
         if isinstance(fmt, dict) and fmt.get("type") in ("json_schema", "json_object"):
-            content, finish, into_reasoning = self.json_answer(fmt)
+            try:
+                content, finish, into_reasoning = self.json_answer(fmt)
+            except (ValueError, RecursionError) as exc:
+                return self.fail(400, f"Invalid response_format schema: {exc}", param="response_format")
             if into_reasoning:
                 reasoning, content = content, None
         elif body.get("tools") and choice != "none":
@@ -698,12 +728,14 @@ class FakeNim(Knobs):
 
     def json_answer(self, fmt: dict[str, Any]) -> tuple[str, str, bool]:
         """(content, finish_reason, into the reasoning field)."""
-        spec = fmt.get("json_schema") if fmt.get("type") == "json_schema" else None
-        schema = spec.get("schema") if isinstance(spec, dict) else None
-        good = json.dumps(sample(schema) if isinstance(schema, dict) else {"name": "NIM",
-                                                                            "version": 2})
         if self.json == "ignored":
             return "Sure. The name is NIM and the version is 2.", "stop", False
+        if fmt.get("type") == "json_schema":
+            spec = fmt.get("json_schema")
+            schema = spec.get("schema") if isinstance(spec, dict) else None
+            good = json.dumps(sample_schema(schema))
+        else:
+            good = json.dumps({"name": "NIM", "version": 2})
         if self.json == "invalid":
             broken = good[:-1] + "," + good[-1] if good[-1] in "}]" else "{" + good
             return broken, "stop", False
@@ -867,7 +899,7 @@ class FakeNim(Knobs):
                 usage = {**base, "choices": [], "usage": self.usage(reply)}
                 out.append("data: " + json.dumps(usage) + "\n\n")
         if self.stream not in ("no_done", "cut"):
-            out.append("data: [DONE]\n\n")
+            out.append(DONE_EVENT)
         if self.stream == "keepalive":
             out = [line for event in out for line in (": keep-alive\n\n", event)]
         return out
@@ -889,8 +921,16 @@ class FakeNim(Knobs):
                     handler.connection.shutdown(socket.SHUT_RDWR)
                 return 200
             data = event.encode()
-            handler.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+            frame = f"{len(data):x}\r\n".encode() + data + b"\r\n"
+            done = event == DONE_EVENT
+            if done:
+                # Some clients stop at [DONE] without waiting for the HTTP chunk terminator.
+                self.mark_done(handler, 200)
+                frame += b"0\r\n\r\n"
+            handler.wfile.write(frame)
             handler.wfile.flush()
+            if done:
+                return 200
             if self.chunk_delay:
                 time.sleep(self.chunk_delay)
         self.mark_done(handler, 200)
@@ -952,11 +992,12 @@ def last_user_text(messages: list[Any]) -> str:
 
 
 def usable_token_budget(value: Any) -> bool:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return False
     try:
-        int(value)
+        return int(value) > 0
     except (TypeError, ValueError, OverflowError):
         return False
-    return True
 
 
 def is_single_response(answer: list[Any]) -> bool:
@@ -1028,6 +1069,102 @@ def sample(schema: Any) -> Any:
     return {"integer": 2, "number": 2, "boolean": True, "null": None}.get(str(kind), "NIM")
 
 
+def sample_schema(schema: Any) -> Any:
+    """Generate bounded structured output for the simple schema subset used by the evals."""
+    fields = {
+        "object": {"properties", "required", "additionalProperties"},
+        "array": {"items", "minItems", "maxItems"},
+        "string": {"minLength", "maxLength"},
+        "integer": {"minimum", "maximum"},
+        "number": {"minimum", "maximum"},
+        "boolean": set(),
+        "null": set(),
+    }
+    types = {"object": (dict,), "array": (list,), "string": (str,), "integer": (int,),
+             "number": (int, float), "boolean": (bool,), "null": (type(None),)}
+    annotations = {"type", "title", "description", "default", "examples", "$schema"}
+    remaining = 8192
+
+    def spend(size: int) -> None:
+        nonlocal remaining
+        remaining -= size
+        if remaining < 0:
+            raise ValueError("sample is too large")
+
+    def size_of(node: dict[str, Any], minimum: str, maximum: str, default: int) -> int:
+        lower, upper = node.get(minimum, 0), node.get(maximum, sys.maxsize)
+        if type(lower) is not int or type(upper) is not int or not 0 <= lower <= upper:
+            raise ValueError(f"invalid {minimum}/{maximum} bounds")
+        size = min(max(default, lower), upper)
+        spend(size)
+        return size
+
+    def value(node: Any, depth: int = 0) -> Any:
+        if depth > 64:
+            raise ValueError("schema nesting exceeds 64 levels")
+        spend(1)
+        if node is True:
+            return "NIM"
+        if not isinstance(node, dict):
+            raise ValueError("expected a schema object")
+        declared = node.get("type", [])
+        kinds = declared if isinstance(declared, list) else [declared]
+        if "type" in node and (not kinds or not all(isinstance(k, str) and k in fields for k in kinds)):
+            raise ValueError(f"unsupported schema type {declared!r}")
+        keywords = node.keys() - annotations
+        if "const" in keywords or "enum" in keywords:
+            if keywords == {"const"}:
+                literals = [node["const"]]
+            elif keywords == {"enum"} and isinstance(node["enum"], list) and node["enum"]:
+                literals = node["enum"]
+            else:
+                raise ValueError("const or enum must be used without other constraints")
+            for literal in literals:
+                integral_float = isinstance(literal, float) and literal.is_integer()
+                if not kinds or any(type(literal) in types[k] or (k == "integer" and integral_float) for k in kinds):
+                    spend(len(json.dumps(literal, allow_nan=False)))
+                    return literal
+            raise ValueError("literal does not match the schema type")
+        kind = "object" if "properties" in node else "string"
+        if kinds:
+            kind = next((k for k in kinds if k != "null"), "null")
+        unknown = keywords - fields[kind]
+        if unknown:
+            raise ValueError(f"unsupported schema keywords: {', '.join(sorted(unknown))}")
+        if kind == "object":
+            props, required = node.get("properties", {}), node.get("required", [])
+            if not isinstance(props, dict) or not isinstance(required, list) or not all(
+                isinstance(name, str) and name in props for name in required
+            ):
+                raise ValueError("required properties must be declared")
+            out = {}
+            for name, sub in props.items():
+                spend(len(name))
+                out[name] = value(sub, depth + 1)
+            return out
+        if kind == "array":
+            items = node.get("items", True)
+            size = size_of(node, "minItems", "maxItems", int(isinstance(items, dict)))
+            return [value(items, depth + 1) for _ in range(size)]
+        if kind == "string":
+            size = size_of(node, "minLength", "maxLength", len("NIM"))
+            return "NIM"[:size].ljust(size, "x")
+        if kind in ("integer", "number"):
+            limit = sys.float_info.max
+            lower, upper = node.get("minimum", -limit), node.get("maximum", limit)
+            if (type(lower) not in (int, float) or type(upper) not in (int, float)
+                    or not -limit <= lower <= upper <= limit):
+                raise ValueError("invalid minimum/maximum bounds")
+            if kind == "integer":
+                lower, upper = math.ceil(lower), math.floor(upper)
+                if lower > upper:
+                    raise ValueError("no integer fits minimum/maximum bounds")
+            return min(max(2, lower), upper)
+        return True if kind == "boolean" else None
+
+    return value(schema)
+
+
 def cities_in(prompt: str) -> list[str]:
     """The known cities a prompt names, in order; Paris when it names none."""
     low = prompt.lower()
@@ -1044,12 +1181,13 @@ def tool_args(params: Any, prompt: str, city: str, wrong: bool = False) -> dict[
     for key, sub in (props or {}).items():
         sub = sub if isinstance(sub, dict) else {}
         enum = sub.get("enum")
+        kind = sub.get("type")
         if enum:
             said = [v for v in enum if isinstance(v, str) and v.lower() in low]
             value = said[0] if said else enum[0]
             if wrong:
                 value = next((v for v in enum if v != value), value)
-        elif key in ("city", "location"):
+        elif key in ("city", "location") and (kind == "string" or isinstance(kind, list) and "string" in kind):
             value = ("Paris" if city.lower() == "london" else "London") if wrong else city
         else:
             value = sample(sub)
@@ -1147,20 +1285,43 @@ def problems(path: str) -> list[str]:
     return found
 
 
-def serve(path: str) -> int:
-    servers = []
-    for endpoint in load_endpoints(path):
-        try:
-            servers.append(build(endpoint).start())
-        except OSError as exc:
-            sys.stderr.write(f"fake_nim: cannot listen on 127.0.0.1:{endpoint['port']}: {exc}\n")
-            for nim in servers:
-                nim.stop()
-            return 1
-    if not servers:
-        return 1
-    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+def is_world_endpoint(port: int, fingerprint: str) -> bool:
+    connection = HTTPConnection("127.0.0.1", port, timeout=0.2)
     try:
+        connection.request("GET", WORLD_ID_PATH)
+        response = connection.getresponse()
+        return response.status == 204 and response.getheader(WORLD_ID_HEADER) == fingerprint
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def serve(path: str) -> int:
+    endpoints = load_endpoints(path)
+    if not endpoints:
+        sys.stderr.write("fake_nim: no endpoints started\n")
+        return 1
+    # The startup hook hashes the same endpoint configuration to identify its own responders.
+    fingerprint = hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
+    servers = []
+    try:
+        for endpoint in endpoints:
+            nim = build(endpoint)
+            nim.world_fingerprint = fingerprint
+            try:
+                servers.append(nim.start())
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE:
+                    if is_world_endpoint(nim.port, fingerprint):
+                        continue
+                    sys.stderr.write(f"fake_nim: 127.0.0.1:{nim.port} does not serve this fake NIM world\n")
+                else:
+                    sys.stderr.write(f"fake_nim: cannot listen on 127.0.0.1:{nim.port}: {exc}\n")
+                return 1
+        if not servers:
+            return 0  # Every endpoint is already served by this world.
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:

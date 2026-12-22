@@ -183,6 +183,13 @@ def test_items_hash_depends_on_the_items_not_the_answers() -> None:
     assert nb_accuracy.items_hash(a) != nb_accuracy.items_hash(c)
 
 
+@pytest.mark.parametrize("params", [None, {}, {"input": []}, {"input": "different item"}])
+def test_items_hash_requires_consistent_input_metadata(params: object) -> None:
+    rows = [rollout(0, 1.0), rollout(0, 1.0, repeat=1)]
+    rows[1]["responses_create_params"] = params
+    assert nb_accuracy.items_hash(rows) is None
+
+
 @pytest.mark.parametrize(
     ("rows", "agg", "limit", "repeats", "kind", "word"),
     [
@@ -201,6 +208,22 @@ def test_check_results_refuses_bad_output(
 ) -> None:
     got, why = nb_accuracy.check_results(rows, agg, limit, repeats)
     assert got == kind and word in why
+
+
+def test_check_results_rejects_uneven_repeats_even_when_total_matches() -> None:
+    rows = [rollout(0, 1.0, repeat) for repeat in range(3)] + [rollout(1, 1.0)]
+    assert nb_accuracy.check_results(rows, aggregate(2, 4), None, 2) == (
+        "tool_failed", "not every task has 2 rollouts",
+    )
+
+
+@pytest.mark.parametrize("reward", [None, True, "invalid", float("nan"), float("inf"), -0.1, 1.1])
+def test_check_results_rejects_invalid_rewards(reward: object) -> None:
+    row = rollout(0, 1.0)
+    row["reward"] = reward
+    assert nb_accuracy.check_results([row], aggregate(1, 1), None, 1) == (
+        "tool_failed", "a rollout reward must be a number between 0 and 1",
+    )
 
 
 def test_check_results_accepts_good_output_and_a_few_cut_answers() -> None:

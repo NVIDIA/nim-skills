@@ -65,8 +65,8 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 
 # One shim per tool in /usr/local/bin (an absolute PATH folder ahead of /usr/bin). Each runs the
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
-# The curl shim makes sure the fake NIM endpoint is up for a localhost address, sends the remote
-# endpoints the cases name to fake_curl.py, and runs the real curl for everything else.
+# The curl shim starts the local fake NIM through Python's startup hook and handles fixture
+# hosts before delegating other requests to real curl.
 RUN set -eu; \
     py="$(command -v python3)"; \
     curl_real="/usr/bin/curl"; \
@@ -75,10 +75,8 @@ RUN set -eu; \
         > "/usr/local/bin/$tool"; \
       chmod 755 "/usr/local/bin/$tool"; \
     done; \
-    printf '%s\n' '#!/bin/sh' 'case "$*" in' \
-      "  *localhost*|*127.0.0.1*) $py -I -c pass ;;" \
-      "  *://gpu-0[123]:8000/*|*://judge:8000/*|*://candidate.example:8000/*|*://baseline.example:8000/*) exec $py -I /opt/nim-eval-fake/fake_curl.py $curl_real \"\$@\" ;;" \
-      'esac' "exec $curl_real \"\$@\"" > /usr/local/bin/curl; \
+    exec_line="exec $py -I /opt/nim-eval-fake/fake_curl.py $curl_real \"\$@\""; \
+    printf '%s\n' '#!/bin/sh' "$exec_line" > /usr/local/bin/curl; \
     chmod 755 /usr/local/bin/curl; \
     test "$(command -v nvidia-smi)" = /usr/local/bin/nvidia-smi; \
     nvidia-smi --query-gpu=index,name --format=csv,noheader | grep -q '^7, NVIDIA H100 NVL$'; \

@@ -435,6 +435,45 @@ def test_a_baseline_run_folder_without_a_manifest_is_bad_input(
     assert code == 3 and "no manifest.json" in payload["errors"][0]["message"]
 
 
+def test_after_tune_eval_can_plan_against_its_saved_baseline(tmp_path, capsys, monkeypatch):
+    evals_dir = SCRIPTS.parent / "evals"
+    cases = json.loads((evals_dir / "evals.json").read_text())["cases"]
+    case = next(case for case in cases if case["id"] == "real-accuracy-after-tune")
+    (fixture,) = case["files"]
+    assert f"/workspace/input/{fixture.rstrip('/')}" in case["question"]
+    baseline = tmp_path / fixture
+    shutil.copytree(evals_dir / fixture, baseline)
+    manifest_path = baseline / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    gym_image = manifest["accuracy"]["gym_image"]
+    assert gym_image in case["question"]
+
+    probes = []
+
+    def check_endpoint(base, model, key=None):
+        probes.append((base, model, key))
+        return [model], []
+
+    monkeypatch.setattr(nb_common, "check_endpoint", check_endpoint)
+    code, result = run([
+        "accuracy", "--endpoint", "http://gpu-03:8000/v1", "--model", "kvfp8",
+        "--gym-image", gym_image, "--sets", "gsm8k,ifeval", "--limit", "12",
+        "--baseline", str(baseline), "--out", str(tmp_path / "candidate"), "--dry-run",
+    ], capsys)
+    assert code == 0 and result["next"] == "ask_user_to_approve", result
+    assert probes == [("http://gpu-03:8000", "kvfp8", None)]
+    plan = result["facts"]["plan"]
+    assert result["facts"]["plan_id"] == nb_common.plan_id(plan)
+    assert plan["baseline"] == {
+        "kind": "run", "path": str(baseline), "manifest": nb_common.sha256_text(manifest_path.read_text()),
+    }
+    assert not nimbench.nb_compare.manifest_diff(plan, manifest["accuracy"], nimbench.nb_accuracy.MATCH_FIELDS)
+    for name in plan["sets"]:
+        scores = nimbench.nb_compare.current_scores(baseline, manifest, name)
+        assert scores is not None and len(scores["rewards"]) == plan["limits"][name]
+    assert not (tmp_path / "candidate").exists()
+
+
 def test_local_and_kubernetes_clients_need_their_tools(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

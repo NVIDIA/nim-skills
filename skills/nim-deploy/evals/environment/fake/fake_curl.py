@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""curl for the eval world: a URL in the world's `http.routes` is answered from the world, any
-other call runs the real curl unchanged.
+"""curl for the eval world: fixture hosts answer from the world's `http.routes` and return 404
+for unlisted paths. Calls to other hosts run the real curl.
 
     fake_curl.py REAL_CURL [curl arguments...]
 
@@ -55,8 +55,10 @@ def load_routes() -> tuple[dict[str, dict], str]:
 
 
 def whole_number(key: str, what: str, value: object) -> int:
-    """int(VALUE), or ValueError: JSON can decode 1e999 to infinity, and int() of that raises OverflowError."""
+    """Accept integers and their text representation without rounding JSON numbers."""
     try:
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            raise ValueError
         return int(value)
     except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError(f"route {key!r}: {what} {value!r} is not a whole number") from exc
@@ -66,11 +68,14 @@ def check_route(key: object, route: object) -> None:
     """Raise TypeError or ValueError for a route the shims could not answer from: each field they read is checked."""
     if not isinstance(key, str) or not isinstance(route, dict):
         raise TypeError(f"route {key!r} must be an object")
+    url = urllib.parse.urlsplit(key.removesuffix("*"))
+    if url.scheme not in {"http", "https"} or not url.hostname or url.port == 0 or "*" in url.netloc:
+        raise ValueError(f"route {key!r} must have a valid HTTP(S) authority")
     for field in ("file", "json", "content_type"):
         if not isinstance(route.get(field, ""), str):
             raise TypeError(f"route {key!r}: {field} must be text")
     status = route.get("status", 200)
-    if isinstance(status, bool) or not 100 <= whole_number(key, "status", status) <= 599:
+    if not 100 <= whole_number(key, "status", status) <= 599:
         raise ValueError(f"route {key!r}: status {status!r} is not an HTTP status")
     error = route.get("error")
     if error:
@@ -79,6 +84,11 @@ def check_route(key: object, route: object) -> None:
         whole_number(key, "error exit", error.get("exit", 7))
         if not isinstance(error.get("message", ""), str):
             raise TypeError(f"route {key!r}: error message must be text")
+
+
+def normalize_url(url: str) -> urllib.parse.SplitResult:
+    parts = urllib.parse.urlsplit(url)
+    return parts._replace(netloc=parts.netloc.lower())
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
@@ -90,7 +100,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     def absolute(route: dict, folder: str) -> dict:
         return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
 
-    merged = {url: absolute(route, base) for url, route in routes.items()}
+    merged = {normalize_url(url).geturl(): absolute(route, base) for url, route in routes.items()}
     for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
         try:
             with open(path, encoding="utf-8") as fh:
@@ -101,7 +111,14 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
             staged = {}
             for key, route in extra.items():
                 check_route(key, route)  # every route is read before any is applied: all or nothing
-                staged[key] = absolute(route, folder)
+                item = absolute(route, folder)
+                if "file" in item:
+                    filename = item["file"]
+                    if not os.path.isfile(filename):
+                        raise ValueError(f"route {key!r}: expected a readable fixture file: {filename}")
+                    with open(filename, "rb"):
+                        pass
+                staged[normalize_url(key).geturl()] = item
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
             continue
@@ -113,14 +130,15 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
 
 
 def find_route(routes: dict[str, dict], url: str) -> dict | None:
-    parts = urllib.parse.urlsplit(url)
+    parts = normalize_url(url)
+    url = parts.geturl()
     plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
     if url in routes:  # `in`, not truthiness: an empty route {} is a route (200, null)
         return routes[url]
     if plain in routes:
         return routes[plain]
     prefixes = sorted((key for key in routes if key.endswith("*")), key=len, reverse=True)
-    key = next((key for key in prefixes if plain.startswith(key[:-1])), None)
+    key = next((key for key in prefixes if url.startswith(key[:-1])), None)
     return routes[key] if key else None
 
 
@@ -128,10 +146,14 @@ def parse(args: list[str]) -> dict | None:
     """The options this fake acts on, or None when an argument is one it cannot read safely."""
     opts: dict = {"urls": [], "outputs": [], "write_out": None, "head": False, "include": False,
                   "dump_header": None, "fail": False, "fail_with_body": False, "silent": False,
-                  "show_error": False, "method": None, "data": False, "upload": False, "get": False}
+                  "show_error": False, "method": None, "data": [], "upload": False, "get": False,
+                  "next": False, "unsupported": False}
     i = 0
     while i < len(args):
         arg = args[i]
+        if arg == "--":
+            opts["urls"].extend(args[i + 1:])
+            break
         if arg.startswith("--"):
             name, eq, inline = arg.partition("=")
             value = None
@@ -144,7 +166,7 @@ def parse(args: list[str]) -> dict | None:
                         return None
                     value = args[i]
             elif eq:
-                return None
+                opts["unsupported"] = True
             apply_long(opts, name, value)
         elif arg.startswith("-") and len(arg) > 1:
             j = 1
@@ -170,13 +192,19 @@ def parse(args: list[str]) -> dict | None:
 def apply_short(opts: dict, flag: str, value: str | None) -> None:
     names = {"o": "--output", "O": "--remote-name", "w": "--write-out", "I": "--head", "i": "--include",
              "D": "--dump-header", "f": "--fail", "s": "--silent", "S": "--show-error", "X": "--request",
-             "d": "--data", "F": "--form", "T": "--upload-file", "G": "--get"}
-    if flag in names:
+             "d": "--data", "F": "--form", "T": "--upload-file", "G": "--get", "K": "--config"}
+    if flag == ":":
+        opts["next"] = True
+    elif flag in names:
         apply_long(opts, names[flag], value)
 
 
 def apply_long(opts: dict, name: str, value: str | None) -> None:
-    if name == "--output":
+    if name == "--next":
+        opts["next"] = True
+    elif name == "--config":
+        opts["unsupported"] = True
+    elif name == "--output":
         opts["outputs"].append((False, value))
     elif name == "--remote-name":
         opts["outputs"].append((True, None))
@@ -190,7 +218,7 @@ def apply_long(opts: dict, name: str, value: str | None) -> None:
         opts["method"] = (value or "").upper()
     elif name in ("--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json",
                   "--form", "--form-string"):
-        opts["data"] = True
+        opts["data"].append((name, value or ""))
     elif name == "--upload-file":
         opts["upload"] = True
     elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body", "--get"):
@@ -206,6 +234,25 @@ def method_of(opts: dict) -> str:
     if opts["upload"]:
         return "PUT"
     return "POST" if opts["data"] and not opts["get"] else "GET"
+
+
+def query_data(opts: dict) -> str:
+    """Collect inline `--get` data. The fixture shim does not read local files for query values."""
+    fields = []
+    for name, value in opts["data"]:
+        if name == "--data-urlencode":
+            key, has_equals, content = value.partition("=")
+            if "@" in key:
+                raise ValueError("--get with a query data file is unsupported")
+            encoded = urllib.parse.quote_plus(content if has_equals else key)
+            fields.append(f"{key}={encoded}" if key and has_equals else encoded)
+        elif name in {"--data", "--data-raw", "--data-binary", "--data-ascii"}:
+            if name != "--data-raw" and value.startswith("@"):
+                raise ValueError("--get with a query data file is unsupported")
+            fields.append(value)
+        else:
+            raise ValueError(f"--get with {name} is unsupported")
+    return "&".join(fields)
 
 
 def answer(route: dict, base: str) -> tuple[int, bytes, str]:
@@ -232,9 +279,19 @@ def write_out(template: str, url: str, status: int, size: int, kind: str,
 
 def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
     code = 0
+    method = method_of(opts)
+    try:
+        data = query_data(opts) if opts["get"] else ""
+    except ValueError as exc:
+        sys.stderr.write(f"curl: (2) eval world: {exc}\n")
+        return 2
     for index, url in enumerate(opts["urls"]):
+        if data:
+            parsed = urllib.parse.urlsplit(url)
+            query = f"{parsed.query}&{data}" if parsed.query else data
+            url = parsed._replace(query=query).geturl()
         route = find_route(routes, url)
-        if route.get("error"):
+        if route is not None and route.get("error"):
             code = int(route["error"].get("exit", 7))
             error = route["error"].get("message", "unreachable")
             if opts["write_out"]:
@@ -243,15 +300,19 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
             if not opts["silent"] or opts["show_error"]:
                 sys.stderr.write(f"curl: ({code}) {error}\n")
             continue
-        status, body, kind = answer(route, base)
-        if method_of(opts) not in ("GET", "HEAD"):  # as the host shim does: the world holds read fixtures only
+        if route is None:
+            status, kind = 404, "application/json"
+            body = b'{"errors":[{"code":"NOT_FOUND","message":"not served by the eval world"}]}'
+        else:
+            status, body, kind = answer(route, base)
+        if method not in ("GET", "HEAD"):  # as the host shim does: the world holds read fixtures only
             status, kind = 405, "application/json"
             body = b'{"errors":[{"code":"METHOD_NOT_ALLOWED","message":"the eval world serves GET only"}]}'
         headers = f"HTTP/2 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
         failed = status >= 400 and (opts["fail"] or opts["fail_with_body"])
         exit_code = 22 if failed else 0
         error = f"The requested URL returned error: {status}" if failed else ""
-        payload = b"" if opts["head"] else body
+        payload = b"" if opts["head"] or method == "HEAD" else body
         if failed and not opts["fail_with_body"]:
             payload = b""
         shown = headers + payload if opts["head"] or opts["include"] else payload
@@ -291,13 +352,21 @@ def main(argv: list[str]) -> int:
     routes, base = load_routes()
     opts = parse(args) if routes else None
     if opts and opts["urls"]:
-        served = [find_route(routes, url) is not None for url in opts["urls"]]
-        if all(served):
+        hosts = {normalize_url(url.removesuffix("*")).netloc for url in routes}
+        owned = [normalize_url(url).netloc in hosts for url in opts["urls"]]
+        if any(owned):
+            if not all(owned):
+                sys.stderr.write("curl: (2) eval world: one call mixes URLs the world serves with URLs it does not; "
+                                 "call curl once for each\n")
+                return 2
+            if opts["next"]:
+                sys.stderr.write("curl: (2) eval world: multiple transfer groups are unsupported; "
+                                 "call curl once for each\n")
+                return 2
+            if opts["unsupported"]:
+                sys.stderr.write("curl: (2) eval world: unsupported option on a fixture request\n")
+                return 2
             return serve(opts, routes, base)
-        if any(served):  # never hand a URL the world serves to the real network
-            sys.stderr.write("curl: (2) eval world: one call mixes URLs the world serves with URLs it does not; "
-                             "call curl once for each\n")
-            return 2
     os.execv(real, [real, *args])
     return 127  # not reached
 

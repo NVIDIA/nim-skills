@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -308,17 +309,38 @@ def test_every_endpoint_is_listening_when_the_hook_returns(tmp_path):
 
 
 def test_the_hook_reports_it_when_an_endpoint_never_comes_up(tmp_path):
-    first = free_port()
-    with socket.socket() as taken:  # another listener holds the first endpoint, so the server cannot start
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        _, env = hook_env(tmp_path, [taken.getsockname()[1], first])
+    port = free_port()
+    _, env = hook_env(tmp_path, [port])
+    (tmp_path / "fake_nim.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    result = import_hook(env)
+    assert "not every fake NIM endpoint" in result.stderr
+    assert refused(port)
+
+
+def test_the_hook_starts_missing_endpoints_when_one_is_already_listening(tmp_path):
+    with fake_nim.FakeNim("acme/custom-llm-7b") as existing:
+        missing = free_port()
+        path, env = hook_env(tmp_path, [existing.port, missing])
+        endpoints = json.loads(path.read_text(encoding="utf-8"))["nim_endpoints"]
+        existing.world_fingerprint = hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
         try:
-            result = import_hook(env, timeout=60)
+            result = import_hook(env)
+            assert "not every fake NIM endpoint" not in result.stderr
+            with urllib.request.urlopen(f"http://127.0.0.1:{missing}/v1/models", timeout=5) as response:
+                assert json.load(response)["data"][0]["id"] == "acme/custom-llm-7b"
         finally:
             stop_launched(env)
-    assert "not every fake NIM endpoint" in result.stderr
-    assert refused(first)  # no partial set is left serving
+
+
+def test_the_hook_reports_an_occupied_port_owned_by_another_service(tmp_path):
+    with fake_nim.FakeNim("foreign") as foreign:
+        _, env = hook_env(tmp_path, [foreign.port])
+        try:
+            result = import_hook(env)
+            assert "not every fake NIM endpoint" in result.stderr
+            assert str(foreign.port) in result.stderr
+        finally:
+            stop_launched(env)
 
 
 def test_python_warns_when_the_host_block_of_the_named_world_is_empty(tmp_path):
@@ -400,13 +422,20 @@ def test_a_port_that_is_not_a_port_is_a_problem(tmp_path, port):
         fake_nim.build({"port": port, "model": "m"})
 
 
-def test_serving_stops_what_it_started_when_one_endpoint_cannot_listen(tmp_path):
+def test_serving_stops_what_it_started_on_an_unexpected_bind_error(tmp_path, monkeypatch):
     first = free_port()
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": taken.getsockname()[1], "model": "m"}])
-        assert fake_nim.serve(path) == 1
+    second = free_port()
+    start = fake_nim.FakeNim.start
+
+    def fail_to_bind(server):
+        if server.model == "denied":
+            assert not refused(first)
+            raise OSError(errno.EACCES, "cannot bind")
+        return start(server)
+
+    monkeypatch.setattr(fake_nim.FakeNim, "start", fail_to_bind)
+    path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": second, "model": "denied"}])
+    assert fake_nim.serve(path) == 1
     assert refused(first)
 
 
@@ -458,8 +487,14 @@ def test_the_started_run_points_at_the_container_and_port_of_this_world(world):
     assert run(world, "docker", "port", state["inputs"]["name"]["value"])[1] == "8000/tcp -> 0.0.0.0:%s\n" % state["inputs"]["port"]["value"]
 
 
-def test_the_date_refresh_dates_the_three_results(tmp_path):
-    for name in ("nim-select/select.json", "nim-select/select-k8s.json", "tune/final/recommended_config.json"):
+def test_the_date_refresh_updates_handoffs_and_the_operator_docs_check(tmp_path):
+    operator_run = ".nim-deploy/runs/20260101T000000-operator-llama/state.json"
+    for name in (
+        "nim-select/select.json",
+        "nim-select/select-k8s.json",
+        "tune/final/recommended_config.json",
+        operator_run,
+    ):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text((SEED / name).read_text(encoding="utf-8"), encoding="utf-8")
@@ -471,6 +506,7 @@ def test_the_date_refresh_dates_the_three_results(tmp_path):
         "nim-select/select.json": load(tmp_path / "nim-select/select.json")["environment_summary"]["captured_at"],
         "nim-select/select-k8s.json": load(tmp_path / "nim-select/select-k8s.json")["environment_summary"]["captured_at"],
         "tune/final/recommended_config.json": load(tmp_path / "tune/final/recommended_config.json")["created_at"],
+        operator_run: load(tmp_path / operator_run)["docs_check"]["fetched_at"],
     }
     for name, stamp in stamps.items():
         moment = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)

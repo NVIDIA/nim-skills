@@ -235,11 +235,17 @@ def main(argv: list[str] | None = None) -> None:
         emit(True, "allowed", "run", {"command": args.check})
     try:
         payload = json.loads(sys.stdin.read())
-        command = payload.get("tool_input", {}).get("command", "")
+        tool_input = payload.get("tool_input", {})
+        command = tool_input.get("command")
+        if payload.get("tool_name") == "Bash" or "command" in tool_input:
+            if not isinstance(command, str) or not command.strip():
+                raise ValueError("the Bash event has no command string")
+            reason = decide(command)
+        else:
+            reason = None
     except (ValueError, AttributeError):
         print("bench_guard: cannot read the tool call", file=sys.stderr)
         raise SystemExit(2) from None
-    reason = decide(command) if isinstance(command, str) else None
     if reason:
         print(f"bench_guard: {reason}", file=sys.stderr)
         raise SystemExit(2)

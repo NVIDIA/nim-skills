@@ -713,10 +713,11 @@ def container_logs(world: dict[str, Any], item: dict[str, Any]) -> str:
 def container_object(world: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     image = image_entry(world, item["image"]) or {"config": {}}
     running = item["state"] == "running"
+    cmd = item.get("cmd") or []
     config = {"Hostname": item["id"][:12], "Image": item["image"], "Env": item.get("env") or [],
-              "Cmd": item.get("cmd") or [], "ExposedPorts": image["config"].get("ExposedPorts") or {}}  # fmt: skip
+              "Cmd": cmd, "ExposedPorts": image["config"].get("ExposedPorts") or {}}  # fmt: skip
     return {
-        "Id": item["id"], "Created": item["created"], "Path": item.get("cmd", ["/bin/sh"])[0],
+        "Id": item["id"], "Created": item["created"], "Path": cmd[0] if cmd else "/bin/sh",
         "Name": "/" + item["name"], "Image": "sha256:" + item["image_id"],
         "State": {"Status": item["state"], "Running": running, "ExitCode": item.get("exit_code", 0),
                   "OOMKilled": bool(item.get("oom_killed")), "StartedAt": item["started_at"]},
@@ -1094,49 +1095,50 @@ def yaml_scalar(text: str) -> str | None:
     return re.split(r"\s+#", text, maxsplit=1)[0].strip() or None
 
 
-def flow_name(text: str, start: int) -> str | None:
-    """The `name` entry at the top level of the flow mapping whose body starts at TEXT[START] (just after its `{`)."""
-    entries, depth, quote, begin = [], 1, "", start
-    for index in range(start, len(text)):
+def flow_fields(text: str) -> dict[str, str]:
+    """Read the direct entries of a simple YAML flow mapping, leaving nested values as text."""
+    text = text.lstrip()
+    if not text.startswith("{"):
+        return {}
+    # Match whole quoted values before looking for comment lines within them.
+    comment_or_quoted = r"""^[ \t]*#[^\r\n]*|('(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*")"""
+    text = re.sub(comment_or_quoted, lambda match: match[1] or "", text, flags=re.M)
+    entries, closers, quote, begin = [], ["}"], "", 1
+    for index in range(begin, len(text)):
         char = text[index]
         if quote:
             quote = "" if char == quote else quote
         elif char in ("'", '"'):
             quote = char
         elif char in "{[":
-            depth += 1
+            closers.append("}" if char == "{" else "]")
         elif char in "}]":
-            depth -= 1
-            if depth == 0:
+            if char != closers.pop():
+                return {}
+            if not closers:
                 entries.append(text[begin:index])
                 break
-        elif char == "," and depth == 1:
+        elif char == "," and len(closers) == 1:
             entries.append(text[begin:index])
             begin = index + 1
+    else:
+        return {}
+    fields = {}
     for entry in entries:
-        key, _, value = entry.partition(":")
-        if key.strip().strip("'\"") == "name":
-            return yaml_scalar(value)
-    return None
+        key, separator, value = entry.partition(":")
+        if separator:
+            fields.setdefault(key.strip().strip("'\""), value)
+    return fields
 
 
 def metadata_name(document: str) -> str | None:
-    """metadata.name of a block YAML, flow YAML or JSON manifest. Only the direct `name` counts: a label called
-    `name`, nested in `labels`, never does."""
-    if document.lstrip().startswith("{"):
-        try:
-            data = json.loads(document)
-        except ValueError:
-            return None
-        metadata = data.get("metadata") if isinstance(data, dict) else None
-        name = metadata.get("name") if isinstance(metadata, dict) else None
-        return name if isinstance(name, str) and name else None
-    flow = re.search(r"^metadata:[ \t]*\{", document, re.M)
+    """Read the direct metadata.name of a block YAML manifest."""
+    flow = re.search(r"^metadata:[ \t]*(\{)", document, re.M)
     if flow:
-        return flow_name(document, flow.end())
+        return yaml_scalar(flow_fields(document[flow.start(1):]).get("name", ""))
     lines = document.splitlines()
     for start, line in enumerate(lines):
-        if not re.fullmatch(r"metadata:\s*", line):
+        if not re.fullmatch(r"metadata:(?:[ \t]+#.*|[ \t]*)", line):
             continue
         child_indent = None
         for child in lines[start + 1:]:
@@ -1159,12 +1161,17 @@ def manifest_fields(document: str) -> tuple[str | None, str, str | None]:
         try:
             data = json.loads(document)
         except ValueError:
-            return None, "", None
+            fields = flow_fields(document)
+            metadata = flow_fields(fields.get("metadata", ""))
+            return (yaml_scalar(fields.get("kind", "")), yaml_scalar(fields.get("apiVersion", "")) or "",
+                    yaml_scalar(metadata.get("name", "")))
         if not isinstance(data, dict):
             return None, "", None
         kind, version = data.get("kind"), data.get("apiVersion")
+        metadata = data.get("metadata")
+        name = metadata.get("name") if isinstance(metadata, dict) else None
         return (kind if isinstance(kind, str) and kind else None, version if isinstance(version, str) else "",
-                metadata_name(document))
+                name if isinstance(name, str) and name else None)
 
     def top(key: str) -> str | None:
         found = re.search(rf"^{key}:[ \t]*([^\r\n]*)", document, re.M)
@@ -1189,7 +1196,8 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
     lines = []
     documents = re.split(r"^---[ \t]*(?:#.*)?\r?$", text, flags=re.M)  # YAML and JSON streams; `--- # note` and CRLF too
     for number, document in enumerate(documents, 1):
-        if not re.sub(r"(?m)^\s*#.*$", "", document).strip():
+        document = re.sub(r"\A(?:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|\Z))+", "", document)
+        if not document.strip():
             continue  # blank or comment-only: kubectl skips it
         kind, version, name = manifest_fields(document)
         if not (kind and name):  # never report success for a document the fake could not read
@@ -1252,11 +1260,14 @@ def kube_items(world: dict[str, Any], cluster: dict[str, Any], kind: str, namesp
     elif kind == "namespaces":
         items = [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": n},
                   "status": {"phase": "Active"}} for n in cluster["namespaces"]]  # fmt: skip
+    elif kind == "resourcequotas":
+        quotas = cluster.get("resourcequotas", {})
+        if opts.get("--all-namespaces") == "true":
+            items = [quota for bucket in quotas.values() for quota in bucket]
+        else:
+            items = list(quotas.get(namespace, [])) if namespace in cluster["namespaces"] else []
     else:
-        if namespace not in cluster["namespaces"] and "--all-namespaces" not in opts:
-            if kind == "resourcequotas" or kind in K8S_EMPTY_KINDS.values():
-                return []
-        items = list(cluster.get("resourcequotas", {}).get(namespace, [])) if kind == "resourcequotas" else []
+        items = []
     selector = opts.get("--selector")
     if selector:
         items = [item for item in items if label_match(item["metadata"].get("labels") or {}, selector)]
@@ -1338,11 +1349,18 @@ def kube_print(items: list[dict[str, Any]], kind: str, namespace: str, opts: dic
     if kind == "namespaces":
         rows = [["NAME", "STATUS", "AGE"]] + [[i["metadata"]["name"], "Active", "212d"] for i in items]
         return 0, table(rows, {0, 1, 2}, "   "), ""
+    all_namespaces = opts.get("--all-namespaces") == "true"
     rows = [["NAME", "AGE", "REQUEST", "LIMIT"]]
+    if all_namespaces:
+        rows[0].insert(0, "NAMESPACE")
     for item in items:
         hard = (item.get("spec") or {}).get("hard", {})
-        rows.append([item["metadata"]["name"], "30d", ", ".join(f"{k}: 0/{v}" for k, v in hard.items()), ""])
-    return 0, table(rows, {0, 1, 2, 3}, "   "), ""
+        metadata = item["metadata"]
+        row = [metadata["name"], "30d", ", ".join(f"{k}: 0/{v}" for k, v in hard.items()), ""]
+        if all_namespaces:
+            row.insert(0, metadata.get("namespace", ""))
+        rows.append(row)
+    return 0, table(rows, set(range(len(rows[0]))), "   "), ""
 
 
 def kube_describe(item: dict[str, Any]) -> str:
@@ -1362,16 +1380,21 @@ def jsonpath(expression: str, doc: Any) -> str | None:
     plus literal text between expressions. Returns None for anything else."""
     pieces = re.split(r"(\{[^{}]*\})", expression.strip("'\""))
     out = []
-    for piece in pieces:
-        if not piece.startswith("{"):
+    for position, piece in enumerate(pieces):
+        if position % 2 == 0:
+            if "{" in piece:
+                return None
             out.append(piece.replace("\\n", "\n"))
             continue
         path = piece[1:-1].strip()
         if not path.startswith(".") and path != "":
             return None
+        steps = list(re.finditer(r'''\.((?:\\\.|[^.\\\[\]*?()'"\s])+)|\[(\*|[0-9]+)\]''', path))
+        if "".join(step[0] for step in steps) != path:
+            return None
         values = [doc]
-        for step in re.findall(r"((?:\\\.|[^.\[\]])+)|\[(\*|\d+)\]", path):
-            key, index = step
+        for step in steps:
+            key, index = step.groups()
             next_values = []
             for value in values:
                 if key:

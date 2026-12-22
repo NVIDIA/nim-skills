@@ -589,8 +589,8 @@ def main(argv: list[str] | None = None) -> None:
         epilog=(
             "Example: python3 scripts/check_nim_engagement.py k8s nimtune-mnt4096-abc12 "
             "-n nim-tuning --context my-cluster --arg '--max-num-batched-tokens 4096'\n"
-            "Example: python3 scripts/check_nim_engagement.py docker nimbench-kv085 --sudo "
-            "--env NIM_KVCACHE_PERCENT=0.85"
+            "Example: python3 scripts/check_nim_engagement.py docker nimbench-kv085 "
+            "--spec-file inspect.json --log-file startup.log --env NIM_KVCACHE_PERCENT=0.85"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -625,7 +625,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("-n", "--namespace", help="Kubernetes namespace (required for k8s)")
     parser.add_argument("--context", help="kubectl context (required for k8s)")
     parser.add_argument("--container", help="container in the pod, when there are several")
-    parser.add_argument("--sudo", action="store_true", help="run docker as `sudo -n docker`")
     parser.add_argument(
         "--spec-file", type=Path, help="saved docker inspect or pod JSON instead of a live lookup"
     )
@@ -665,14 +664,13 @@ def main(argv: list[str] | None = None) -> None:
                 EXIT_INPUT,
             )
 
-    docker = ["sudo", "-n", "docker"] if args.sudo else ["docker"]
     kubectl = ["kubectl", "--context", str(args.context), "-n", str(args.namespace)]
     if args.spec_file:
         spec = load_json(read_file(args.spec_file, "--spec-file"), str(args.spec_file),
                          "bad_spec", EXIT_INPUT)  # fmt: skip
     elif args.mode == "docker":
         # containers only: an image, volume or network of that name is never read as the spec
-        spec = load_json(run([*docker, "container", "inspect", args.target]),
+        spec = load_json(run(["docker", "container", "inspect", args.target]),
                          "docker container inspect", "tool_failed", EXIT_EXTERNAL)  # fmt: skip
     else:
         spec = load_json(run([*kubectl, "get", "pod", args.target, "-o", "json"]),
@@ -711,13 +709,13 @@ def main(argv: list[str] | None = None) -> None:
                 EXIT_PRECONDITION,
             )
         since = ["--since", started] if not started.startswith("0001-") else []
-        log = run([*docker, "logs", *since, cid], with_stderr=True)
+        log = run(["docker", "logs", *since, cid], with_stderr=True)
         # --since filters by time only: a restart between the inspect and the read can still
         # let an earlier start's launch line through, so the start must be unchanged after it
         # and the name must still resolve to it: one renamed away (still inspectable by its
         # id) and another given the name would report the old container's settings for it
         for ref in (cid,) if args.spec_file else (cid, args.target):
-            again = load_json(run([*docker, "container", "inspect", ref]),
+            again = load_json(run(["docker", "container", "inspect", ref]),
                               "docker container inspect", "tool_failed", EXIT_EXTERNAL)  # fmt: skip
             again = (again[0] if isinstance(again, list) and again else again) or {}
             if not isinstance(again, dict) or again.get("Id") != cid or started_at(again) != started:

@@ -2,16 +2,16 @@
 name: nim-tune
 description: >-
   Tune vLLM-backed NVIDIA NIM engine or speculative decoding on NIM Operator or Docker, or choose
-  a measured configuration under a latency target. Use for AIPerf tuning reports, including pasted
-  AIPerf numbers, whether a measured candidate qualifies, and recommendation refusals such as
-  campaign_changed. Do not use for deployment-only checks (nim-deploy), plain benchmarks
-  (nim-benchmark), Dynamo routers, disaggregated prefill, or prediction-only sizing. Preview
-  campaigns and require plan approval before creating or removing campaign-owned containers or
-  Kubernetes resources. Developer tests isolate subprocesses and verify targets, output scrubbing,
-  and hook decisions with fixtures. The opt-in tune_guard.py Claude Code Bash PreToolUse hook
-  reads tool-call JSON from stdin and blocks direct target changes, unapproved runs, and
-  credential literals in shell commands. It emits a decision without persisting or sending command
-  text.
+  a measured config under a latency target. Promoted candidates require engagement evidence.
+  If none qualifies, a measured baseline that meets the target can be retained without it.
+  Use for AIPerf reports, pasted numbers, qualification and refusals like campaign_changed.
+  Approved campaigns create, test with AIPerf, and remove their own Kubernetes or Docker resources.
+  Route deployment-only tasks to nim-deploy and benchmark-only tasks to nim-benchmark. Excludes Dynamo,
+  disaggregated prefill and prediction-only sizing. Require plan approval, Docker sudo opt-in and
+  approval for Hugging Face downloads. Helpers check specs and logs, compare runs and write measured
+  deployment handoffs. Fixtures test modules separately.
+  The opt-in tune_guard.py Claude Code Bash PreToolUse hook reads tool-call JSON from stdin and blocks
+  direct target changes, unapproved runs and credential literals without storing or sending command text.
 license: CC-BY-4.0 AND Apache-2.0
 metadata:
   author: NVIDIA
@@ -55,7 +55,9 @@ For a result that misses the target, respond in this order:
 
 ## Hard rules
 1. Never claim a speedup without the untuned NIM measured first, in the same campaign: same node, image, workload, AIPerf version and client. If there is no baseline, offer to measure it first.
-2. Promote a tuned candidate only when it meets the latency target, has three or more valid repeats, proves the setting `engaged`, and beats the baseline under the decide step. Normally this requires a `better` verdict from `compare_aiperf.py` with three or more valid baseline repeats. The decide step defines the measured baseline overload exception. Ask for any missing repeats. When no candidate qualifies, a measured baseline that meets the target can be retained without setting-engagement evidence.
+2. A configuration handoff can report either of these outcomes:
+   - **Tuned candidate promoted.** The candidate meets the latency target, has three or more valid repeats, proves the setting `engaged`, and beats the baseline under the decide step. Normally this requires a `better` verdict from `compare_aiperf.py` with three or more valid baseline repeats. See the measured baseline overload rule for the exception. Ask for any missing repeats.
+   - **Measured baseline retained.** When no candidate qualifies, retain the measured baseline only if it meets the latency target. Setting-engagement evidence is required only for promoted candidates.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
 5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
@@ -117,7 +119,7 @@ Report average and p99 TTFT and ITL, their percentage changes, and which differe
 | dryrun | `scripts/run_campaign.py campaign.json --out . --dry-run` with the same `--only`, `--max-*`, `--ready-timeout` and `--engine-flags` file you will run with; the plan id covers that file's bytes too (`facts.plan_options.engine_flags_sha256`) | approve | fix each `errors[].fix`; `foreign_resource`: ask the user |
 | approve | Show the user every NIMService or container, GPU total, run count, the estimated hours next to `--max-hours` and its GPU-hours (hours x GPUs), the target and `facts.plan_id`; wait for yes. An estimate above `--max-hours` is never shown for approval: cut the plan and dry-run again | run | stop |
 | run | `scripts/run_campaign.py campaign.json --out . --max-hours H --approved PLAN_ID` with the same `--only`, `--max-*`, `--ready-timeout` and unchanged `--engine-flags` file as the approved dry run (any change: dry-run and ask again); a long campaign: add `--supervise` (and `--keep-awake` on a laptop) and start it detached with `nohup ... &`, once | decide | `already_running`: another runner works in this folder, never start a second; rerun the same command to resume; `client_lost`, `kubectl_failed`, `docker_failed`: follow the fix, then rerun (`--supervise` does this itself once the target answers); `target_unreachable`: fix the context, CLI or network first; `stopped`: someone stopped the run, rerun the same command to resume; `resume_mismatch`: a new folder for the changed campaign; `engine_help_missing` (also from the dry run): rerun with the same `--engine-flags` file as the earlier runs (or restore a probed `OUT/engine_flags.txt`), or use a new folder; `candidate_unrepaired`: its runs never counted after 2 repairs; the comparison leaves it out (the untuned NIM: measure again in a new folder without that load); read its `aiperf.log`, measure in a new folder or drop it; `foreign_resource` during cleanup: ask the owner, keep `name_prefix`, the cleanup mark stays; `cleanup_pending`: show the user its message and fix, and remove a resource or edit `campaign_state.json` only after they agree |
-| decide | Promote `facts.compare.recommendation` only when its `provisional` is false (if true, measure the gaps in `provisional_reasons` first), and when it is `better` than the parent on the target metric or on tokens/s (`otps_avg`), never `worse` on the target metric; one exception: when the untuned NIM never meets the target and failed requests on every repeat at its first failing load, a candidate that holds the target at that load counts as better (the rule `write_recommended.py` applies), accuracy-checked if `needs_accuracy_check`: run `nim-benchmark` accuracy mode on the untuned NIM, keep that run folder, then on the candidate with it as `--baseline`; promote only on `pass` | plan | keep the parent; record the null or negative result |
+| decide | Promote `facts.compare.recommendation` only when its `provisional` is false (if true, measure the gaps in `provisional_reasons` first), and when it is `better` than the parent on the target metric or on tokens/s (`otps_avg`), never `worse` on the target metric; apply the measured baseline overload rule below when it applies, accuracy-checked if `needs_accuracy_check`: run `nim-benchmark` accuracy mode on the untuned NIM, keep that run folder, then on the candidate with it as `--baseline`; promote only on `pass` | plan | keep the parent; record the null or negative result |
 | replan | After a round: promote the winner as parent; about three in four new candidates are one-step changes from it, one in four a setting not yet tried (`references/planning.md`) | write | stop when a round gives no `better` or the budget is spent |
 | phase2 | Run `scripts/prep_dataset.py ultrachat --tokenizer HF_ID --out datasets/ultrachat.jsonl` to get the Hugging Face download details. Show them to the user. After approval, rerun with `--approve-download`, set `workload.dataset`, then plan speculative candidates from the winner, re-measured on that dataset as the parent | write | `download_not_approved`: ask for approval; `tokenizer_missing`, `download_failed`: follow the fix; else record phase 2 unavailable with the reason |
 | final | Run the untuned NIM and the winner again, back to back, in one fresh campaign (3 repeats) | report | On failure |
@@ -125,6 +127,24 @@ Report average and p99 TTFT and ITL, their percentage changes, and which differe
 | result | `scripts/write_recommended.py campaign.json --out .` on the final campaign (add `--accuracy-checked` once the user ran that check); on exit 0, write `final/recommended_config.md` from the written JSON | done | each `errors[].fix`: `model_unknown` needs the value in `campaign.json` from the user or nim-select; never guess; `image_digest_incomplete`: no measured replica shows a pullable digest of the image (campaign `image_digest` only confirms one, never replaces it), one shows none while another does, or its saved `.pod.json` is missing; restore the record or measure again in a new folder (`--allow-unpinned-image` only with the user's yes: it writes a null digest); `image_changed`: the measured cases ran different images (the tag moved during the campaign); pin the image by digest and measure again in a new folder; `profile_unknown`, `profile_not_pinned`: the measured NIM ran unpinned, so set `NIM_MODEL_PROFILE` in `docker.env` or the base manifest, add the same id as `model_profile`, and measure again; `no_recommendation`: no case meets the target, or the untuned NIM would win but misses the target itself; tell the user, write nothing; `campaign_changed`: `campaign.json` differs from what was measured (including any measured case's `gpus` or `replicas`); restore it or measure again in a new folder; `env_file_unrecorded`: move settings to `docker.env`, secret names to `env_from_host`, and measure again (a secrets-only file with sudo: rerun the writer with `--env-file-secrets-only`); `image_mismatch`: the measured NIM container ran another repository's image (a rewritten `spec.image`); put that repository in the campaign's image and measure again in a new folder |
 
 Both targets use the same campaign runner: `"target": "nim-operator"` (default) deploys NIMServices with kubectl; `"target": "docker"` runs one container per candidate on the GPUs listed in the `docker` block, locally or over ssh (`references/campaign.md`). Helm is not supported by the runner.
+
+### Measured baseline overload
+
+Check the output of `compare_aiperf.py`. Use this exception only when all three conditions hold.
+
+1. The untuned NIM never met the target.
+2. `facts.overloaded` lists the untuned NIM at its first failing load.
+3. The candidate met the target at that same load.
+
+| Baseline evidence | What to do |
+|---|---|
+| Every required repeat at a configured load failed requests | Use the recorded overload to check the three conditions above |
+| A configured load has both request failures and counted repeats | Keep the recommendation provisional. Use `provisional_reasons` to see what to measure again before promoting a candidate |
+| A required repeat is missing | Measure the missing repeat before making a decision |
+| All required repeats counted but missed the latency target | Use the ordinary promotion rule |
+| An SLA search point ended at its first request failure | Use the overload only if the comparator recorded it in `facts.overloaded` |
+
+See [campaign results](references/campaign.md#running-on-a-shared-cluster) for the measurement rules.
 
 ## What run_campaign does
 - The untuned NIM first and alone; if it is not measured the campaign stops. Only fully measured candidates are compared. A rerun refuses (`resume_mismatch`) if a candidate or the workload changed since its results were measured.

@@ -5,7 +5,7 @@
 # Scope: the six false positives reported in Slack for pipeline 84867212.
 # Plus the SKILL.md --privileged prohibition flagged in pipeline 85241956.
 # Reviewed against nim-skills PR 4, commit 00b5ef256eda15362fdabb480e11e60c2440ebc5.
-# Each exception matches a rule ID, exact file path and exact matched text.
+# The PE rules match the rule ID, exact file path and exact matched text.
 # These rules do not bind to file hashes: re-review them when these files change.
 # Other findings and incomplete evaluations remain active.
 version: 2
@@ -61,4 +61,13 @@ rules:
       Reviewed 2026-11-23: the Credential Type(s) field discloses that
       Kubernetes targets use the user's kubeconfig. This states a credential
       requirement; it does not direct credential-file reading or export.
+  - id: TP4
+    path: SKILL.md
+    reason: >-
+      Temporary exception for nim-skills PR 33, reviewed against Tier 1 job
+      608022476 at b2773e9. The nine findings compare individual tuning
+      helpers or tests with the full workflow and report them at SKILL.md.
+      Message wording changes between runs. Remove this rule after the
+      SkillSpector fixes in PRs 1281 and 1312 ship to NVSkills CI and a scan
+      without this rule passes.
 fingerprints: []

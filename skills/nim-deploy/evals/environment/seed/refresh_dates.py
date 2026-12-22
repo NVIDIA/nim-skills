@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Date the staged results when preparing a fresh eval workspace."""
+"""Refresh time-sensitive fixtures when preparing a fresh eval workspace."""
 
 import datetime
 import json
@@ -24,3 +24,10 @@ def redate(path: str, *keys: str) -> None:
 redate("nim-select/select.json", "environment_summary", "captured_at")
 redate("nim-select/select-k8s.json", "environment_summary", "captured_at")
 redate("tune/final/recommended_config.json", "created_at")
+
+# The approval eval starts after a simulated docs check, whose record expires after an hour.
+redate(
+    ".nim-deploy/runs/20260101T000000-operator-llama/state.json",
+    "docs_check",
+    "fetched_at",
+)

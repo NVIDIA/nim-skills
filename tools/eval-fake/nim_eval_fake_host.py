@@ -32,6 +32,7 @@ import glob
 import json
 import os
 import sys
+import urllib.parse
 
 DEFAULT_WORLD = "/opt/nim-eval-fake/world.json"
 MEMINFO = "/proc/meminfo"
@@ -60,8 +61,10 @@ def _load_world() -> dict | None:
 
 
 def whole_number(key: str, what: str, value: object) -> int:
-    """int(VALUE), or ValueError: JSON can decode 1e999 to infinity, and int() of that raises OverflowError."""
+    """Accept integers and their text representation without rounding JSON numbers."""
     try:
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            raise ValueError
         return int(value)
     except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError(f"route {key!r}: {what} {value!r} is not a whole number") from exc
@@ -71,11 +74,14 @@ def check_route(key: object, route: object) -> None:
     """Raise TypeError or ValueError for a route the shims could not answer from: each field they read is checked."""
     if not isinstance(key, str) or not isinstance(route, dict):
         raise TypeError(f"route {key!r} must be an object")
+    url = urllib.parse.urlsplit(key.removesuffix("*"))
+    if url.scheme not in {"http", "https"} or not url.hostname or url.port == 0 or "*" in url.netloc:
+        raise ValueError(f"route {key!r} must have a valid HTTP(S) authority")
     for field in ("file", "json", "content_type"):
         if not isinstance(route.get(field, ""), str):
             raise TypeError(f"route {key!r}: {field} must be text")
     status = route.get("status", 200)
-    if isinstance(status, bool) or not 100 <= whole_number(key, "status", status) <= 599:
+    if not 100 <= whole_number(key, "status", status) <= 599:
         raise ValueError(f"route {key!r}: status {status!r} is not an HTTP status")
     error = route.get("error")
     if error:
@@ -84,6 +90,11 @@ def check_route(key: object, route: object) -> None:
         whole_number(key, "error exit", error.get("exit", 7))
         if not isinstance(error.get("message", ""), str):
             raise TypeError(f"route {key!r}: error message must be text")
+
+
+def normalize_url(url: str) -> urllib.parse.SplitResult:
+    parts = urllib.parse.urlsplit(url)
+    return parts._replace(netloc=parts.netloc.lower())
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
@@ -95,7 +106,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     def absolute(route: dict, folder: str) -> dict:
         return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
 
-    merged = {url: absolute(route, base) for url, route in routes.items()}
+    merged = {normalize_url(url).geturl(): absolute(route, base) for url, route in routes.items()}
     for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
         try:
             with open(path, encoding="utf-8") as fh:
@@ -106,7 +117,14 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
             staged = {}
             for key, route in extra.items():
                 check_route(key, route)  # every route is read before any is applied: all or nothing
-                staged[key] = absolute(route, folder)
+                item = absolute(route, folder)
+                if "file" in item:
+                    filename = item["file"]
+                    if not os.path.isfile(filename):
+                        raise ValueError(f"route {key!r}: expected a readable fixture file: {filename}")
+                    with open(filename, "rb"):
+                        pass
+                staged[normalize_url(key).geturl()] = item
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
             continue
@@ -118,24 +136,30 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
 
 
 def ensure_endpoints(world: dict) -> None:
-    """Start fake_nim.py detached when the world has endpoints and a port is closed, then wait
-    for every endpoint to accept a connection."""
+    """Start fake_nim.py detached and check that every declared port serves this world."""
     endpoints = world.get("nim_endpoints") or []
     if not endpoints or os.environ.get("NIMGYM_NO_SPAWN"):
         return
-    import socket
+    import hashlib
+    from http.client import HTTPConnection, HTTPException
 
     ports = [int(endpoint["port"]) for endpoint in endpoints]
+    # Keep the identity check in sync with fake_nim.py's world startup.
+    fingerprint = hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
 
-    def listening() -> bool:
-        for port in ports:
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            except OSError:
-                return False
-        return True
+    def ready(port: int) -> bool:
+        connection = HTTPConnection("127.0.0.1", port, timeout=0.2)
+        try:
+            connection.request("GET", "/.well-known/nim-eval-fake")
+            response = connection.getresponse()
+            return response.status == 204 and response.getheader("X-NIM-Eval-World") == fingerprint
+        except (OSError, HTTPException):
+            return False
+        finally:
+            connection.close()
 
-    if listening():
+    pending = [port for port in ports if not ready(port)]
+    if not pending:
         return
     import subprocess
     import time
@@ -160,11 +184,11 @@ def ensure_endpoints(world: dict) -> None:
     except OSError:
         return
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if listening():
-            return
+    while pending and time.monotonic() < deadline:
         time.sleep(0.05)
-    sys.stderr.write("nim_eval_fake_host: not every fake NIM endpoint accepted a connection in time\n")
+        pending = [port for port in ports if not ready(port)]
+    if pending:
+        sys.stderr.write(f"nim_eval_fake_host: not every fake NIM endpoint serves this world; pending ports: {pending}\n")
 
 
 def meminfo_text(meminfo_kb: dict[str, int]) -> str:
@@ -263,26 +287,30 @@ def install_http(routes: dict[str, dict], base: str) -> None:
         with open(path, "rb") as fh:
             return fh.read()
 
-    hosts = {url.split("/")[2] for url in routes}
+    hosts = {normalize_url(url.removesuffix("*")).netloc for url in routes}
     wildcards = [key for key in routes if key.endswith("*")]  # "URL*": every path that starts so
 
     def patch(request_module) -> None:
         import io
         import urllib.error
-        import urllib.parse
         import urllib.response
 
         real_open = request_module.OpenerDirector.open
 
         def answer(self, fullurl, data=None, timeout=None):
             url = fullurl if isinstance(fullurl, str) else fullurl.full_url
-            parts = urllib.parse.urlsplit(url)
+            parts = normalize_url(url)
             if parts.netloc not in hosts:
                 return real_open(self, fullurl, data) if timeout is None else real_open(self, fullurl, data, timeout)
             plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
-            route = routes.get(url) if url in routes else routes.get(plain) if plain in routes else routes.get(
-                next((key for key in sorted(wildcards, key=len, reverse=True) if plain.startswith(key[:-1])), "")
+            exact = parts.geturl()
+            route = routes.get(exact) if exact in routes else routes.get(plain) if plain in routes else routes.get(
+                next((key for key in sorted(wildcards, key=len, reverse=True) if exact.startswith(key[:-1])), "")
             )  # `in`, not truthiness: an empty route {} is a route (200, null)
+            if route is not None and route.get("error"):
+                error = route["error"]
+                reason = TimeoutError if int(error.get("exit", 7)) == 28 else ConnectionError
+                raise urllib.error.URLError(reason(error.get("message", "unreachable")))
             has_data = data is not None or getattr(fullurl, "data", None) is not None
             explicit = None if isinstance(fullurl, str) else getattr(fullurl, "method", None)
             method = explicit or ("POST" if has_data else "GET")  # the real opener applies `data` before it reads the method
@@ -290,14 +318,12 @@ def install_http(routes: dict[str, dict], base: str) -> None:
                 msg = b'{"errors":[{"code":"METHOD_NOT_ALLOWED","message":"the eval world serves GET only"}]}'
                 raise urllib.error.HTTPError(url, 405, "HTTP 405", {"Content-Type": "application/json"}, io.BytesIO(msg))
             code, body = 404, b'{"errors":[{"code":"NOT_FOUND","message":"not served by the eval world"}]}'
-            if route is not None and route.get("error"):
-                error = route["error"]
-                reason = TimeoutError if int(error.get("exit", 7)) == 28 else ConnectionError
-                raise urllib.error.URLError(reason(error.get("message", "unreachable")))
             if route is not None:
                 code = int(route.get("status", 200))
                 body = _read(os.path.join(base, route["file"])) if "file" in route else route.get("json", "null").encode()
-            headers = {"Content-Type": "application/json"}
+            headers = {"Content-Type": (route or {}).get("content_type", "application/json")}
+            if method == "HEAD":
+                body = b""
             if code >= 400:
                 raise urllib.error.HTTPError(url, code, f"HTTP {code}", headers, io.BytesIO(body))
             return urllib.response.addinfourl(io.BytesIO(body), headers, url, code)

@@ -113,11 +113,13 @@ Python installation for the keyed profile.
 | The server may reject `cache_salt` | the script drops it, says so in the manifest, and goes on |
 
 ## Errors
+Get permission before installing or upgrading dependencies on the host or in a pod. The user can also make the repair themselves. Once the client is ready, run a fresh `--dry-run` and ask separately for approval of its plan ID before sending load.
+
 | code | exit | fix |
 |---|---|---|
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL, the port, the network path and the served names |
-| `docker_missing`, `client_missing` | 3 | install Docker, `kubectl`, or `pip install aiperf==0.13.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
-| `client_version_mismatch` | 3 | install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`, then run `--dry-run` again |
+| `docker_missing`, `client_missing` | 3 | offer to install Docker, `kubectl`, or `pip install aiperf==0.13.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
+| `client_version_mismatch` | 3 | offer to install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`; once fixed, run `--dry-run` again |
 | `client_pod_not_found` | 3 | check `--namespace` and `--pod` (`kubectl get pod -n NS`) |
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
 | `tool_failed` | 4 | follow `errors[].fix`: stop an unstopped client before rerunning, restore folder or pod access after cleanup failures, or investigate a client timeout; read the saved log when the fix names one |
