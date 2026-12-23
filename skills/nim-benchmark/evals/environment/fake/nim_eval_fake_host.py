@@ -104,6 +104,15 @@ def normalize_url(url: str) -> urllib.parse.SplitResult:
     return parts._replace(netloc=authority)
 
 
+def normalize_route_key(key: str) -> str:
+    if not key.endswith("*"):
+        return normalize_url(key).geturl()
+    prefix = key[:-1]
+    # urlsplit/geturl drops empty query and fragment delimiters, which are part of a prefix.
+    suffix = prefix[-1] if prefix.endswith(("?", "#")) else ""
+    return normalize_url(prefix).geturl() + suffix + "*"
+
+
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
     fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
@@ -113,7 +122,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     def absolute(route: dict, folder: str) -> dict:
         return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
 
-    merged = {normalize_url(url).geturl(): absolute(route, base) for url, route in routes.items()}
+    merged = {normalize_route_key(url): absolute(route, base) for url, route in routes.items()}
     for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
         try:
             with open(path, encoding="utf-8") as fh:
@@ -131,7 +140,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
                         raise ValueError(f"route {key!r}: expected a readable fixture file: {filename}")
                     with open(filename, "rb"):
                         pass
-                staged[normalize_url(key).geturl()] = item
+                staged[normalize_route_key(key)] = item
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
             continue

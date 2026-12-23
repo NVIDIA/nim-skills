@@ -1100,30 +1100,45 @@ def flow_fields(text: str) -> dict[str, str]:
     text = text.lstrip()
     if not text.startswith("{"):
         return {}
-    # Consume quoted scalars and comments as whole tokens, so their punctuation never changes the nesting.
-    tokens = re.compile(r"""'(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\r\n]*|[\[\]{},'"]""")
+    tokens = re.compile(r"""(?<!\S)#[^\r\n]*|[\[\]{},:'"]""")
+    quoted_scalar = re.compile(r"""'(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*["]""")
     entries, closers, fragments, begin = [], ["}"], [], 1
-    for token in tokens.finditer(text, begin):
+    position, quoted_end, at_scalar_start = begin, -1, True
+    while token := tokens.search(text, position):
         index = token.start()
+        if text[position:index].strip():
+            at_scalar_start = False
+        position = token.end()
         char = text[index]
         if char in ("'", '"'):
-            if token.end() == index + 1:
-                return {}  # unterminated quote
+            if at_scalar_start:
+                quoted = quoted_scalar.match(text, index)
+                if not quoted:
+                    return {}  # unterminated quote
+                position = quoted_end = quoted.end()
+            at_scalar_start = False
         elif char == "#":
             fragments.append(text[begin:index])
-            begin = token.end()
+            begin = position
+        elif char == ":":
+            # A quoted key also allows an adjacent value, as in JSON.
+            at_scalar_start = index == quoted_end or text[position:position + 1].isspace()
         elif char in "{[":
             closers.append("}" if char == "{" else "]")
+            at_scalar_start = True
         elif char in "}]":
             if char != closers.pop():
                 return {}
             if not closers:
                 entries.append("".join([*fragments, text[begin:index]]))
                 break
-        elif char == "," and len(closers) == 1:
-            entries.append("".join([*fragments, text[begin:index]]))
-            fragments.clear()
-            begin = index + 1
+            at_scalar_start = False
+        elif char == ",":
+            if len(closers) == 1:
+                entries.append("".join([*fragments, text[begin:index]]))
+                fragments.clear()
+                begin = position
+            at_scalar_start = True
     else:
         return {}
     fields = {}

@@ -113,6 +113,8 @@ def test_two_contexts_and_no_other(world):
 @pytest.mark.parametrize(("manifest", "resource"), [
     (r'{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: "a \"} b"}, name: demo}}', "configmap/demo"),
     ("{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: 'a ''} b'}, name: demo}}", "configmap/demo"),
+    ("{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: it's fine}, name: 'demo'}}", "configmap/demo"),
+    ('{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: 5" wide}, name: demo}}', "configmap/demo"),
     ("{kind: Deployment, # ignore } and \" here\n apiVersion: apps/v1, metadata: {name: 'demo # suffix'}}",
      "deployment.apps/demo # suffix"),
 ])
@@ -239,6 +241,7 @@ def routing_env(tmp_path):
     world = load(path)
     world["http"] = {"routes": {
         "https://h.test/*": {"error": {"exit": 28}},
+        "https://only.test:443*": {"json": "1"},
         "http://h.test/down": {"error": {"exit": 28}},
         "http://h.test/up": {"json": "1"},
         "http://h.test/search?tag@id=x": {"json": "1"},
@@ -273,8 +276,27 @@ def test_curl_uses_the_last_transfer_result(routing_env):
     down, up = "http://h.test/down", "http://h.test/up"
     first_down = run_fixture_curl(routing_env, down, up)
     last_down = run_fixture_curl(routing_env, up, down)
+    fail_early = run_fixture_curl(routing_env, "--fail-early", down, up)
     assert (first_down.returncode, first_down.stdout) == (0, "1")
     assert (last_down.returncode, last_down.stdout) == (28, "1")
+    assert (fail_early.returncode, fail_early.stdout) == (28, "")
+
+
+def test_both_clients_normalize_the_port_in_a_wildcard_prefix(routing_env):
+    url = "https://only.test:443/health"
+    curl = run_fixture_curl(routing_env, url)
+    assert (curl.returncode, curl.stdout) == (0, "1")
+    code = SPY + """
+import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
+    assert response.read() == b"1"
+"""
+    subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
+
+
+def test_curl_matches_a_scheme_less_url_to_the_https_fixture(routing_env):
+    done = run_fixture_curl(routing_env, "h.test/page")
+    assert (done.returncode, done.stdout) == (28, "")
 
 
 def test_curl_urlencoded_data_prefers_equals_over_at_sign(routing_env):
@@ -455,6 +477,16 @@ for url in sys.argv[1:]:
                                    capture_output=True, text=True, timeout=5)
         assert (full_curl.returncode, full_curl.stdout) == (7, "000/7")
         assert "does not serve this fake NIM world" in full_curl.stderr
+        if Path("/usr/bin/curl").is_file():
+            real_curl = SPY + f"import sys; sys.path.insert(0, {str(FAKE)!r}); import fake_curl\n" + (
+                "raise SystemExit(fake_curl.main(['/usr/bin/curl', '-sS', '-w', '%{exitcode}/%{http_code}\\n', *sys.argv[1:]]))"
+            )
+            for pair, status in ((urls[:2], 0), (list(reversed(urls[:2])), 7)):
+                done = subprocess.run([sys.executable, "-c", real_curl, *pair], env=curl_env,
+                                      capture_output=True, text=True, timeout=5)
+                assert done.returncode == status
+                assert "expected" in done.stdout and "7/000" in done.stdout
+            assert not foreign.gets("/v1/models")
 
 
 def test_python_warns_when_the_host_block_of_the_named_world_is_empty(tmp_path):

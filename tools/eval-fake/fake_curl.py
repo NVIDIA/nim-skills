@@ -98,6 +98,15 @@ def normalize_url(url: str) -> urllib.parse.SplitResult:
     return parts._replace(netloc=authority)
 
 
+def normalize_route_key(key: str) -> str:
+    if not key.endswith("*"):
+        return normalize_url(key).geturl()
+    prefix = key[:-1]
+    # urlsplit/geturl drops empty query and fragment delimiters, which are part of a prefix.
+    suffix = prefix[-1] if prefix.endswith(("?", "#")) else ""
+    return normalize_url(prefix).geturl() + suffix + "*"
+
+
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     """The world's routes with each case overlay laid over them: $NIMGYM_HTTP_OVERLAY, else every
     fixtures/*/eval-http-overlay.json a case staged (`{"routes": {...}}`). An overlay route replaces
@@ -107,7 +116,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     def absolute(route: dict, folder: str) -> dict:
         return dict(route, file=os.path.abspath(os.path.join(folder, route["file"]))) if "file" in route else route
 
-    merged = {normalize_url(url).geturl(): absolute(route, base) for url, route in routes.items()}
+    merged = {normalize_route_key(url): absolute(route, base) for url, route in routes.items()}
     for path in sorted(glob.glob(os.environ.get("NIMGYM_HTTP_OVERLAY") or OVERLAY_GLOB)):
         try:
             with open(path, encoding="utf-8") as fh:
@@ -125,7 +134,7 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
                         raise ValueError(f"route {key!r}: expected a readable fixture file: {filename}")
                     with open(filename, "rb"):
                         pass
-                staged[normalize_url(key).geturl()] = item
+                staged[normalize_route_key(key)] = item
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"eval world: http overlay not loaded from {path}: {exc!r}\n")
             continue
@@ -149,10 +158,21 @@ def find_route(routes: dict[str, dict], url: str) -> dict | None:
     return routes[key] if key else None
 
 
+def fixture_url(url: str, routes: dict[str, dict], hosts: set[str]) -> str:
+    if "://" in url:
+        return url
+    address = url.removeprefix("//")
+    candidates = [f"{scheme}://{address}" for scheme in ("http", "https")]
+    for candidate in candidates:
+        if find_route(routes, candidate) is not None:
+            return candidate
+    return next((candidate for candidate in candidates if normalize_url(candidate).netloc in hosts), url)
+
+
 def parse(args: list[str]) -> dict | None:
     """The options this fake acts on, or None when an argument is one it cannot read safely."""
     opts: dict = {"urls": [], "outputs": [], "write_out": None, "head": False, "include": False,
-                  "dump_header": None, "fail": False, "fail_with_body": False, "silent": False,
+                  "dump_header": None, "fail": False, "fail_with_body": False, "fail_early": False, "silent": False,
                   "show_error": False, "method": None, "data": [], "upload": False, "get": False,
                   "next": False, "unsupported": False}
     i = 0
@@ -228,7 +248,7 @@ def apply_long(opts: dict, name: str, value: str | None) -> None:
         opts["data"].append((name, value or ""))
     elif name == "--upload-file":
         opts["upload"] = True
-    elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body", "--get"):
+    elif name in ("--head", "--include", "--fail", "--silent", "--show-error", "--fail-with-body", "--fail-early", "--get"):
         opts[name[2:].replace("-", "_")] = True
 
 
@@ -284,7 +304,7 @@ def write_out(template: str, url: str, status: int, size: int, kind: str,
     return text
 
 
-def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
+def serve(opts: dict, routes: dict[str, dict], base: str, failures: list[str | None]) -> int:
     code = 0
     method = method_of(opts)
     try:
@@ -298,14 +318,17 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
             query = f"{parsed.query}&{data}" if parsed.query else data
             url = parsed._replace(query=query).geturl()
         route = find_route(routes, url)
-        if route is not None and route.get("error"):
-            code = int(route["error"].get("exit", 7))
-            error = route["error"].get("message", "unreachable")
+        error_route = {"exit": 7, "message": failures[index]} if failures[index] else (route or {}).get("error")
+        if error_route:
+            code = int(error_route.get("exit", 7))
+            error = error_route.get("message", "unreachable")
             if opts["write_out"]:
                 sys.stdout.write(write_out(opts["write_out"], url, 0, 0, "", code, error))
                 sys.stdout.flush()
             if not opts["silent"] or opts["show_error"]:
                 sys.stderr.write(f"curl: ({code}) {error}\n")
+            if opts["fail_early"]:
+                return code
             continue
         if route is None:
             status, kind = 404, "application/json"
@@ -351,7 +374,18 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
         if failed:
             if not opts["silent"] or opts["show_error"]:
                 sys.stderr.write(f"curl: ({exit_code}) {error}\n")
+            if opts["fail_early"]:
+                return code
     return code
+
+
+def unavailable_connection(url: str) -> str:
+    """Make real curl fail this declared loopback transfer without contacting the wrong listener."""
+    parts = urllib.parse.urlsplit(url if "://" in url else f"//{url}", scheme="http")
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    authority = f"[{host}]" if ":" in host else host
+    return f"{authority}:{port}:127.0.0.1:0"
 
 
 def main(argv: list[str]) -> int:
@@ -360,19 +394,12 @@ def main(argv: list[str]) -> int:
     host_shim = sys.modules.get("nim_eval_fake_host")
     opts = parse(args) if routes or host_shim else None
     if opts and opts["urls"]:
-        if host_shim:
-            for url in opts["urls"]:
-                error = host_shim.endpoint_failure(url)
-                if error:
-                    if opts["write_out"]:
-                        sys.stdout.write(write_out(opts["write_out"], url, 0, 0, "", 7, error))
-                    if not opts["silent"] or opts["show_error"]:
-                        sys.stderr.write(f"curl: (7) {error}\n")
-                    return 7
         hosts = {normalize_url(url.removesuffix("*")).netloc for url in routes}
-        owned = [normalize_url(url).netloc in hosts for url in opts["urls"]]
-        if any(owned):
-            if not all(owned):
+        urls = [fixture_url(url, routes, hosts) for url in opts["urls"]]
+        owned = [normalize_url(url).netloc in hosts for url in urls]
+        failures = [host_shim.endpoint_failure(url) if host_shim else None for url in opts["urls"]]
+        if any(owned) or all(failures):
+            if not all(in_world or failure for in_world, failure in zip(owned, failures)):
                 sys.stderr.write("curl: (2) eval world: one call mixes URLs the world serves with URLs it does not; "
                                  "call curl once for each\n")
                 return 2
@@ -383,7 +410,16 @@ def main(argv: list[str]) -> int:
             if opts["unsupported"]:
                 sys.stderr.write("curl: (2) eval world: unsupported option on a fixture request\n")
                 return 2
-            return serve(opts, routes, base)
+            opts["urls"] = urls
+            return serve(opts, routes, base, failures)
+        if any(failures):
+            if opts["next"] or opts["unsupported"]:
+                sys.stderr.write("curl: (2) eval world: use separate calls for unverified endpoints\n")
+                return 2
+            # Curl keeps its native per-transfer output and exit semantics for the remaining URLs.
+            blocked = {unavailable_connection(url) for url, error in zip(opts["urls"], failures) if error}
+            overrides = [arg for rule in sorted(blocked) for arg in ("--connect-to", rule)]
+            os.execv(real, [real, "-q", *overrides, *args])
     os.execv(real, [real, *args])
     return 127  # not reached
 
