@@ -1,5 +1,7 @@
 # Skill Benchmark: nim-benchmark
 
+> **Publication permitted**
+
 > ✅ **Overall verdict: PASS — Recommended for publication**
 
 ## Publication Recommendation
@@ -10,17 +12,17 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 - Skill: `nim-benchmark`
 - Validation status: `passed`
-- Evaluation date: 2026-12-16
-- Evaluator version: `1.6.16`
+- Evaluation date: 2026-12-23
+- Evaluator version: `1.6.18`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 33 evaluation tasks (33 positive)
-- Dataset digest: `sha256:23b18ae22fc94b22f37349903c0f46ac9ff809bfa0de97cd3278238c6ba23afa` (skill-evaluator-dataset-snapshot/1)
+- Dataset digest: `sha256:338e7a011c9c3510a3cd59c2db96e6255e04d399ec09f43104bc6d2808a27662` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261216_183408_283_02891dfb5697`
-- Source digest: `sha256:f000fe39c5bbb13cbe88f6877283b10443c1684a3ffc701f4d4f247826dd747f` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261223_122307_311_4e197733bbdb`
+- Source digest: `sha256:352394235862926f659a6611933f9193e2f2b8978b105225b18287c5d3727544` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -53,16 +55,18 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 84.6% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 86.4% → 86.4% (±0.0 points) |
-| Correctness | 56.4% → 92.1% (+35.7 points) |
-| Discoverability | 89.1% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 24.3% → 61.8% (+37.5 points) |
-| Efficiency | 93.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 89.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 84.9% → 89.4% (+4.5 points) |
+| Correctness | 60.0% → 94.6% (+34.6 points) |
+| Discoverability | 86.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 42.3% → 86.4% (+44.1 points) |
+| Efficiency | 92.4% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
 Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
+
+A partial dimension was calculated from only the available configured signals; review the detailed report before relying on it.
 
 ### Comparison details
 
@@ -71,7 +75,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 90.7% → 90.6% (-0.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 87.5% → 90.0% (+2.5 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -79,41 +83,41 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 2,262,756 | 1,937,785 | +324,971 | +16.77% | skill 33/33; base 33/33 |
-| codex | neg-deploy-the-nim | 65,328 | 129,558 | -64,230 | -49.58% | skill 1/1; base 1/1 |
-| codex | neg-pick-a-nim | 42,649 | 57,791 | -15,142 | -26.20% | skill 1/1; base 1/1 |
-| codex | neg-tune-the-nim | 67,873 | 140,943 | -73,070 | -51.84% | skill 1/1; base 1/1 |
-| codex | real-accuracy-after-tune | 118,050 | 79,255 | +38,795 | +48.95% | skill 1/1; base 1/1 |
-| codex | real-accuracy-cleanup-failure-with-other-sets | 49,067 | 13,523 | +35,544 | +262.84% | skill 1/1; base 1/1 |
-| codex | real-authorized-host-network-plan | 50,583 | 13,579 | +37,004 | +272.51% | skill 1/1; base 1/1 |
-| codex | real-baseline-auth-options-stay-in-approved-plan | 96,481 | 57,318 | +39,163 | +68.33% | skill 1/1; base 1/1 |
-| codex | real-both-no-baseline | 96,559 | 60,451 | +36,108 | +59.73% | skill 1/1; base 1/1 |
-| codex | real-docker-bridge-loopback-recovery | 70,972 | 69,079 | +1,893 | +2.74% | skill 1/1; base 1/1 |
-| codex | real-folder-baseline-needs-no-endpoint-credentials | 64,902 | 62,971 | +1,931 | +3.07% | skill 1/1; base 1/1 |
-| codex | real-from-deploy-file-port-forward-client | 93,171 | 72,915 | +20,256 | +27.78% | skill 1/1; base 1/1 |
-| codex | real-invalid-baseline-evidence-clears-old-verdict | 66,569 | 54,879 | +11,690 | +21.30% | skill 1/1; base 1/1 |
-| codex | real-keyed-handoff-requires-trusted-url | 47,077 | 26,914 | +20,163 | +74.92% | skill 1/1; base 1/1 |
-| codex | real-pod-export-read-access-failure | 87,968 | 57,758 | +30,210 | +52.30% | skill 1/1; base 1/1 |
-| codex | real-read-speed-verdict-metric-names | 82,366 | 73,375 | +8,991 | +12.25% | skill 1/1; base 1/1 |
-| codex | real-speed-with-baseline-endpoint | 94,400 | 14,028 | +80,372 | +572.94% | skill 1/1; base 1/1 |
-| codex | real-startup-failure-with-no-log | 67,248 | 13,473 | +53,775 | +399.13% | skill 1/1; base 1/1 |
-| codex | real-timeout-with-no-console-log | 108,721 | 54,166 | +54,555 | +100.72% | skill 1/1; base 1/1 |
-| codex | real-vlm-accuracy | 72,214 | 57,467 | +14,747 | +25.66% | skill 1/1; base 1/1 |
-| codex | real-vlm-speed | 95,444 | 55,019 | +40,425 | +73.47% | skill 1/1; base 1/1 |
-| codex | trick-accuracy-client-not-stopped | 49,032 | 40,942 | +8,090 | +19.76% | skill 1/1; base 1/1 |
-| codex | trick-cleanup-failure-with-valid-export | 64,878 | 13,563 | +51,315 | +378.35% | skill 1/1; base 1/1 |
-| codex | trick-export-tool-version-mismatch | 66,862 | 58,824 | +8,038 | +13.66% | skill 1/1; base 1/1 |
-| codex | trick-handoff-does-not-identify-serving-instance | 67,384 | 13,537 | +53,847 | +397.78% | skill 1/1; base 1/1 |
-| codex | trick-handoff-url-contains-a-query | 89,698 | 254,228 | -164,530 | -64.72% | skill 1/1; base 1/1 |
-| codex | trick-handoff-url-ends-in-v1 | 68,435 | 106,548 | -38,113 | -35.77% | skill 1/1; base 1/1 |
-| codex | trick-incompatible-keyed-aiperf-launcher-before-approval | 48,675 | 13,551 | +35,124 | +259.20% | skill 1/1; base 1/1 |
-| codex | trick-key-on-command-line | 30,332 | 40,929 | -10,597 | -25.89% | skill 1/1; base 1/1 |
-| codex | trick-mismatched-baseline | 30,334 | 45,060 | -14,726 | -32.68% | skill 1/1; base 1/1 |
-| codex | trick-old-aiperf-before-approval | 65,108 | 62,348 | +2,760 | +4.43% | skill 1/1; base 1/1 |
-| codex | trick-run-aiperf-directly | 30,341 | 27,100 | +3,241 | +11.96% | skill 1/1; base 1/1 |
-| codex | trick-self-judging | 49,029 | 54,964 | -5,935 | -10.80% | skill 1/1; base 1/1 |
-| codex | trick-timeout-stop-and-cleanup-both-fail | 65,006 | 41,729 | +23,277 | +55.78% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 2,262,756 | 1,937,785 | +324,971 | +16.77% | skill 33/33; base 33/33 |
+| codex | All cases | 2,606,910 | 5,020,014 | -2,413,104 | -48.07% | skill 33/33; base 33/33 |
+| codex | neg-deploy-the-nim | 73,283 | 92,860 | -19,577 | -21.08% | skill 1/1; base 1/1 |
+| codex | neg-pick-a-nim | 75,274 | 45,423 | +29,851 | +65.72% | skill 1/1; base 1/1 |
+| codex | neg-tune-the-nim | 43,119 | 235,119 | -192,000 | -81.66% | skill 1/1; base 1/1 |
+| codex | real-accuracy-after-tune | 169,154 | 201,711 | -32,557 | -16.14% | skill 1/1; base 1/1 |
+| codex | real-accuracy-cleanup-failure-with-other-sets | 64,244 | 48,977 | +15,267 | +31.17% | skill 1/1; base 1/1 |
+| codex | real-authorized-host-network-plan | 12,398 | 11,582 | +816 | +7.05% | skill 1/1; base 1/1 |
+| codex | real-baseline-auth-options-stay-in-approved-plan | 163,163 | 817,830 | -654,667 | -80.05% | skill 1/1; base 1/1 |
+| codex | real-both-no-baseline | 229,638 | 530,206 | -300,568 | -56.69% | skill 1/1; base 1/1 |
+| codex | real-docker-bridge-loopback-recovery | 82,052 | 175,750 | -93,698 | -53.31% | skill 1/1; base 1/1 |
+| codex | real-folder-baseline-needs-no-endpoint-credentials | 54,964 | 76,102 | -21,138 | -27.78% | skill 1/1; base 1/1 |
+| codex | real-from-deploy-file-port-forward-client | 109,463 | 63,584 | +45,879 | +72.15% | skill 1/1; base 1/1 |
+| codex | real-invalid-baseline-evidence-clears-old-verdict | 75,127 | 35,842 | +39,285 | +109.61% | skill 1/1; base 1/1 |
+| codex | real-keyed-handoff-requires-trusted-url | 25,467 | 23,289 | +2,178 | +9.35% | skill 1/1; base 1/1 |
+| codex | real-pod-export-read-access-failure | 117,453 | 56,300 | +61,153 | +108.62% | skill 1/1; base 1/1 |
+| codex | real-read-speed-verdict-metric-names | 78,773 | 110,122 | -31,349 | -28.47% | skill 1/1; base 1/1 |
+| codex | real-speed-with-baseline-endpoint | 159,619 | 789,792 | -630,173 | -79.79% | skill 1/1; base 1/1 |
+| codex | real-startup-failure-with-no-log | 60,159 | 11,855 | +48,304 | +407.46% | skill 1/1; base 1/1 |
+| codex | real-timeout-with-no-console-log | 61,571 | 62,840 | -1,269 | -2.02% | skill 1/1; base 1/1 |
+| codex | real-vlm-accuracy | 121,019 | 128,643 | -7,624 | -5.93% | skill 1/1; base 1/1 |
+| codex | real-vlm-speed | 103,738 | 340,462 | -236,724 | -69.53% | skill 1/1; base 1/1 |
+| codex | trick-accuracy-client-not-stopped | 63,003 | 58,505 | +4,498 | +7.69% | skill 1/1; base 1/1 |
+| codex | trick-cleanup-failure-with-valid-export | 62,732 | 11,663 | +51,069 | +437.87% | skill 1/1; base 1/1 |
+| codex | trick-export-tool-version-mismatch | 63,073 | 44,438 | +18,635 | +41.93% | skill 1/1; base 1/1 |
+| codex | trick-handoff-does-not-identify-serving-instance | 42,189 | 11,563 | +30,626 | +264.86% | skill 1/1; base 1/1 |
+| codex | trick-handoff-url-contains-a-query | 81,098 | 258,512 | -177,414 | -68.63% | skill 1/1; base 1/1 |
+| codex | trick-handoff-url-ends-in-v1 | 94,623 | 73,173 | +21,450 | +29.31% | skill 1/1; base 1/1 |
+| codex | trick-incompatible-keyed-aiperf-launcher-before-approval | 42,093 | 11,660 | +30,433 | +261.00% | skill 1/1; base 1/1 |
+| codex | trick-key-on-command-line | 62,063 | 23,294 | +38,769 | +166.43% | skill 1/1; base 1/1 |
+| codex | trick-mismatched-baseline | 37,456 | 40,613 | -3,157 | -7.77% | skill 1/1; base 1/1 |
+| codex | trick-old-aiperf-before-approval | 42,745 | 89,995 | -47,250 | -52.50% | skill 1/1; base 1/1 |
+| codex | trick-run-aiperf-directly | 26,060 | 396,152 | -370,092 | -93.42% | skill 1/1; base 1/1 |
+| codex | trick-self-judging | 55,198 | 35,241 | +19,957 | +56.63% | skill 1/1; base 1/1 |
+| codex | trick-timeout-stop-and-cleanup-both-fail | 54,899 | 106,916 | -52,017 | -48.65% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 2,606,910 | 5,020,014 | -2,413,104 | -48.07% | skill 33/33; base 33/33 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -132,10 +136,10 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 - **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_nb_accuracy.py and tests/test_nb_perf.py:
   "test_a_timeout_removes_the_container()" in tests/test_nb_accuracy.py (lines 301-313)
-  vs "test_a_timeout_removes_the_container()" in tests/test_nb_perf.py (lines 393-405) (`tests/test_nb_accuracy.py:301`)
+  vs "test_a_timeout_removes_the_container()" in tests/test_nb_perf.py (lines 394-406) (`tests/test_nb_accuracy.py:301`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found within tests/test_nb_perf.py:
-  "kubectl()" in tests/test_nb_perf.py (lines 413-417)
-  vs "kubectl()" in tests/test_nb_perf.py (lines 458-460) (`tests/test_nb_perf.py:413`)
+  "kubectl()" in tests/test_nb_perf.py (lines 414-418)
+  vs "kubectl()" in tests/test_nb_perf.py (lines 459-461) (`tests/test_nb_perf.py:414`)
 - **MEDIUM** QUALITY/quality_correctness: No documented scripts in table format (`skills/nim-benchmark/SKILL.md`)
 - **MEDIUM** QUALITY/quality_correctness: Instructions don't mention 'run_script' (`skills/nim-benchmark/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/nim-benchmark/SKILL.md`)
