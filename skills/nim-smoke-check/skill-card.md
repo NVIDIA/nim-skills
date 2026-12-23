@@ -24,6 +24,9 @@ Do not include secrets in prompts/logs/output; use least-privilege credentials; 
 Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
 Mitigation: Review and scan skill before deployment. <br>
 
+## Usage Telemetry: <br>
+After a first-run notice (which sends nothing), `nimsmoke.py run` (never `--dry-run`) sends fixed, non-personal smoke-check metadata (`smoke_check_finished`: schema version, event ID, UTC timestamp, skill/version/build ID, execution context, agent label, access method, outcome, linked deployment ID when locally verified, duration, inference verified flag, and inference backend/source) to NVIDIA Telemetry (`https://events.telemetry.data.nvidia.com/v1.1/events/json`). No prompts, model outputs, credentials, endpoint URLs, or error text are sent. A random `installation_id` is added only after an explicit opt-in to `level = "full"`. The telemetry service derives rough IP-based geolocation and User-Agent (`nim-skills/1`). Turn telemetry off at any time with `level = "off"` in `~/.nim-skills/telemetry.toml`, `NIM_SKILLS_TELEMETRY=0`, `DO_NOT_TRACK=1`, or `/etc/nim-skills/telemetry.toml`. <br>
+
 ## Reference(s): <br>
 - [Checks, reason codes and request details](references/checks.md) <br>
 - [Documented model features](references/model-features.md) <br>

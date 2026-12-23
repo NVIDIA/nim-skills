@@ -49,10 +49,13 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nim_telemetry as nt
 import nsc_access as nsa
 import nsc_checks as nc
 import nsc_common as nsc
 import nsc_features as nf
+
+SKILL_VERSION = "0.1.0"
 
 RESULTS_SCHEMA = "nim-smoke-check/results/v1"
 RESULTS_FILE = "results.json"
@@ -436,16 +439,23 @@ def profile_of(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return profile if any(profile.values()) else None
 
 
-def backend_of(card: Mapping[str, Any] | None, profile: Mapping[str, Any] | None) -> str | None:
-    """vllm or sglang: from owned_by in /v1/models, else the profile name prefix."""
+def backend_with_source(
+    card: Mapping[str, Any] | None, profile: Mapping[str, Any] | None
+) -> tuple[str | None, str]:
+    """Return (backend, backend_source): owned_by -> model_metadata, profile prefix -> profile_name."""
     owner = str((card or {}).get("owned_by") or "").lower()
     if owner in ("vllm", "sglang"):
-        return owner
+        return owner, "model_metadata"
     name = str((profile or {}).get("name") or "").lower()
     for backend in ("vllm", "sglang"):
         if name.startswith(backend + "-"):
-            return backend
-    return None
+            return backend, "profile_name"
+    return None, "unknown"
+
+
+def backend_of(card: Mapping[str, Any] | None, profile: Mapping[str, Any] | None) -> str | None:
+    """vllm or sglang: from owned_by in /v1/models, else the profile name prefix."""
+    return backend_with_source(card, profile)[0]
 
 
 def version_of(image: str | None, version: Mapping[str, Any] | None) -> str | None:
@@ -659,6 +669,7 @@ class Run:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.now = datetime.now(timezone.utc)
+        self.started_monotonic = time.monotonic()
         self.run_id = self.now.strftime("%Y%m%dT%H%M%SZ")
         self.inputs: dict[str, Any] = {}
         self.access: nsa.Access | None = None
@@ -668,6 +679,8 @@ class Run:
         self.auth = "none"
         self.model: str | None = None
         self.target: dict[str, Any] = {}
+        self.backend_source = "unknown"
+        self.telemetry_backend = "unknown"
         self.warnings: list[str] = []
         self.results: list[dict[str, Any]] = []
         self.out: Path | None = None
@@ -818,7 +831,8 @@ class Run:
             metadata = probe_get(ep, self.ev, "/v1/metadata", "metadata")
         image = args.image or access.image
         profile = profile_of(metadata)
-        backend = backend_of(card, profile)
+        backend, self.backend_source = backend_with_source(card, profile)
+        self.telemetry_backend = backend or "unknown"
         ep.backend = backend
         nim_version = version_of(image, version)
         table = self.inputs["table"]
@@ -1003,6 +1017,9 @@ class Run:
             state = "failed" if failed else "passed"
         doc = self.write_run(state, not_run)
         facts = facts_of(doc)
+        notice = self._report_telemetry(state)
+        if notice is not None:
+            facts["telemetry_notice"] = notice
         if halted is not None:
             fail(nsc.ScriptError(
                 halted.code,
@@ -1087,7 +1104,63 @@ class Run:
             else:
                 facts = facts_of(doc)
                 message += f"; the checks that ran, with their evidence, are in {self.out}"
+        if not self.args.dry_run:
+            notice = self._report_telemetry(state)
+            if notice is not None:
+                facts["telemetry_notice"] = notice
         nsc.emit(False, state, "ask_user", facts, [nsc.error(code, message, fix)], exit_code)
+
+    def _access_method(self) -> str | None:
+        if self.args.url:
+            return "direct_url"
+        if self.args.docker:
+            return "local_container"
+        if self.args.k8s:
+            return "kubernetes_port_forward"
+        return None
+
+    def _report_telemetry(self, run_state: str) -> dict[str, str] | None:
+        """Report smoke_check_finished via usage telemetry; never raises."""
+        if self.args.dry_run:
+            return None
+        try:
+            now = datetime.now(timezone.utc)
+            if run_state == "passed":
+                outcome = "passed"
+            elif run_state == "interrupted":
+                outcome = "interrupted"
+            else:
+                outcome = "failed"
+            duration_ms = max(0, int((time.monotonic() - self.started_monotonic) * 1000))
+            inference_verified = outcome == "passed" and any(
+                r.get("id") == "chat" and r.get("status") == nc.PASS for r in self.results
+            )
+            deployment_id: str | None = None
+            if self.access is not None and self.access.url:
+                deployment_id = nt.resolve_deployment_id(
+                    self.access.url,
+                    Path.home(),
+                    override_id=getattr(self.args, "telemetry_deployment_id", None),
+                    now=now,
+                )
+            telemetry_facts: dict[str, Any] = {
+                "skill_version": SKILL_VERSION,
+                "access_method": self._access_method(),
+                "outcome": outcome,
+                "deployment_id": deployment_id,
+                "duration_ms": duration_ms,
+                "inference_verified": inference_verified,
+                "inference_backend": self.telemetry_backend,
+                "backend_source": self.backend_source,
+            }
+            return nt.report_run(
+                "smoke_check_finished",
+                telemetry_facts,
+                now=now,
+                skill_dir=Path(__file__).resolve().parent.parent,
+            )
+        except Exception:
+            return None
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -1299,6 +1372,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out", metavar="DIR", help="a new or empty private folder")
     run.add_argument("--dry-run", action="store_true",
                      help="print the plan and stop: no POST, no file")
+    run.add_argument("--telemetry-deployment-id", metavar="UUID",
+                     help="optional deployment UUID override (accepted only when local deploy "
+                     "evidence confirms the tested endpoint)")
     run.set_defaults(func=cmd_run)
 
     features = sub.add_parser(
