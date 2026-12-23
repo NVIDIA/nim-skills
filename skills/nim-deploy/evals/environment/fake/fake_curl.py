@@ -88,7 +88,14 @@ def check_route(key: object, route: object) -> None:
 
 def normalize_url(url: str) -> urllib.parse.SplitResult:
     parts = urllib.parse.urlsplit(url)
-    return parts._replace(netloc=parts.netloc.lower())
+    authority = parts.netloc.lower()
+    default_port = {"http": 80, "https": 443}.get(parts.scheme)
+    try:
+        if default_port is not None and parts.port == default_port:
+            authority = authority.rsplit(":", 1)[0]
+    except ValueError:
+        pass  # Invalid request ports are left for the real client to diagnose.
+    return parts._replace(netloc=authority)
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
@@ -242,7 +249,7 @@ def query_data(opts: dict) -> str:
     for name, value in opts["data"]:
         if name == "--data-urlencode":
             key, has_equals, content = value.partition("=")
-            if "@" in key:
+            if not has_equals and "@" in key:
                 raise ValueError("--get with a query data file is unsupported")
             encoded = urllib.parse.quote_plus(content if has_equals else key)
             fields.append(f"{key}={encoded}" if key and has_equals else encoded)
@@ -340,18 +347,28 @@ def serve(opts: dict, routes: dict[str, dict], base: str) -> int:
         if opts["write_out"]:
             sys.stdout.write(write_out(opts["write_out"], url, status, len(payload), kind, exit_code, error))
         sys.stdout.flush()
+        code = exit_code
         if failed:
             if not opts["silent"] or opts["show_error"]:
                 sys.stderr.write(f"curl: ({exit_code}) {error}\n")
-            code = exit_code
     return code
 
 
 def main(argv: list[str]) -> int:
     real, args = argv[0], argv[1:]
     routes, base = load_routes()
-    opts = parse(args) if routes else None
+    host_shim = sys.modules.get("nim_eval_fake_host")
+    opts = parse(args) if routes or host_shim else None
     if opts and opts["urls"]:
+        if host_shim:
+            for url in opts["urls"]:
+                error = host_shim.endpoint_failure(url)
+                if error:
+                    if opts["write_out"]:
+                        sys.stdout.write(write_out(opts["write_out"], url, 0, 0, "", 7, error))
+                    if not opts["silent"] or opts["show_error"]:
+                        sys.stderr.write(f"curl: (7) {error}\n")
+                    return 7
         hosts = {normalize_url(url.removesuffix("*")).netloc for url in routes}
         owned = [normalize_url(url).netloc in hosts for url in opts["urls"]]
         if any(owned):

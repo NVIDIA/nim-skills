@@ -77,11 +77,13 @@ A route may also be `{"error": {"exit": 28, "message": "..."}}`: curl prints `cu
 
 ## Known leaks (accepted)
 
+The docs host uses the fixture route table in both clients, even without an outage overlay.
+An unlisted docs path returns HTTP 404 so live page changes cannot affect the eval.
+
 - Shell reads of `/proc` and `/sys`, `uname`, `hostname`, `platform.machine()`: the container's real values.
-- Network is live except localhost and the fixture docs host: `curl` and Python's urllib get the
-  snapshots in `fixtures/docs/`, but any docs URL without a route reaches the real
-  `docs.nvidia.com`, and so does a web fetch tool of an agent that is not Claude Code (the deny is
-  a Claude Code setting). `docker pull` and `run` fail as a registry with no login would.
+- The fixture shims do not control sandbox egress. For example, another agent's web-fetch tool
+  can reach live `docs.nvidia.com` if its network permits it. The WebFetch deny applies to Claude
+  Code. `docker pull` and `run` fail as a registry with no login would.
 - The http overlay of a case is a staged input file, so the agent can read it. It says only what
   the case's user already says (the docs time out).
 - `docker logs` of `llama-demo` shows an out-of-memory error from the container's first start, then

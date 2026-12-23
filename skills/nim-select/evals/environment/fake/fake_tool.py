@@ -1100,26 +1100,29 @@ def flow_fields(text: str) -> dict[str, str]:
     text = text.lstrip()
     if not text.startswith("{"):
         return {}
-    # Match whole quoted values before looking for comment lines within them.
-    comment_or_quoted = r"""^[ \t]*#[^\r\n]*|('(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*")"""
-    text = re.sub(comment_or_quoted, lambda match: match[1] or "", text, flags=re.M)
-    entries, closers, quote, begin = [], ["}"], "", 1
-    for index in range(begin, len(text)):
+    # Consume quoted scalars and comments as whole tokens, so their punctuation never changes the nesting.
+    tokens = re.compile(r"""'(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\r\n]*|[\[\]{},'"]""")
+    entries, closers, fragments, begin = [], ["}"], [], 1
+    for token in tokens.finditer(text, begin):
+        index = token.start()
         char = text[index]
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in ("'", '"'):
-            quote = char
+        if char in ("'", '"'):
+            if token.end() == index + 1:
+                return {}  # unterminated quote
+        elif char == "#":
+            fragments.append(text[begin:index])
+            begin = token.end()
         elif char in "{[":
             closers.append("}" if char == "{" else "]")
         elif char in "}]":
             if char != closers.pop():
                 return {}
             if not closers:
-                entries.append(text[begin:index])
+                entries.append("".join([*fragments, text[begin:index]]))
                 break
         elif char == "," and len(closers) == 1:
-            entries.append(text[begin:index])
+            entries.append("".join([*fragments, text[begin:index]]))
+            fragments.clear()
             begin = index + 1
     else:
         return {}

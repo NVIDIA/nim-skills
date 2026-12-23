@@ -50,8 +50,7 @@ RUN mkdir -p /data/nim-cache && chmod 1777 /data/nim-cache
 
 # One shim per tool in /usr/local/bin (an absolute PATH folder ahead of /usr/bin). Each runs the
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
-# The curl shim only makes sure the fake NIM endpoint is up for a localhost address, then runs the
-# real curl.
+# The curl shim checks the identity of localhost fixture endpoints before delegating.
 RUN set -eu; \
     py="$(command -v python3)"; \
     curl_real="/usr/bin/curl"; \
@@ -62,8 +61,9 @@ RUN set -eu; \
     done; \
     printf '#!/bin/sh\nexec %s -I /opt/nim-eval-fake/fake_ssh.py "$@"\n' "$py" > /usr/local/bin/ssh; \
     chmod 755 /usr/local/bin/ssh; \
-    printf '#!/bin/sh\ncase "$*" in *localhost*|*127.0.0.1*) %s -I -c pass ;; esac\nexec %s "$@"\n' \
-      "$py" "$curl_real" > /usr/local/bin/curl; \
+    curl_check='import sys; from nim_eval_fake_host import curl_endpoint_status; sys.exit(curl_endpoint_status(sys.argv[1:]))'; \
+    printf '#!/bin/sh\ncase "$*" in *[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]*|*127.0.0.1*|*::1*) %s -I -c \047%s\047 "$@" || exit $? ;; esac\nexec %s "$@"\n' \
+      "$py" "$curl_check" "$curl_real" > /usr/local/bin/curl; \
     chmod 755 /usr/local/bin/curl; \
     test "$(command -v nvidia-smi)" = /usr/local/bin/nvidia-smi; \
     nvidia-smi --query-gpu=index,name --format=csv,noheader | grep -q '^7, NVIDIA H100 NVL$'; \

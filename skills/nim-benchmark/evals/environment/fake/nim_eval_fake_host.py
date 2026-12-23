@@ -94,7 +94,14 @@ def check_route(key: object, route: object) -> None:
 
 def normalize_url(url: str) -> urllib.parse.SplitResult:
     parts = urllib.parse.urlsplit(url)
-    return parts._replace(netloc=parts.netloc.lower())
+    authority = parts.netloc.lower()
+    default_port = {"http": 80, "https": 443}.get(parts.scheme)
+    try:
+        if default_port is not None and parts.port == default_port:
+            authority = authority.rsplit(":", 1)[0]
+    except ValueError:
+        pass  # Invalid request ports are left for the real client to diagnose.
+    return parts._replace(netloc=authority)
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
@@ -135,11 +142,11 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
     return merged
 
 
-def ensure_endpoints(world: dict) -> None:
-    """Start fake_nim.py detached and check that every declared port serves this world."""
+def ensure_endpoints(world: dict) -> set[int]:
+    """Start the fake NIM and return declared ports that did not verify as this world."""
     endpoints = world.get("nim_endpoints") or []
-    if not endpoints or os.environ.get("NIMGYM_NO_SPAWN"):
-        return
+    if not endpoints:
+        return set()
     import hashlib
     from http.client import HTTPConnection, HTTPException
 
@@ -159,8 +166,8 @@ def ensure_endpoints(world: dict) -> None:
             connection.close()
 
     pending = [port for port in ports if not ready(port)]
-    if not pending:
-        return
+    if not pending or os.environ.get("NIMGYM_NO_SPAWN"):
+        return set(pending)
     import subprocess
     import time
 
@@ -174,7 +181,7 @@ def ensure_endpoints(world: dict) -> None:
     )
     if server is None:
         sys.stderr.write("nim_eval_fake_host: fake_nim.py not found in the installed environment\n")
-        return
+        return set(pending)
     try:
         subprocess.Popen(
             [sys.executable, "-I", server, "serve", world["_path"]],
@@ -182,13 +189,44 @@ def ensure_endpoints(world: dict) -> None:
             env={**os.environ, "NIMGYM_NO_SPAWN": "1"}, start_new_session=True, close_fds=True,
         )  # fmt: skip
     except OSError:
-        return
+        return set(pending)
     deadline = time.monotonic() + 5
     while pending and time.monotonic() < deadline:
         time.sleep(0.05)
         pending = [port for port in ports if not ready(port)]
     if pending:
         sys.stderr.write(f"nim_eval_fake_host: not every fake NIM endpoint serves this world; pending ports: {pending}\n")
+    return set(pending)
+
+
+def endpoint_failure(url: str) -> str | None:
+    """Report a failed identity check for a declared loopback endpoint."""
+    if not _failed_endpoint_ports:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url if "://" in url else f"//{url}", scheme="http")
+        if parts.scheme not in ("http", "https") or (parts.hostname or "").rstrip(".") not in (
+            "localhost", "127.0.0.1", "::1"
+        ):
+            return None
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    if port in _failed_endpoint_ports:
+        return f"loopback port {port} does not serve this fake NIM world"
+    return None
+
+
+def curl_endpoint_status(args: list[str]) -> int:
+    """Keep the thin localhost curl shims from delegating an unverified fixture request."""
+    for arg in args:
+        url = arg.removeprefix("--url=")
+        if failure := endpoint_failure(url):
+            sys.stderr.write(f"curl: {failure}\n")
+            return 7
+    return 0
 
 
 def meminfo_text(meminfo_kb: dict[str, int]) -> str:
@@ -299,6 +337,8 @@ def install_http(routes: dict[str, dict], base: str) -> None:
 
         def answer(self, fullurl, data=None, timeout=None):
             url = fullurl if isinstance(fullurl, str) else fullurl.full_url
+            if failure := endpoint_failure(url):
+                raise urllib.error.URLError(ConnectionError(failure))
             parts = normalize_url(url)
             if parts.netloc not in hosts:
                 return real_open(self, fullurl, data) if timeout is None else real_open(self, fullurl, data, timeout)
@@ -360,13 +400,14 @@ def install_http(routes: dict[str, dict], base: str) -> None:
         sys.meta_path.insert(0, Finder())
 
 
+_failed_endpoint_ports: set[int] = set()
 _world = _load_world()
 if _world:
     try:
         install(_world["host"])
+        _failed_endpoint_ports = ensure_endpoints(_world)
         _routes = overlay_routes((_world.get("http") or {}).get("routes") or {}, os.path.dirname(_world["_path"]))
-        if _routes:
+        if _routes or _failed_endpoint_ports:
             install_http(_routes, os.path.dirname(_world["_path"]))
-        ensure_endpoints(_world)
     except (KeyError, TypeError, ValueError) as _exc:
         sys.stderr.write(f"nim_eval_fake_host: world host block incomplete: {_exc!r}\n")

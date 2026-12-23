@@ -42,12 +42,12 @@ RUN set -eu; \
       apt-get -o Acquire::Retries=3 update; \
       apt-get -o Acquire::Retries=3 install -y --no-install-recommends gcc libc6-dev; \
     fi; \
-    python3 -m pip install --no-cache-dir aiperf==0.13.0; \
+    python3 -m pip install --no-cache-dir --no-compile aiperf==0.13.0; \
     if [ "$arch" = arm64 ]; then \
       apt-get purge -y --auto-remove gcc libc6-dev; \
       rm -rf /var/lib/apt/lists/*; \
     fi; \
-    aiperf --version 2>&1 | grep -q '0\.13\.0'
+    PYTHONDONTWRITEBYTECODE=1 aiperf --version 2>&1 | grep -q '0\.13\.0'
 
 # A fake 8x H100 NVL client host for the agent evals: a Docker daemon that runs one NIM container, a
 # fake NIM endpoint on localhost port 8000, and the remote endpoints the cases name (gpu-01, gpu-02,

@@ -13,6 +13,7 @@ import contextlib
 import datetime
 import errno
 import hashlib
+import io
 import json
 import os
 import signal
@@ -107,6 +108,18 @@ def test_an_unknown_tag_fails_like_a_registry_without_access(world):
 def test_two_contexts_and_no_other(world):
     assert run(world, "kubectl", "config", "get-contexts", "-o", "name")[1] == "prod-a\ngpu-cluster\n"
     assert run(world, "kubectl", "--context", "cluster-a", "get", "nodes")[2] == 'error: context "cluster-a" does not exist\n'
+
+
+@pytest.mark.parametrize(("manifest", "resource"), [
+    (r'{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: "a \"} b"}, name: demo}}', "configmap/demo"),
+    ("{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: 'a ''} b'}, name: demo}}", "configmap/demo"),
+    ("{kind: Deployment, # ignore } and \" here\n apiVersion: apps/v1, metadata: {name: 'demo # suffix'}}",
+     "deployment.apps/demo # suffix"),
+])
+def test_dry_run_ignores_flow_delimiters_in_quotes_and_comments(world, monkeypatch, manifest, resource):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(manifest))
+    status, output, _ = run(world, "kubectl", "apply", "--dry-run=server", "-f", "-")
+    assert (status, output) == (0, f"{resource} created (server dry run)\n")
 
 
 def test_the_cluster_with_two_groups_has_the_same_gpu_name_and_two_memories(world):
@@ -218,6 +231,58 @@ def hook_env(tmp_path: Path, ports: list, world_dir: Path | None = None, **extra
 
 def import_hook(env: dict, timeout: float = 30) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-c", SPY], env=env, capture_output=True, text=True, check=True, timeout=timeout, cwd=env["PYTHONPATH"])
+
+
+@pytest.fixture
+def routing_env(tmp_path):
+    path, env = hook_env(tmp_path, [], NIMGYM_NO_SPAWN="1", NIMGYM_HTTP_OVERLAY=str(tmp_path / "absent.json"))
+    world = load(path)
+    world["http"] = {"routes": {
+        "https://h.test/*": {"error": {"exit": 28}},
+        "http://h.test/down": {"error": {"exit": 28}},
+        "http://h.test/up": {"json": "1"},
+        "http://h.test/search?tag@id=x": {"json": "1"},
+    }}
+    path.write_text(json.dumps(world), encoding="utf-8")
+    return env
+
+
+def run_fixture_curl(env, *args):
+    return subprocess.run([sys.executable, "-I", str(FAKE / "fake_curl.py"), "/bin/echo", "-s", *args],
+                          env=env, capture_output=True, text=True, timeout=15)
+
+
+def test_both_http_clients_route_an_explicit_default_https_port(routing_env):
+    url = "https://H.TEST:443/page"
+    assert run_fixture_curl(routing_env, url).returncode == 28
+    code = SPY + """
+import sys, urllib.request, urllib.error
+from unittest.mock import patch
+with patch("socket.getaddrinfo", side_effect=AssertionError("unexpected live lookup")):
+    try:
+        urllib.request.urlopen(sys.argv[1])
+    except urllib.error.URLError as error:
+        assert isinstance(error.reason, TimeoutError), error
+    else:
+        raise AssertionError("expected fixture timeout")
+"""
+    subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
+
+
+def test_curl_uses_the_last_transfer_result(routing_env):
+    down, up = "http://h.test/down", "http://h.test/up"
+    first_down = run_fixture_curl(routing_env, down, up)
+    last_down = run_fixture_curl(routing_env, up, down)
+    assert (first_down.returncode, first_down.stdout) == (0, "1")
+    assert (last_down.returncode, last_down.stdout) == (28, "1")
+
+
+def test_curl_urlencoded_data_prefers_equals_over_at_sign(routing_env):
+    url = "http://h.test/search"
+    inline = run_fixture_curl(routing_env, "-G", "--data-urlencode", "tag@id=x", url)
+    upload = run_fixture_curl(routing_env, "-G", "--data-urlencode", "tag@filename", url)
+    assert (inline.returncode, inline.stdout) == (0, "1")
+    assert upload.returncode == 2 and not upload.stdout
 
 
 def launch_records(env: dict) -> list[dict]:
@@ -341,6 +406,55 @@ def test_the_hook_reports_an_occupied_port_owned_by_another_service(tmp_path):
             assert str(foreign.port) in result.stderr
         finally:
             stop_launched(env)
+
+
+@pytest.mark.parametrize("fingerprint", [None, "stale-world"])
+def test_urllib_refuses_wrong_world_and_keeps_other_endpoints_available(tmp_path, fingerprint):
+    with (fake_nim.FakeNim("foreign") as foreign, fake_nim.FakeNim("expected") as healthy,
+          fake_nim.FakeNim("unrelated") as unrelated):
+        foreign.world_fingerprint = fingerprint
+        path, env = hook_env(tmp_path, [foreign.port, healthy.port])
+        world = json.loads(path.read_text(encoding="utf-8"))
+        world.pop("http", None)
+        path.write_text(json.dumps(world), encoding="utf-8")
+        healthy.world_fingerprint = hashlib.sha256(
+            json.dumps(world["nim_endpoints"], sort_keys=True).encode()
+        ).hexdigest()
+        code = SPY + """
+import urllib.error, urllib.request, sys
+for url in sys.argv[1:]:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            print(json.load(response)["data"][0]["id"])
+    except urllib.error.URLError as error:
+        print(error.reason)
+"""
+        urls = [f"http://localhost:{foreign.port}/v1/models", f"{healthy.url}/v1/models",
+                f"{unrelated.url}/v1/models"]
+        try:
+            result = subprocess.run([sys.executable, "-c", code, *urls], env=env,
+                                    capture_output=True, text=True, check=True, timeout=15)
+        finally:
+            stop_launched(env)
+        lines = result.stdout.splitlines()
+        assert "does not serve this fake NIM world" in lines[0]
+        assert lines[1:] == ["expected", "unrelated"]
+        assert not foreign.gets("/v1/models")
+
+        curl_check = SPY + "import sys; raise SystemExit(nim_eval_fake_host.curl_endpoint_status(sys.argv[1:]))"
+        curl_env = {**env, "NIMGYM_NO_SPAWN": "1"}
+        blocked = subprocess.run([sys.executable, "-c", curl_check, "--url=" + urls[0]], env=curl_env,
+                                 capture_output=True, text=True, timeout=5)
+        assert blocked.returncode == 7
+        assert "does not serve this fake NIM world" in blocked.stderr
+        subprocess.run([sys.executable, "-c", curl_check, *urls[1:]], env=curl_env, check=True, timeout=5)
+        curl_code = SPY + f"import sys; sys.path.insert(0, {str(FAKE)!r}); import fake_curl\n" + (
+            "raise SystemExit(fake_curl.main(['/bin/echo', '-sS', '-w', '%{http_code}/%{exitcode}', sys.argv[1]]))"
+        )
+        full_curl = subprocess.run([sys.executable, "-c", curl_code, urls[0]], env=curl_env,
+                                   capture_output=True, text=True, timeout=5)
+        assert (full_curl.returncode, full_curl.stdout) == (7, "000/7")
+        assert "does not serve this fake NIM world" in full_curl.stderr
 
 
 def test_python_warns_when_the_host_block_of_the_named_world_is_empty(tmp_path):
