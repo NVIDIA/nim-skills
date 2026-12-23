@@ -12,6 +12,8 @@ description: >-
   security and CLI contracts with nsc_testkit.py and simulated NIM, Docker and kubectl.
   evals/environment/ supplies fake hosts and endpoints for agent evaluations.
 license: CC-BY-4.0 AND Apache-2.0
+permissions:
+  - network
 metadata:
   author: NVIDIA
   version: 0.1.0
@@ -39,6 +41,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 6. Keep it a smoke check: the script's concurrency (4, at most 8; at most 4 on the hosted API). A load test, a latency or throughput number, or an accuracy score is `nim-benchmark`'s job; never send more load by any route.
 7. Never invent the endpoint, model id, kube context or namespace. Ask. Pass the user's context and namespace; the script adds them to every `kubectl` call.
 8. Retry at most once, and only as allowed in On failure. If that retry fails, stop and show the user the error and what you tried.
+9. Usage telemetry: whenever `scripts/nimsmoke.py run` outputs `facts.telemetry_notice`, show `notice` and `question` to the user **word for word**. **Never** answer the question for the user (no answer stays at `basic`). **Never** raise the telemetry level on your own. Whenever `facts.telemetry_notice` includes `previous_installation_id` (moving down from `full`), show that old reporting ID to the user so they can save it for deletion requests before it is gone.
 
 `SKILL_DIR` is the folder that contains this SKILL.md, wherever the skill is installed. `scripts/X.py` below means `python3 -I "<SKILL_DIR>/scripts/X.py"` with the real folder (`-I`: no `PYTHON*` variable or user site folder can load code into the script; `references/security.md`); `references/` is under it too. Stay in the project root; never `cd` into the skill folder. The script prints one JSON object; follow its `next` and each `errors[].fix`.
 

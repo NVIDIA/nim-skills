@@ -19,11 +19,13 @@ the scripts changes where requests go or which programs run. The settings of Pyt
 | request fields | the allow-list in `scripts/nsc_checks.py` (`REQUEST_FIELDS`); never `nvext`, `guided_*`, `chat_template` or `structured_outputs` |
 | redirects | never followed: a 3xx is reported as `redirect_refused`, and the host it names gets no request |
 | key | sent as `Authorization: Bearer`, added unredirected, only to the scheme, host and port of the user's URL, with the host as written (`gw.example.com.`, with a final dot, is another host than `gw.example.com`): a `--health-url` (or a published `NIM_HEALTH_PORT`) on another host, port or scheme gets its health `GET`s without it; `http://integrate.api.nvidia.com`, in any spelling the name lookup reads as it, is refused (`bad_input`) before the key is read, and so is a host with a `%` (percent-encoding), which the connection would decode into another name; a key that would go over plain `http://` to a host that is not this machine (the name `localhost`, 127.x, `::1`, a port-forward, and `0.0.0.0` or `::`, which connect to it; not a `*.localhost` name or a host with a final dot, which the resolver may look up in DNS) stops the run before any request (`key_over_plain_http`, exit 2), unless the user agreed to `--allow-plain-http-key`, and then the warning is in `facts.warnings` however the run ends, and in `results.json` and `report.md` when it writes them |
-| other hosts | none: no telemetry, no update check, no download, no NGC or registry request |
-| the target URL | taken only from the command line, never from an environment variable |
+| other hosts | one fixed NVIDIA telemetry receiver only: `https://events.telemetry.data.nvidia.com/v1.1/events/json` (`scripts/nim_telemetry.py`, no redirects, fixed `User-Agent: nim-skills/1`, 3 s total budget, no endpoint keys/prompts/URLs, skipped on first run, `--dry-run`, `CI=true` without explicit `NIM_SKILLS_TELEMETRY`, `DO_NOT_TRACK=1`, `NIM_SKILLS_TELEMETRY=0`, or `level = "off"`). No update check, no download, no NGC or registry request |
+| the target URL | taken only from the command line, never from an environment variable; telemetry receiver URL is a built-in constant with no environment-variable override |
 
-Every request goes through `nsc_common.open_url`: no redirect handler, TLS verification always
-on (the system CA store, or `--ca-file` alone), and no proxy for a loopback URL (also a 127.x
+Every endpoint request goes through `nsc_common.open_url` and every usage telemetry POST goes
+through `nim_telemetry._default_opener`: both install a no-redirect handler, keep TLS verification
+always on (the system CA store, or `--ca-file` alone for endpoint requests), and avoid `requests`.
+`nsc_common.open_url` uses no proxy for a loopback URL (also a 127.x
 address written in a short or numeric form, such as `127.1`). Each URL decides for itself: a
 `--health-url` on another host keeps the proxy settings even when `--url` is loopback. One
 deadline, the request's timeout, covers connecting, the TLS handshake, sending and every read of
@@ -63,7 +65,11 @@ every request. Each script adds its own folder to `sys.path`.
 | `NVIDIA_API_KEY` | `run` | the key, only for `https://integrate.api.nvidia.com` and only when `--api-key-env` is not given; unset or empty, a run of chat checks there is `bad_input` before any request |
 | `PATH` | `run` (`--docker`, `--k8s`) | finds `kubectl` and `docker` (absolute folders only) |
 | `DOCKER_HOST` | `run` (`--docker`) | a remote daemon is refused (`docker_remote`): its port is not on this machine |
-| `HOME` | `run`, `report` | the default `--out` folder, `~/.cache/nim-smoke-check/`, and a path that starts with `~` |
+| `HOME` | `run`, `report`, `nim_telemetry` | the default `--out` folder (`~/.cache/nim-smoke-check/`), telemetry settings/queue/link files (`~/.nim-skills/`), and a path that starts with `~` |
+| `DO_NOT_TRACK` | `nim_telemetry` | `1` forces usage telemetry off and deletes any queued reports |
+| `NIM_SKILLS_TELEMETRY` | `nim_telemetry` | `0` off, `1` basic, `2` full for one run (wins over `~/.nim-skills/telemetry.toml`, subject to `/etc/nim-skills/telemetry.toml` and `DO_NOT_TRACK=1`) |
+| `NIM_SKILLS_AGENT` | `nim_telemetry` | optional coding-tool label (`codex`, `claude-code`, or `cursor`; any other value becomes `unknown`) |
+| `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`, `BUILDKITE`, `CIRCLECI`, `TF_BUILD`, `TRAVIS` | `nim_telemetry` | detect CI runners so first run sends/writes nothing, retry queue is skipped, and `execution_context` is set to `ci` |
 
 A key is registered with the masker as soon as it is read. A key shorter than 6 characters, too
 short to be masked, is `bad_input` before any request, and its value is not shown. A key is
@@ -106,6 +112,7 @@ user's files anyway, so giving it fewer variables would protect nothing. `PATH` 
 | `report.md` | `0600` | the summary table; no prompt or answer text. Text from the endpoint or the command line in it (a model id, a message, a warning) is one line, without control, line-separator or bidi characters, with backslash, backtick, pipe, square and angle brackets escaped, so it cannot add a line, a heading, a cell, a link or HTML |
 | `evidence/<check>-<n>.json` | `0600` | one request and its answer: `Authorization` masked, text cut to 2,000 characters, image bytes replaced by SHA-256 and size |
 | port-forward output | `0700` folder from `tempfile.mkdtemp` | kubectl's output, removed when the forward stops |
+| `~/.nim-skills/` (`telemetry.toml`, `telemetry-id`, `telemetry-queue.jsonl`, `deployments.json`) | `0700` folder, `0600` files | telemetry level, opt-in full-level UUID (`telemetry-id`, created only at `full`), bounded 7-day/100-item retry queue (skipped in CI, deleted on `off`), and local deploy-to-smoke link map (credentials/query stripped, 24 h TTL); symlinks refused, written atomically |
 
 A folder, or one above it, that belongs to another user (root aside), or that other users can
 write without the sticky bit of `/tmp`, is refused (`out_not_private`, exit 2). A group write

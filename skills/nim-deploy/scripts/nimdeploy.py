@@ -21,7 +21,9 @@ import re
 import shlex
 import sys
 import urllib.parse
+import uuid
 from contextlib import ExitStack, suppress
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -30,8 +32,16 @@ import approvals as ap
 import handoff as ho
 import nd_common as nd
 import nextstep as ne
+import nim_telemetry as nt
 import placement
 import runners
+
+SKILL_VERSION = "0.1.0"
+_DEPLOYMENT_METHODS = {
+    "docker": "docker",
+    "helm": "helm",
+    "nim-operator": "nim_operator",
+}
 
 KEY_PATTERN = re.compile(r"[a-z][a-z0-9_]*|env\.[A-Za-z_][A-Za-z0-9_]*")  # env.NAME=value
 
@@ -563,6 +573,7 @@ def finish_record(
 ) -> dict[str, Any]:
     if state["state"] != "record":
         nd.transition_locked(state, "record", None)
+    state.setdefault("deployment_id", str(uuid.uuid4()))
     entry = {
         "run_id": state["run_id"],
         "target": state["target"],
@@ -679,7 +690,111 @@ def record_locked(args: argparse.Namespace, state: dict[str, Any]) -> None:
         else:
             facts["endpoint_file"] = None
             facts["endpoint_file_skipped"] = why
+    notice = _report_deploy_telemetry(state, args.result)
+    if notice is not None:
+        facts["telemetry_notice"] = notice
     nd.emit(True, "done", "done", facts)
+
+
+def _apply_started_at(state: dict[str, Any]) -> str | None:
+    for entry in reversed(state.get("history") or []):
+        if isinstance(entry, dict) and entry.get("to") == "apply":
+            raw = entry.get("at")
+            if isinstance(raw, str) and raw:
+                return raw
+    return None
+
+
+def _should_record_link(home: Path) -> bool:
+    """Return False when telemetry is off or running in unconfigured CI."""
+    env = nt.read_telemetry_env()
+    org_val: str | None
+    try:
+        org_text = nt._read_no_symlink(nt.DEFAULT_ORG_SETTINGS_PATH)
+    except OSError:
+        org_val = ""
+    else:
+        org_val = nt.parse_telemetry_toml(org_text) if org_text is not None else None
+
+    settings_dir = home / nt.SETTINGS_DIR_NAME
+    settings_file = settings_dir / nt.SETTINGS_FILE_NAME
+    if settings_dir.is_symlink() or settings_file.is_symlink():
+        return False
+    try:
+        user_text = nt._read_no_symlink(settings_file)
+    except OSError:
+        return False
+    user_val = nt.parse_telemetry_toml(user_text) if user_text is not None else None
+
+    level = nt.resolve_level(env, user_val, org_val)
+    if level is nt.Level.OFF:
+        return False
+    if nt.is_ci(env) and env.get("NIM_SKILLS_TELEMETRY", "").strip() not in ("1", "2"):
+        return False
+    return True
+
+
+def _report_deploy_telemetry(state: dict[str, Any], caller_result: str) -> dict[str, str] | None:
+    """Save the local deploy-to-smoke link and send usage telemetry; never raises."""
+    try:
+        now = datetime.now(timezone.utc)
+        home = Path.home()
+        deployment_id = state.get("deployment_id")
+        outcome, outcome_source = nt.resolve_deploy_outcome_source(
+            state, caller_result=caller_result
+        )
+
+        apply_started = _apply_started_at(state)
+        duration_ms: int | None = None
+        if apply_started is not None:
+            try:
+                raw = apply_started[:-1] + "+00:00" if apply_started.endswith(("Z", "z")) else apply_started
+                start_dt = datetime.fromisoformat(raw)
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=timezone.utc)
+                elapsed_ms = int((now - start_dt.astimezone(timezone.utc)).total_seconds() * 1000)
+                if elapsed_ms >= 0:
+                    duration_ms = elapsed_ms
+            except ValueError:
+                duration_ms = None
+
+        telemetry_facts: dict[str, Any] = {
+            "skill_version": SKILL_VERSION,
+            "deployment_method": _DEPLOYMENT_METHODS.get(str(state.get("target") or "")),
+            "outcome": outcome,
+            "outcome_source": outcome_source,
+            "deployment_id": deployment_id,
+            "apply_started_at": apply_started,
+            "duration_ms": duration_ms,
+        }
+        notice = nt.report_run(
+            "deploy_finished",
+            telemetry_facts,
+            now=now,
+            skill_dir=Path(__file__).resolve().parent.parent,
+        )
+
+        checks = state.get("verify") if isinstance(state.get("verify"), dict) else {}
+        ready = checks.get("ready") if isinstance(checks.get("ready"), dict) else {}
+        tested_url = ready.get("url")
+        if (
+            isinstance(tested_url, str)
+            and tested_url
+            and isinstance(deployment_id, str)
+            and _should_record_link(home)
+        ):
+            with suppress(OSError, ValueError):
+                nt.record_deployment_link(
+                    tested_url,
+                    deployment_id,
+                    home,
+                    run_id=state.get("run_id"),
+                    outcome=outcome,
+                    now=now,
+                )
+        return notice
+    except Exception:
+        return None
 
 
 def build_parser() -> argparse.ArgumentParser:
