@@ -209,7 +209,7 @@ def test_perf_with_a_baseline_endpoint_runs_both_and_gives_a_verdict(
     assert len(fake.calls) == 6  # 3 repeats on each of the two endpoints
     assert done["facts"]["verdicts"]["perf"]["loads"]["8"]["verdict"] == "better"
     manifest = json.loads((out / "manifest.json").read_text())
-    assert manifest["perf"]["aiperf_version"] == "0.13.0" and manifest["plan_ids"]["perf"]
+    assert manifest["perf"]["aiperf_version"] == "0.14.0" and manifest["plan_ids"]["perf"]
     assert "endpoint" in manifest and (out / "baseline" / "manifest.json").exists()
     report = (out / "report.md").read_text()
     assert "| 8 |" in report and "better" in report
@@ -855,7 +855,7 @@ def test_changed_baseline_invalidates_a_preserved_verdict(
 
 
 
-@pytest.mark.parametrize("version", ["0.12.0", "0.13.0"])
+@pytest.mark.parametrize("version", ["0.13.0", "0.14.0"])
 def test_local_planning_requires_the_pinned_aiperf_version(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -869,7 +869,7 @@ def test_local_planning_requires_the_pinned_aiperf_version(
         lambda argv, **kw: subprocess.CompletedProcess(argv, 0, f"AIPerf {version}", ""),
     )
     code, result = run(perf_args(tmp_path, "--client", "local", "--dry-run"), capsys)
-    assert code == (0 if version == "0.13.0" else 3)
+    assert code == (0 if version == "0.14.0" else 3)
     if code:
         assert result["errors"][0]["code"] == "client_version_mismatch"
 

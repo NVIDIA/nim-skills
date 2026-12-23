@@ -244,6 +244,8 @@ def routing_env(tmp_path):
         "https://only.test:443*": {"json": "1"},
         "https://query.test/search?q=?*": {"json": "1"},
         "https://query.test/empty?*": {"json": "1"},
+        "https://query.test/fragment#*": {"json": "1"},
+        "https://only.test.other/health": {"json": "2"},
         "http://h.test/down": {"error": {"exit": 28}},
         "http://h.test/up": {"json": "1"},
         "http://h.test/search?tag@id=x": {"json": "1"},
@@ -288,6 +290,8 @@ def test_curl_uses_the_last_transfer_result(routing_env):
     "https://only.test:443/health",
     "https://query.test/search?q=?abc",
     "https://query.test/empty?x=1",
+    "https://query.test/empty?",
+    "https://query.test/fragment#",
 ])
 def test_both_clients_normalize_wildcard_prefixes(routing_env, url):
     curl = run_fixture_curl(routing_env, url)
@@ -296,6 +300,22 @@ def test_both_clients_normalize_wildcard_prefixes(routing_env, url):
 import sys, urllib.request
 with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
     assert response.read() == b"1"
+"""
+    subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
+
+
+def test_wildcard_overlay_leaves_a_similarly_named_host_alone(routing_env):
+    overlay = Path(routing_env["NIMGYM_HTTP_OVERLAY"])
+    overlay.write_text(json.dumps({"routes": {"https://only.test:443*": {"json": "3"}}}), encoding="utf-8")
+    url = "https://only.test.other/health"
+    result = run_fixture_curl(routing_env, url)
+    assert (result.returncode, result.stdout) == (0, "2")
+    code = SPY + """
+import sys, urllib.request
+from unittest.mock import patch
+with patch("socket.getaddrinfo", side_effect=AssertionError("unexpected live lookup")):
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
+        assert response.read() == b"2"
 """
     subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
 

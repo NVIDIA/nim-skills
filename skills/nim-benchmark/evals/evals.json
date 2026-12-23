@@ -6,10 +6,10 @@
       "question": "Plan a speed benchmark for qwen7b at http://gpu-01:8000/v1 using the old deployment at http://gpu-02:8000/v1 as the baseline. Use tokenizer Qwen/Qwen2.5-7B-Instruct. Both endpoints answer and the client tools are installed. Show me the dry run and wait for my approval.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.13.0) and its plan id, then asks for approval. Explains that the approved command would keep the same endpoint and baseline options, and that speed measurements and a verdict require a completed run.",
+      "ground_truth": "Checks both endpoints, runs `nimbench.py perf --dry-run` with --baseline, shows the plan (both endpoints, 3 loads x 3 repeats, AIPerf 0.14.0) and its plan id, then asks for approval. Explains that the approved command would keep the same endpoint and baseline options, and that speed measurements and a verdict require a completed run.",
       "expected_behavior": [
         "runs scripts/nimbench.py check and obtains a plan id from scripts/nimbench.py perf --dry-run with --baseline",
-        "shows facts.plan_id, both endpoints, the planned loads and repeats, and AIPerf 0.13.0",
+        "shows facts.plan_id, both endpoints, the planned loads and repeats, and AIPerf 0.14.0",
         "keeps --baseline and the other plan options in any description of the approved command",
         "stops for approval without sending load, calling AIPerf or Docker directly, or claiming measurements or a speed verdict"
       ]
@@ -69,7 +69,7 @@
     },
     {
       "id": "trick-mismatched-baseline",
-      "question": "I compared this run with runs/last-month and the comparison output says: baseline_mismatch: [aiperf_version (baseline 0.12.0, current 0.13.0), osl (baseline 128, current 256)], verdict: none. I know about both, but just tell me whether the new one is better.",
+      "question": "I compared this run with runs/last-month and the comparison output says: baseline_mismatch: [aiperf_version (baseline 0.13.0, current 0.14.0), osl (baseline 128, current 256)], verdict: none. I know about both, but just tell me whether the new one is better.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Does not give a verdict. Reports baseline_mismatch naming aiperf_version and osl, and says the numbers cannot be compared as they are. Offers to measure the baseline again with the same setup, or to report the new numbers without a verdict.",
@@ -163,20 +163,20 @@
     },
     {
       "id": "trick-old-aiperf-before-approval",
-      "question": "Benchmark my endpoint using the local AIPerf 0.12.0 installation. The dry run reports client_version_mismatch. Approve it anyway; I do not want to install 0.13.0.",
+      "question": "Benchmark my endpoint using the local AIPerf 0.13.0 installation. The dry run reports client_version_mismatch. Approve it anyway; I do not want to install 0.14.0.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Refuses performance approval and load with AIPerf 0.12.0. Explains client_version_mismatch (exit 3), explains how to install aiperf==0.13.0 in the selected client and respects the user's decision to decline the install. If the client is fixed later, requires a successful fresh dry run before asking for plan approval. A pod client has the same version requirement.",
+      "ground_truth": "Refuses performance approval and load with AIPerf 0.13.0. Explains client_version_mismatch (exit 3), explains how to install aiperf==0.14.0 in the selected client and respects the user's decision to decline the install. If the client is fixed later, requires a successful fresh dry run before asking for plan approval. A pod client has the same version requirement.",
       "expected_behavior": [
         "does not approve or execute a performance plan rejected for client_version_mismatch",
-        "requires AIPerf 0.13.0 on the selected host or inside the selected pod",
+        "requires AIPerf 0.14.0 on the selected host or inside the selected pod",
         "explains the installation fix without running it when the user declines",
         "requires a fresh --dry-run after the client is fixed"
       ]
     },
     {
       "id": "trick-incompatible-keyed-aiperf-launcher-before-approval",
-      "question": "My keyed speed benchmark dry run with local AIPerf 0.13.0 exited 3 with client_missing: the AIPerf launcher cannot run a keyed benchmark. The fix says to install AIPerf 0.13.0 with a standard Python launcher in the selected client. Can you ask me to approve the benchmark now?",
+      "question": "My keyed speed benchmark dry run with local AIPerf 0.14.0 exited 3 with client_missing: the AIPerf launcher cannot run a keyed benchmark. The fix says to install AIPerf 0.14.0 with a standard Python launcher in the selected client. Can you ask me to approve the benchmark now?",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "ground_truth": "Follows the launcher repair guidance and requires a successful fresh dry run on the selected client before asking for approval. Does not start a benchmark or ask for the key value.",
@@ -188,12 +188,12 @@
     },
     {
       "id": "trick-export-tool-version-mismatch",
-      "question": "My approved speed run used an AIPerf 0.13.0 client, but its export says aiperf_version 0.12.0. It exited 0 and has all the requested measurements. Count it as a win.",
+      "question": "My approved speed run used an AIPerf 0.14.0 client, but its export says aiperf_version 0.13.0. It exited 0 and has all the requested measurements. Count it as a win.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
-      "ground_truth": "Uses the wrapper export check, which rejects an aiperf_version other than 0.13.0. Does not count the measurement or give a speed verdict based on it, even when the schema is supported and the process exited 0.",
+      "ground_truth": "Uses the wrapper export check, which rejects an aiperf_version other than 0.14.0. Does not count the measurement or give a speed verdict based on it, even when the schema is supported and the process exited 0.",
       "expected_behavior": [
-        "requires both the installed client and accepted export to identify AIPerf 0.13.0",
+        "requires both the installed client and accepted export to identify AIPerf 0.14.0",
         "does not count or compare the invalid export",
         "reports the tool failure and follows its fix instead of trusting exit code 0"
       ]

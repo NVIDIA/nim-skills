@@ -616,6 +616,11 @@ class FakeNim(Knobs):
             return self.fail(400, "`tools` must be an array with at least one tool object")
         if tools and any(isinstance(t, dict) and not isinstance(t.get("function", {}), dict) for t in tools):
             return self.fail(400, "Each tool's `function` must be an object")
+        for tool in tools or []:
+            if isinstance(tool, dict):
+                problem = tool_schema_problem(tool.get("function", {}).get("parameters"))
+                if problem:
+                    return self.fail(400, f"Invalid tool schema: {problem}", param="tools")
         if choice is not None and not tools:
             return self.fail(400, "When using `tool_choice`, `tools` must be set.")
         if tools and choice is None:
@@ -1170,6 +1175,27 @@ def cities_in(prompt: str) -> list[str]:
     low = prompt.lower()
     found = sorted((low.find(c.lower()), c) for c in CITIES if c.lower() in low)
     return [c for _, c in found] or ["Paris"]
+
+
+def tool_schema_problem(params: Any) -> str | None:
+    """Check the shapes the tool argument sampler reads."""
+    if params is None:
+        return None
+    if not isinstance(params, dict):
+        return "`parameters` must be an object"
+    pending = [params]
+    while pending:
+        schema = pending.pop()
+        properties = schema.get("properties", {})
+        if not isinstance(properties, dict):
+            return "`properties` must be an object"
+        if "enum" in schema and not isinstance(schema["enum"], list):
+            return "`enum` must be an array"
+        pending.extend(sub for sub in properties.values() if isinstance(sub, dict))
+        items = schema.get("items")
+        if isinstance(items, dict):
+            pending.append(items)
+    return None
 
 
 def tool_args(params: Any, prompt: str, city: str, wrong: bool = False) -> dict[str, Any]:

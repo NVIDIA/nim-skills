@@ -104,15 +104,27 @@ def normalize_url(url: str) -> urllib.parse.SplitResult:
     return parts._replace(netloc=authority)
 
 
+def wildcard_url(url: str, parts: urllib.parse.SplitResult) -> str:
+    """Preserve query and fragment delimiters, including empty ones, for prefix matching."""
+    before_fragment, fragment_marker, _ = url.partition("#")
+    normalized = parts._replace(query="", fragment="").geturl()
+    if "?" in before_fragment:
+        normalized += "?" + parts.query
+    if fragment_marker:
+        normalized += "#" + parts.fragment
+    return normalized
+
+
 def normalize_route_key(key: str) -> str:
     if not key.endswith("*"):
         return normalize_url(key).geturl()
     prefix = key[:-1]
-    # urlsplit/geturl drops empty query and fragment delimiters, which are part of a prefix.
-    normalized = normalize_url(prefix).geturl()
-    if prefix.endswith(("?", "#")) and not normalized.endswith(prefix[-1]):
-        normalized += prefix[-1]
-    return normalized + "*"
+    return wildcard_url(prefix, normalize_url(prefix)) + "*"
+
+
+def wildcard_matches(url: str, authority: str, key: str) -> bool:
+    prefix = key[:-1]
+    return url.startswith(prefix) and urllib.parse.urlsplit(prefix).netloc == authority
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
@@ -148,7 +160,10 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
             continue
         for key in staged:  # a wildcard removes the inherited routes under it, never this overlay's own
             if key.endswith("*"):
-                merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+                merged = {
+                    url: kept for url, kept in merged.items()
+                    if not wildcard_matches(url, urllib.parse.urlsplit(url.removesuffix("*")).netloc, key)
+                }
         merged.update(staged)
     return merged
 
@@ -355,8 +370,10 @@ def install_http(routes: dict[str, dict], base: str) -> None:
                 return real_open(self, fullurl, data) if timeout is None else real_open(self, fullurl, data, timeout)
             plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
             exact = parts.geturl()
+            candidate = wildcard_url(url, parts)
             route = routes.get(exact) if exact in routes else routes.get(plain) if plain in routes else routes.get(
-                next((key for key in sorted(wildcards, key=len, reverse=True) if exact.startswith(key[:-1])), "")
+                next((key for key in sorted(wildcards, key=len, reverse=True)
+                      if wildcard_matches(candidate, parts.netloc, key)), "")
             )  # `in`, not truthiness: an empty route {} is a route (200, null)
             if route is not None and route.get("error"):
                 error = route["error"]

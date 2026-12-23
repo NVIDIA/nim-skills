@@ -46,6 +46,27 @@ def test_tool_city_and_location_follow_their_schema(city_type, location, expecte
     }
 
 
+@pytest.mark.parametrize(("parameters", "field"), [
+    (["city"], "parameters"),
+    ({"properties": ["city"]}, "properties"),
+    ({"properties": None}, "properties"),
+    ({"properties": {"location": {"enum": "Paris"}}}, "enum"),
+    ({"properties": {"location": {"enum": 42}}}, "enum"),
+    ({"properties": {"location": {"type": "object", "properties": "city"}}}, "properties"),
+    ({"properties": {"cities": {"type": "array", "items": {"enum": {"a": "Paris"}}}}}, "enum"),
+])
+def test_invalid_tool_parameter_schemas_are_a_400(parameters, field):
+    tool = {"type": "function", "function": {"name": "weather", "parameters": parameters}}
+    with fake_nim.FakeNim("m") as server:
+        with pytest.raises(HTTPError) as error:
+            urlopen(chat(server, tools=[tool]), timeout=5).close()
+        with error.value as response:
+            assert response.code == 400
+            detail = json.load(response)["error"]
+            assert detail["param"] == "tools" and field in detail["message"]
+        assert not server.errors
+
+
 def schema_request(server, schema):
     return chat(server, response_format={"type": "json_schema", "json_schema": {"name": "bounds", "schema": schema}})
 

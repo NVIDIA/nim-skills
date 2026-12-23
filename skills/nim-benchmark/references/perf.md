@@ -8,7 +8,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 Read this for `scripts/nimbench.py perf`: what it sends, where AIPerf runs, what can go wrong.
 
 ## What a run does
-For every load (concurrency) and every repeat, the script starts AIPerf 0.13.0 once, against the
+For every load (concurrency) and every repeat, the script starts AIPerf 0.14.0 once, against the
 endpoint, with a fixed seed, and reads the export file `profile_export_aiperf.json` it wrote.
 
 | setting | value |
@@ -65,8 +65,8 @@ make a repeated image look fast.
 ## Where AIPerf runs
 | `--client` | what it does | needs |
 |---|---|---|
-| `docker` (default) | `docker run` of `--client-image` (default `python:3.12-slim`) with AIPerf 0.13.0 installed at start, on the Docker bridge network, results in the run folder | Docker on this host and an endpoint reachable from its bridge network. Ask before using `--allow-host-network` |
-| `local` | runs `aiperf` on this host | `pip install aiperf==0.13.0` |
+| `docker` (default) | `docker run` of `--client-image` (default `python:3.12-slim`) with AIPerf 0.14.0 installed at start, on the Docker bridge network, results in the run folder | Docker on this host and an endpoint reachable from its bridge network. Ask before using `--allow-host-network` |
+| `local` | runs `aiperf` on this host | `pip install aiperf==0.14.0` |
 | `kubernetes` | `kubectl exec` into the pod you name with `--namespace` and `--pod`; AIPerf writes under `/tmp/nim-benchmark/<run folder hash>/` in the pod, so the baseline endpoint has its own folder; the script reads the export back | a running pod that has `aiperf` (and so `python3`); it never creates or deletes a pod |
 
 For an endpoint that needs a key, `--api-key-env NAME` passes the name. The key is read where AIPerf
@@ -92,7 +92,7 @@ Python installation for the keyed profile.
   and starts no further repeat, load, or baseline benchmark until the client is stopped.
 
 ## What counts
-- Local and Kubernetes clients must report AIPerf 0.13.0 before the plan is accepted. The export must report the same version.
+- Local and Kubernetes clients must report AIPerf 0.14.0 before the plan is accepted. The export must report the same version.
 - A failed raw-artifact cleanup fails the attempt; fix access to the named run folder or pod before retrying.
 - A startup failure names the client executable and permissions to check. It never points to a missing or stale log. Output-file errors name the folder or client export access to repair.
 - A failed pod export read reports its exit status and names the pod and export access to restore. It is not evidence that AIPerf wrote no export; that message is reserved for a confirmed missing file.
@@ -104,7 +104,7 @@ Python installation for the keyed profile.
 - AIPerf's raw per-request files (`inputs.json`, `profile_export.jsonl`) hold prompts and answers.
   The script deletes them after each run, also on a timeout, in the run folder and in the pod.
 
-## Known AIPerf problems (0.13.0)
+## AIPerf safeguards
 | problem | how the skill handles it |
 |---|---|
 | Repeated prompts inflate TTFT and throughput on servers with prefix caching | a new seed and a new cache salt per run |
@@ -118,8 +118,8 @@ Get permission before installing or upgrading dependencies on the host or in a p
 | code | exit | fix |
 |---|---|---|
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL, the port, the network path and the served names |
-| `docker_missing`, `client_missing` | 3 | offer to install Docker, `kubectl`, or `pip install aiperf==0.13.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
-| `client_version_mismatch` | 3 | offer to install `aiperf==0.13.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`; once fixed, run `--dry-run` again |
+| `docker_missing`, `client_missing` | 3 | offer to install Docker, `kubectl`, or `pip install aiperf==0.14.0`; with `--client kubernetes` the message says which pod, whether it is unreadable, has no python3 or has no aiperf |
+| `client_version_mismatch` | 3 | offer to install `aiperf==0.14.0` on this host for `--client local`, or inside the selected pod for `--client kubernetes`; once fixed, run `--dry-run` again |
 | `client_pod_not_found` | 3 | check `--namespace` and `--pod` (`kubectl get pod -n NS`) |
 | `client_pod_not_running` | 3 | wait for the pod to be Running, or name one that is |
 | `tool_failed` | 4 | follow `errors[].fix`: stop an unstopped client before rerunning, restore folder or pod access after cleanup failures, or investigate a client timeout; read the saved log when the fix names one |

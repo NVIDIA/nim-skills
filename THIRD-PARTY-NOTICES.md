@@ -8,7 +8,7 @@ nim-select, nim-deploy and nim-smoke-check use only the Python standard library.
 
 | Package | Version | License | Source | Use |
 |---|---|---|---|---|
-| aiperf | 0.13.0 (pinned in the `pip install` commands of nim-tune and nim-benchmark) | Apache-2.0 | https://pypi.org/project/aiperf/ | Load generator, installed with `pip install aiperf==0.13.0` and run as a separate process |
+| aiperf | 0.13.0 (nim-tune), 0.14.0 (nim-benchmark) | Apache-2.0 | https://pypi.org/project/aiperf/ | Load generator installed at the skill's pinned version and run as a separate process |
 | tokenizers | not pinned | Apache-2.0 | https://pypi.org/project/tokenizers/ | Imported by nim-tune `prep_dataset.py` to tokenize prompts |
 | transformers | not pinned | Apache-2.0 | https://pypi.org/project/transformers/ | Imported by nim-tune `prep_dataset.py` to tokenize prompts |
 

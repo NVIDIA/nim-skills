@@ -98,15 +98,27 @@ def normalize_url(url: str) -> urllib.parse.SplitResult:
     return parts._replace(netloc=authority)
 
 
+def wildcard_url(url: str, parts: urllib.parse.SplitResult) -> str:
+    """Preserve query and fragment delimiters, including empty ones, for prefix matching."""
+    before_fragment, fragment_marker, _ = url.partition("#")
+    normalized = parts._replace(query="", fragment="").geturl()
+    if "?" in before_fragment:
+        normalized += "?" + parts.query
+    if fragment_marker:
+        normalized += "#" + parts.fragment
+    return normalized
+
+
 def normalize_route_key(key: str) -> str:
     if not key.endswith("*"):
         return normalize_url(key).geturl()
     prefix = key[:-1]
-    # urlsplit/geturl drops empty query and fragment delimiters, which are part of a prefix.
-    normalized = normalize_url(prefix).geturl()
-    if prefix.endswith(("?", "#")) and not normalized.endswith(prefix[-1]):
-        normalized += prefix[-1]
-    return normalized + "*"
+    return wildcard_url(prefix, normalize_url(prefix)) + "*"
+
+
+def wildcard_matches(url: str, authority: str, key: str) -> bool:
+    prefix = key[:-1]
+    return url.startswith(prefix) and urllib.parse.urlsplit(prefix).netloc == authority
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
@@ -142,21 +154,25 @@ def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
             continue
         for key in staged:  # a wildcard removes the inherited routes under it, never this overlay's own
             if key.endswith("*"):
-                merged = {url: kept for url, kept in merged.items() if not url.startswith(key[:-1])}
+                merged = {
+                    url: kept for url, kept in merged.items()
+                    if not wildcard_matches(url, urllib.parse.urlsplit(url.removesuffix("*")).netloc, key)
+                }
         merged.update(staged)
     return merged
 
 
 def find_route(routes: dict[str, dict], url: str) -> dict | None:
     parts = normalize_url(url)
-    url = parts.geturl()
+    exact = parts.geturl()
     plain = f"{parts.scheme}://{parts.netloc}{parts.path}"
-    if url in routes:  # `in`, not truthiness: an empty route {} is a route (200, null)
-        return routes[url]
+    if exact in routes:  # `in`, not truthiness: an empty route {} is a route (200, null)
+        return routes[exact]
     if plain in routes:
         return routes[plain]
     prefixes = sorted((key for key in routes if key.endswith("*")), key=len, reverse=True)
-    key = next((key for key in prefixes if url.startswith(key[:-1])), None)
+    candidate = wildcard_url(url, parts)
+    key = next((key for key in prefixes if wildcard_matches(candidate, parts.netloc, key)), None)
     return routes[key] if key else None
 
 

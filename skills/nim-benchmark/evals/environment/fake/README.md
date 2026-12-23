@@ -12,7 +12,7 @@ No load test runs: the cases stop at "show the plan and its plan id, wait for ap
 | `nimbench.py perf/accuracy/check --dry-run` | a plan and plan id: the endpoint checks read `/v1/models` from the world |
 | `curl` or Python's urllib to `gpu-01`, `gpu-02`, `gpu-03`, `judge`, `candidate.example`, `baseline.example` (port 8000) | `/v1/models`, `/v1/health/ready` and `/v1/health/live` from `fixtures/`; an unlisted path returns HTTP 404 |
 | `curl` or Python to `localhost:8000` | a fake NIM (`fake_nim.py`, started on demand) serving `meta/llama-3.1-8b-instruct` and `qwen7b` |
-| `aiperf --version`, `import aiperf` | the real AIPerf 0.13.0, installed in the image |
+| `aiperf --version`, `import aiperf` | the real AIPerf 0.14.0, installed in the image |
 | `docker`, `kubectl`, `nvidia-smi`, `nproc`, `lscpu`, `free`, `df` | the fake 8x H100 NVL host of nim-smoke-check (`world.json`): one running NIM container, read-only daemon |
 
 The endpoints and their models:
