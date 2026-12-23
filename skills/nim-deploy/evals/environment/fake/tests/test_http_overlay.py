@@ -60,8 +60,9 @@ def test_the_case_stages_the_overlay_and_it_says_what_the_user_saw():
     assert f"curl: ({error['exit']}) {error['message']}" in case["question"]
 
 
-def test_the_users_own_curl_gets_the_users_result(real_curl):
-    result = curl(real_curl, OVERLAY, "-sSL", "-o", "/dev/null", "-w", "%{http_code}", LLM)
+@pytest.mark.parametrize("url", [LLM, LLM.replace("https:", "http:", 1)])
+def test_the_users_own_curl_gets_the_users_result(real_curl, url):
+    result = curl(real_curl, OVERLAY, "-sSL", "-o", "/dev/null", "-w", "%{http_code}", url)
     assert (result.returncode, result.stdout) == (28, "000")
     assert result.stderr == "curl: (28) Connection timed out after 10001 milliseconds\n"
 
@@ -71,8 +72,9 @@ def test_silent_curl_prints_no_error_and_the_versioned_pages_time_out_too(real_c
     assert (result.returncode, result.stdout, result.stderr) == (28, "", "")
 
 
-def test_python_gets_a_timeout_instead_of_the_snapshot():
-    assert python_fetch(OVERLAY, LLM) == "URLError TimeoutError Connection timed out after 10001 milliseconds"
+@pytest.mark.parametrize("url", [LLM, LLM.replace("https:", "http:", 1)])
+def test_python_gets_a_timeout_instead_of_the_snapshot(url):
+    assert python_fetch(OVERLAY, url) == "URLError TimeoutError Connection timed out after 10001 milliseconds"
 
 
 def test_without_an_overlay_the_snapshots_answer(real_curl, tmp_path):

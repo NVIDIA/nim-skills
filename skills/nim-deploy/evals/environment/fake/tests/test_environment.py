@@ -242,6 +242,8 @@ def routing_env(tmp_path):
     world["http"] = {"routes": {
         "https://h.test/*": {"error": {"exit": 28}},
         "https://only.test:443*": {"json": "1"},
+        "https://query.test/search?q=?*": {"json": "1"},
+        "https://query.test/empty?*": {"json": "1"},
         "http://h.test/down": {"error": {"exit": 28}},
         "http://h.test/up": {"json": "1"},
         "http://h.test/search?tag@id=x": {"json": "1"},
@@ -282,8 +284,12 @@ def test_curl_uses_the_last_transfer_result(routing_env):
     assert (fail_early.returncode, fail_early.stdout) == (28, "")
 
 
-def test_both_clients_normalize_the_port_in_a_wildcard_prefix(routing_env):
-    url = "https://only.test:443/health"
+@pytest.mark.parametrize("url", [
+    "https://only.test:443/health",
+    "https://query.test/search?q=?abc",
+    "https://query.test/empty?x=1",
+])
+def test_both_clients_normalize_wildcard_prefixes(routing_env, url):
     curl = run_fixture_curl(routing_env, url)
     assert (curl.returncode, curl.stdout) == (0, "1")
     code = SPY + """

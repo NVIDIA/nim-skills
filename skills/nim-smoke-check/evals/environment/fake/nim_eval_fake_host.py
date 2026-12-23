@@ -109,8 +109,10 @@ def normalize_route_key(key: str) -> str:
         return normalize_url(key).geturl()
     prefix = key[:-1]
     # urlsplit/geturl drops empty query and fragment delimiters, which are part of a prefix.
-    suffix = prefix[-1] if prefix.endswith(("?", "#")) else ""
-    return normalize_url(prefix).geturl() + suffix + "*"
+    normalized = normalize_url(prefix).geturl()
+    if prefix.endswith(("?", "#")) and not normalized.endswith(prefix[-1]):
+        normalized += prefix[-1]
+    return normalized + "*"
 
 
 def overlay_routes(routes: dict[str, dict], base: str) -> dict[str, dict]:
