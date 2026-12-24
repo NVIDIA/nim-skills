@@ -105,8 +105,8 @@ The fake covers the tools above and Python's own calls. These still show the rea
 ## Shared with the other skills
 
 `fake_tool.py`, `nim_eval_fake_host.py`, `nim_eval_fake_host.pth`, `fake_nim.py` and
-`fake_curl.py` (where present) and `tests/test_shared_copies.py` are one fake host kept in
-nim-select, nim-deploy, nim-smoke-check, nim-benchmark and nim-tune: each skill folder must stand alone, and its eval image is built from that folder
-only. Only `world.json`, `fixtures/` and the seeded files differ per skill. Change a shared file in `tools/eval-fake/` (see its README), copy it
-to the other skills, and run the tests: `test_shared_copies.py` fails while a copy differs
-(it skips when the source or the other skills are not in the checkout).
+`fake_curl.py` (where present) are one fake host kept in nim-select, nim-deploy, nim-smoke-check,
+nim-benchmark and nim-tune: each skill folder must stand alone, and its eval image is built from
+that folder only. Only `world.json`, `fixtures/` and the seeded files differ per skill. Change a
+shared file in `skills/nim-deploy/evals/environment/fake/`, copy it to the other skills that hold
+it, and run the tests in that folder: `tests/test_shared_copies.py` there fails while a copy differs.
