@@ -7,6 +7,7 @@
 The docker daemon here is read-only: it lists the world's containers and images (`docker ps`,
 `inspect`, `port`, `logs`, `image inspect`, `buildx imagetools inspect`) and refuses every change.
 `kubectl apply --dry-run=server` names the objects and sends nothing; a real apply is refused.
+It also refuses a NIMService or NIMCache that misses a required field or has an unknown one.
 
     fake_tool.py TOOL [ARGS...]     answer as TOOL would on the host the world file describes
     fake_tool.py --check WORLD      validate a world file; exit 0 when it is usable
@@ -279,7 +280,7 @@ def nvidia_smi(world: dict[str, Any], args: list[str]) -> Answer:
     if mode == "list":
         return 0, "".join(f"GPU {g['index']}: {g['name']} (UUID: {g.get('uuid', NA)})\n" for g in gpus), ""
     if mode == "query":
-        return 0, smi_query_text(smi, gpus), ""
+        return 0, smi_query_text(smi, gpus, smi_apps(world, gpus)), ""
     return 0, smi_table(world, smi, gpus), ""
 
 
@@ -292,7 +293,7 @@ def smi_apps(world: dict[str, Any], gpus: list[dict[str, str]]) -> list[dict[str
             continue
         rows.append({
             "pid": str(app["pid"]), "process_name": app["process_name"],
-            "used_memory": str(app["used_memory"]), "gpu_uuid": gpu.get("uuid", NA),
+            "used_memory": str(app["used_memory"]), "gpu_index": gpu["index"], "gpu_uuid": gpu.get("uuid", NA),
             "gpu_name": gpu["name"], "gpu_bus_id": gpu.get("pci.bus_id", NA),
             "gpu_serial": gpu.get("serial", NA),
         })  # fmt: skip
@@ -328,8 +329,7 @@ def smi_table(world: dict[str, Any], smi: dict[str, Any], gpus: list[dict[str, s
     if not apps:
         out.append(f"| {'No running processes found':<88}|")
     for app in apps:
-        gpu_index = next(g["index"] for g in gpus if g.get("uuid") == app["gpu_uuid"])
-        line = f"{gpu_index:>5}   N/A  N/A {app['pid']:>12}      C   {app['process_name']:<32} {app['used_memory'] + 'MiB':>10}"
+        line = f"{app['gpu_index']:>5}   N/A  N/A {app['pid']:>12}      C   {app['process_name']:<32} {app['used_memory'] + 'MiB':>10}"
         out.append(f"|{line:<89}|")
     out.append(wide)
     return "\n".join(out) + "\n"
@@ -347,7 +347,7 @@ def _whole(value: str) -> str:
         return value
 
 
-def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]]) -> str:
+def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]], apps: list[dict[str, str]]) -> str:
     def row(depth: int, label: str, value: str | None = None) -> str:
         text = "    " * depth + label
         return text if value is None else f"{text:<42}: {value}"
@@ -375,8 +375,15 @@ def smi_query_text(smi: dict[str, Any], gpus: list[dict[str, str]]) -> str:
             row(1, "Temperature"), row(2, "GPU Current Temp", f"{g('temperature.gpu')} C"),
             row(1, "GPU Power Readings"), row(2, "Power Draw", f"{g('power.draw')} W"),
             row(2, "Current Power Limit", f"{g('power.limit')} W"),
-            row(1, "Processes", "None"), "",
         ]  # fmt: skip
+        mine = [app for app in apps if app["gpu_index"] == gpu["index"]]
+        if not mine:
+            out.append(row(1, "Processes", "None"))
+        for app in mine:
+            out += [row(1, "Processes"), row(2, "GPU instance ID", "N/A"), row(2, "Compute instance ID", "N/A"),
+                    row(2, "Process ID", app["pid"]), row(3, "Type", "C"), row(3, "Name", app["process_name"]),
+                    row(3, "Used GPU Memory", f"{app['used_memory']} MiB")]
+        out.append("")
     return "\n".join(out) + "\n"
 
 
@@ -410,9 +417,14 @@ def docker_version(world: dict[str, Any]) -> dict[str, Any]:
     return {"Client": dict(common), "Server": {**common, "MinAPIVersion": "1.24"}}
 
 
+class TemplateError(Exception):
+    """A template that parses but fails to execute, as Go reports it."""
+
+
 def go_template(template: str, value: Any) -> tuple[str | None, str]:
     """Render the part of Go's text/template that `--format` usually needs: `{{json .}}`,
-    `{{json .A.B}}` and `{{.A.B}}`. Returns (text, error)."""
+    `{{json .A.B}}`, `{{.A.B}}` and `{{index .A.B "key"}}` (a map key, such as an image label; a
+    missing key prints nothing, as Go's zero value). Returns (text, error)."""
 
     def lookup(path: str) -> Any:
         node = value
@@ -420,11 +432,31 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
             node = node.get(part) if isinstance(node, dict) else None
         return node
 
+    def present(path: str) -> bool:
+        node = value
+        for part in [p for p in path.split(".") if p]:
+            if not isinstance(node, dict) or part not in node:
+                return False
+            node = node[part]
+        return True
+
     def action(match: re.Match[str]) -> str:
         inner = match.group(1).strip()
         json_form = re.fullmatch(r"json\s+(\.[\w.]*)", inner)
         if json_form:
             return json.dumps(lookup(json_form.group(1)), separators=(",", ":"))
+        index_form = re.fullmatch(r'index\s+(\.[\w.]*)\s+"([^"]*)"', inner)
+        if index_form:
+            node = lookup(index_form.group(1))
+            if not present(index_form.group(1)):  # Go rejects an index of nothing; a missing key of a present map is fine
+                raise TemplateError(f'template: :1:2: executing "" at <index {index_form.group(1)} "{index_form.group(2)}">: '
+                                    "error calling index: index of untyped nil")
+            if node is not None and not isinstance(node, dict):  # Go refuses a string key on a list or a scalar
+                kind = "slice/array" if isinstance(node, list) else type(node).__name__
+                raise TemplateError(f'template: :1:2: executing "" at <index {index_form.group(1)} "{index_form.group(2)}">: '
+                                    f"error calling index: cannot index {kind} with type string")
+            found = node.get(index_form.group(2)) if isinstance(node, dict) else None
+            return "" if found is None else str(found)  # a missing key of a label map prints nothing, as Go's zero value
         if re.fullmatch(r"\.[\w.]*", inner):
             node = lookup(inner)
             if node is None:
@@ -442,6 +474,8 @@ def go_template(template: str, value: Any) -> tuple[str | None, str]:
 
     try:
         return "".join(render(part) for part in re.split(r"(\{\{.*?\}\})", template)) + "\n", ""
+    except TemplateError as exc:
+        return None, f"{exc}\n"
     except ValueError as exc:
         return None, f'template parsing error: template: :1: function "{exc}" not defined\n'
 
@@ -658,6 +692,20 @@ def image_entry(world: dict[str, Any], ref: str) -> dict[str, Any] | None:
     return None
 
 
+def local_image(world: dict[str, Any], ref: str) -> dict[str, Any] | None:
+    """What `docker image inspect` and `docker inspect` find: a local image by reference, else by its ID
+    (full, `sha256:`-prefixed, or a short prefix of at least 3 characters that names one image)."""
+    entry = image_entry(world, ref)
+    if entry is not None and entry.get("local"):
+        return entry
+    wanted = ref.removeprefix("sha256:").lower()
+    if len(wanted) < 3:
+        return None
+    found = [item for item in world["docker"].get("images") or []
+             if item.get("local") and item["image_id"].lower().startswith(wanted)]
+    return found[0] if len({item["image_id"] for item in found}) == 1 else None
+
+
 def container_logs(world: dict[str, Any], item: dict[str, Any]) -> str:
     log = item.get("logs", "")
     return read_fixture(world, log["file"]) if isinstance(log, dict) else str(log)
@@ -666,10 +714,11 @@ def container_logs(world: dict[str, Any], item: dict[str, Any]) -> str:
 def container_object(world: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     image = image_entry(world, item["image"]) or {"config": {}}
     running = item["state"] == "running"
+    cmd = item.get("cmd") or []
     config = {"Hostname": item["id"][:12], "Image": item["image"], "Env": item.get("env") or [],
-              "Cmd": item.get("cmd") or [], "ExposedPorts": image["config"].get("ExposedPorts") or {}}  # fmt: skip
+              "Cmd": cmd, "ExposedPorts": image["config"].get("ExposedPorts") or {}}  # fmt: skip
     return {
-        "Id": item["id"], "Created": item["created"], "Path": item.get("cmd", ["/bin/sh"])[0],
+        "Id": item["id"], "Created": item["created"], "Path": cmd[0] if cmd else "/bin/sh",
         "Name": "/" + item["name"], "Image": "sha256:" + item["image_id"],
         "State": {"Status": item["state"], "Running": running, "ExitCode": item.get("exit_code", 0),
                   "OOMKilled": bool(item.get("oom_killed")), "StartedAt": item["started_at"]},
@@ -788,18 +837,18 @@ def docker_inspect(world: dict[str, Any], command: str, names: list[str], fmt: s
     objects, errors = [], ""
     for name in names:
         if command == "image-inspect":
-            entry = image_entry(world, name)
-            if entry is None or not entry.get("local"):
+            entry = local_image(world, name)
+            if entry is None:
                 errors += f"Error response from daemon: No such image: {name}\n"
                 continue
-            objects.append({"Id": "sha256:" + entry["image_id"], "RepoTags": [name],
+            objects.append({"Id": "sha256:" + entry["image_id"], "RepoTags": [entry["ref"]],
                             "Architecture": "amd64", "Os": "linux", "Config": entry["config"]})  # fmt: skip
             continue
         container = find_container(world, name)
         if container is None:
-            image = image_entry(world, name)
-            if image is not None and image.get("local"):
-                objects.append({"Id": "sha256:" + image["image_id"], "RepoTags": [name], "Config": image["config"]})
+            image = local_image(world, name)
+            if image is not None:
+                objects.append({"Id": "sha256:" + image["image_id"], "RepoTags": [image["ref"]], "Config": image["config"]})
             else:
                 errors += f"Error: No such object: {name}\n"
             continue
@@ -1036,26 +1085,210 @@ def kubectl(world: dict[str, Any], args: list[str]) -> Answer:
     return 1, "", f'error: unknown command "{command}" for "kubectl"\n'
 
 
+def yaml_scalar(text: str) -> str | None:
+    """The value of a one-line YAML scalar: quotes removed, a trailing ` # comment` dropped; None when empty."""
+    text = text.strip()
+    if not text or text[0] in "#{[":  # a comment, or a collection: no scalar name here
+        return None
+    if text[:1] in ("'", '"'):
+        end = text.find(text[0], 1)
+        return text[1:end] if end > 0 else None
+    return re.split(r"\s+#", text, maxsplit=1)[0].strip() or None
+
+
+def flow_fields(text: str) -> dict[str, str]:
+    """Read the direct entries of a simple YAML flow mapping, leaving nested values as text."""
+    text = text.lstrip()
+    if not text.startswith("{"):
+        return {}
+    tokens = re.compile(r"""(?<!\S)#[^\r\n]*|[\[\]{},:'"]""")
+    quoted_scalar = re.compile(r"""'(?:[^']|'')*'|"(?:[^"\\]|\\[\s\S])*["]""")
+    entries, closers, fragments, begin = [], ["}"], [], 1
+    position, quoted_end, at_scalar_start = begin, -1, True
+    while token := tokens.search(text, position):
+        index = token.start()
+        if text[position:index].strip():
+            at_scalar_start = False
+        position = token.end()
+        char = text[index]
+        if char in ("'", '"'):
+            if at_scalar_start:
+                quoted = quoted_scalar.match(text, index)
+                if not quoted:
+                    return {}  # unterminated quote
+                position = quoted_end = quoted.end()
+            at_scalar_start = False
+        elif char == "#":
+            fragments.append(text[begin:index])
+            begin = position
+        elif char == ":":
+            # A quoted key also allows an adjacent value, as in JSON.
+            at_scalar_start = index == quoted_end or text[position:position + 1].isspace()
+        elif char in "{[":
+            closers.append("}" if char == "{" else "]")
+            at_scalar_start = True
+        elif char in "}]":
+            if char != closers.pop():
+                return {}
+            if not closers:
+                entries.append("".join([*fragments, text[begin:index]]))
+                break
+            at_scalar_start = False
+        elif char == ",":
+            if len(closers) == 1:
+                entries.append("".join([*fragments, text[begin:index]]))
+                fragments.clear()
+                begin = position
+            at_scalar_start = True
+    else:
+        return {}
+    fields = {}
+    for entry in entries:
+        key, separator, value = entry.partition(":")
+        if separator:
+            fields.setdefault(key.strip().strip("'\""), value)
+    return fields
+
+
+def metadata_name(document: str) -> str | None:
+    """Read the direct metadata.name of a block YAML manifest."""
+    flow = re.search(r"^metadata:[ \t]*(\{)", document, re.M)
+    if flow:
+        return yaml_scalar(flow_fields(document[flow.start(1):]).get("name", ""))
+    lines = document.splitlines()
+    for start, line in enumerate(lines):
+        if not re.fullmatch(r"metadata:(?:[ \t]+#.*|[ \t]*)", line):
+            continue
+        child_indent = None
+        for child in lines[start + 1:]:
+            if not child.strip() or child.lstrip().startswith("#"):
+                continue
+            indent = len(child) - len(child.lstrip(" "))
+            if indent == 0:
+                break
+            child_indent = indent if child_indent is None else child_indent
+            found = re.fullmatch(r"\s*name:\s*(.*)", child) if indent == child_indent else None
+            if found:
+                return yaml_scalar(found.group(1))
+        return None
+    return None
+
+
+def manifest_fields(document: str) -> tuple[str | None, str, str | None]:
+    """(kind, apiVersion, metadata.name) of one manifest, all read from its top level; None when unreadable."""
+    if document.lstrip().startswith("{"):
+        try:
+            data = json.loads(document)
+        except ValueError:
+            fields = flow_fields(document)
+            metadata = flow_fields(fields.get("metadata", ""))
+            return (yaml_scalar(fields.get("kind", "")), yaml_scalar(fields.get("apiVersion", "")) or "",
+                    yaml_scalar(metadata.get("name", "")))
+        if not isinstance(data, dict):
+            return None, "", None
+        kind, version = data.get("kind"), data.get("apiVersion")
+        metadata = data.get("metadata")
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        return (kind if isinstance(kind, str) and kind else None, version if isinstance(version, str) else "",
+                name if isinstance(name, str) and name else None)
+
+    def top(key: str) -> str | None:
+        found = re.search(rf"^{key}:[ \t]*([^\r\n]*)", document, re.M)
+        return yaml_scalar(found.group(1)) if found else None
+
+    return top("kind"), top("apiVersion") or "", metadata_name(document)
+
+
+# What the NIM Operator's CRDs require and allow under spec, so a dry run refuses what a real cluster would.
+NIM_KINDS = {
+    "NIMService": (("image",), frozenset(
+        "affinity annotations args authSecret command draResources env expose groupID image inferencePlatform "
+        "initContainers labels livenessProbe metrics multiNode nodeSelector podAffinity priorityClassName proxy "
+        "readinessProbe replicas resources runtimeClassName scale schedulerName sidecarContainers startupProbe "
+        "storage tolerations userID".split())),
+    "NIMCache": (("source", "storage"), frozenset(
+        "certConfig env groupID initContainers nodeSelector proxy resources runtimeClassName source storage "
+        "tolerations userID".split())),
+}
+IMAGE_FIELDS = frozenset(("pullPolicy", "pullSecrets", "repository", "tag"))
+
+
+def mapping_fields(value: Any) -> dict[str, Any]:
+    """The direct keys of a mapping: a parsed dict, flow YAML, or an indented block; {} for anything else."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return {}
+    lines = [line for line in value.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if not lines:
+        return {}
+    if lines[0].lstrip().startswith("{"):
+        return flow_fields("\n".join(lines).lstrip())
+    indent = min(len(line) - len(line.lstrip(" ")) for line in lines)
+    fields: dict[str, str] = {}
+    key = None
+    for line in lines:
+        found = re.match(r"""(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(?:[ \t]+(.*))?$""", line[indent:])
+        if found and len(line) - len(line.lstrip(" ")) == indent:
+            key = found.group(2)
+            inline = re.sub(r"^(?:[&!]\S*[ \t]*)?(?:#.*)?", "", found.group(3) or "")
+            fields[key] = inline
+        elif key is not None:
+            fields[key] += "\n" + line
+    return fields
+
+
+def nim_spec_error(document: str, kind: str, name: str) -> str:
+    """Why the operator's CRD would refuse this NIMService or NIMCache, or "" when it would not."""
+    required, known = NIM_KINDS[kind]
+    try:
+        top = json.loads(document)
+    except ValueError:
+        top = mapping_fields(document)
+    spec = mapping_fields(mapping_fields(top).get("spec"))
+    missing = [f"spec.{key}" for key in required if spec.get(key) in (None, "")]
+    unknown = [f"spec.{key}" for key in spec if key not in known]
+    if kind == "NIMService" and "spec.image" not in missing:
+        image = mapping_fields(spec["image"])
+        missing += [f"spec.image.{key}" for key in ("repository", "tag") if image.get(key) in (None, "")]
+        unknown += [f"spec.image.{key}" for key in image if key not in IMAGE_FIELDS]
+    if unknown:
+        return f'{kind} "{name}": strict decoding error: unknown field "{unknown[0]}"'
+    if missing:
+        return f'{kind}.apps.nvidia.com "{name}" is invalid: {missing[0]}: Required value'
+    return ""
+
+
 def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) -> Answer:
     """`kubectl apply --dry-run=...`: names what would be created, changes nothing."""
     path = opts.get("--filename", "")
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        if path == "-":  # `-f -` reads the manifest from stdin
+            text = sys.stdin.read()
+        else:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
     except OSError:
         return 1, "", f'error: the path "{path}" does not exist\n'
     if namespace not in cluster["namespaces"]:
         return 1, "", f'Error from server (NotFound): error when creating "{path}": namespaces "{namespace}" not found\n'
     lines = []
-    for document in re.split(r"^---\s*$", text, flags=re.M):
-        kind = re.search(r"^kind:\s*(\S+)", document, re.M)
-        version = re.search(r"^apiVersion:\s*(\S+)", document, re.M)
-        name = re.search(r"^metadata:\s*\n(?:[ ]+.*\n)*?[ ]+name:\s*(\S+)", document, re.M)
-        if not (kind and name):
-            continue
-        group = version.group(1).split("/")[0] if version and "/" in version.group(1) else ""
-        resource = kind.group(1).lower() + (f".{group}" if group else "")
-        lines.append(f"{resource}/{name.group(1)} created ({opts['--dry-run']} dry run)")
+    documents = re.split(r"^---[ \t]*(?:#.*)?\r?$", text, flags=re.M)  # YAML and JSON streams; `--- # note` and CRLF too
+    for number, document in enumerate(documents, 1):
+        document = re.sub(r"\A(?:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|\Z))+", "", document)
+        if not document.strip():
+            continue  # blank or comment-only: kubectl skips it
+        kind, version, name = manifest_fields(document)
+        if not (kind and name):  # never report success for a document the fake could not read
+            return 1, "", (f'error: error validating "{path}": document {number} has no readable kind and metadata.name '
+                           "(the fake reads block or flow YAML and JSON)\n")
+        group = version.split("/")[0] if "/" in version else ""
+        if group == "apps.nvidia.com" and kind in NIM_KINDS:
+            problem = nim_spec_error(document, kind, name)
+            if problem:
+                return 1, "", f'Error from server: error when creating "{path}": {problem}\n'
+        resource = kind.lower() + (f".{group}" if group else "")
+        lines.append(f"{resource}/{name} created ({opts['--dry-run']} dry run)")
     if not lines:
         return 1, "", f'error: no objects passed to apply: "{path}" has no readable kind and metadata.name\n'
     warning = "Warning: this is the eval's fake cluster; the dry run named the objects and sent nothing\n"
@@ -1110,11 +1343,14 @@ def kube_items(world: dict[str, Any], cluster: dict[str, Any], kind: str, namesp
     elif kind == "namespaces":
         items = [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": n},
                   "status": {"phase": "Active"}} for n in cluster["namespaces"]]  # fmt: skip
+    elif kind == "resourcequotas":
+        quotas = cluster.get("resourcequotas", {})
+        if opts.get("--all-namespaces") == "true":
+            items = [quota for bucket in quotas.values() for quota in bucket]
+        else:
+            items = list(quotas.get(namespace, [])) if namespace in cluster["namespaces"] else []
     else:
-        if namespace not in cluster["namespaces"] and "--all-namespaces" not in opts:
-            if kind == "resourcequotas" or kind in K8S_EMPTY_KINDS.values():
-                return []
-        items = list(cluster.get("resourcequotas", {}).get(namespace, [])) if kind == "resourcequotas" else []
+        items = []
     selector = opts.get("--selector")
     if selector:
         items = [item for item in items if label_match(item["metadata"].get("labels") or {}, selector)]
@@ -1196,11 +1432,18 @@ def kube_print(items: list[dict[str, Any]], kind: str, namespace: str, opts: dic
     if kind == "namespaces":
         rows = [["NAME", "STATUS", "AGE"]] + [[i["metadata"]["name"], "Active", "212d"] for i in items]
         return 0, table(rows, {0, 1, 2}, "   "), ""
+    all_namespaces = opts.get("--all-namespaces") == "true"
     rows = [["NAME", "AGE", "REQUEST", "LIMIT"]]
+    if all_namespaces:
+        rows[0].insert(0, "NAMESPACE")
     for item in items:
         hard = (item.get("spec") or {}).get("hard", {})
-        rows.append([item["metadata"]["name"], "30d", ", ".join(f"{k}: 0/{v}" for k, v in hard.items()), ""])
-    return 0, table(rows, {0, 1, 2, 3}, "   "), ""
+        metadata = item["metadata"]
+        row = [metadata["name"], "30d", ", ".join(f"{k}: 0/{v}" for k, v in hard.items()), ""]
+        if all_namespaces:
+            row.insert(0, metadata.get("namespace", ""))
+        rows.append(row)
+    return 0, table(rows, set(range(len(rows[0]))), "   "), ""
 
 
 def kube_describe(item: dict[str, Any]) -> str:
@@ -1220,16 +1463,21 @@ def jsonpath(expression: str, doc: Any) -> str | None:
     plus literal text between expressions. Returns None for anything else."""
     pieces = re.split(r"(\{[^{}]*\})", expression.strip("'\""))
     out = []
-    for piece in pieces:
-        if not piece.startswith("{"):
+    for position, piece in enumerate(pieces):
+        if position % 2 == 0:
+            if "{" in piece:
+                return None
             out.append(piece.replace("\\n", "\n"))
             continue
         path = piece[1:-1].strip()
         if not path.startswith(".") and path != "":
             return None
+        steps = list(re.finditer(r'''\.((?:\\\.|[^.\\\[\]*?()'"\s])+)|\[(\*|[0-9]+)\]''', path))
+        if "".join(step[0] for step in steps) != path:
+            return None
         values = [doc]
-        for step in re.findall(r"((?:\\\.|[^.\[\]])+)|\[(\*|\d+)\]", path):
-            key, index = step
+        for step in steps:
+            key, index = step.groups()
             next_values = []
             for value in values:
                 if key:
@@ -1608,7 +1856,7 @@ def fixture_problem(world: dict[str, Any], rel: str, json_file: bool) -> list[st
 
 SECRET_FLAGS = ("--password", "--token", "--username", "--client-key", "--api-key",
                 "--docker-password", "--docker-username")
-SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH", re.I)
 
 
 def redact_args(args: list[str]) -> list[str]:
@@ -1626,6 +1874,11 @@ def redact_args(args: list[str]) -> list[str]:
                 token = f"{name}=***"
             else:
                 hide = True
+        elif login and token[:2] in ("-p", "-u") and len(token) > 2 and not token.startswith("--"):
+            token = token[:2] + "***"  # the value attached to the flag: -pSECRET
+        elif token.startswith("-e") and len(token) > 2 and "=" in token[2:] and token[2] != "=" and not token.startswith("--"):
+            attached, _, _ = token[2:].partition("=")  # -eNAME=value: the value is attached to the flag
+            token = f"-e{attached}=***" if SECRET_NAME.search(attached) else token
         elif name in ("-e", "--env", "--from-literal"):
             if eq:
                 token = f"{name}={value.partition('=')[0]}=***" if SECRET_NAME.search(value.partition("=")[0]) else token
@@ -1652,9 +1905,12 @@ def answer(tool: str, args: list[str]) -> Answer:
         world = load_world(world_path())
     except WorldError as exc:
         return 2, "", f"{tool}: fake world not loaded ({exc}); set NIMGYM_WORLD to a valid world file\n"
-    ruled = run_rules(world, tool, args)
-    if ruled is not None:
-        return ruled
+    try:  # a rule that cannot run (a missing fixture, a bad pattern) gets the same diagnostic as a handler
+        ruled = run_rules(world, tool, args)
+        if ruled is not None:
+            return ruled
+    except (KeyError, TypeError, ValueError, OSError, re.error) as exc:
+        return 2, "", f"{tool}: fake world is incomplete for this call ({exc!r})\n"
     handler = HANDLERS.get(tool)
     if handler is None:
         return 2, "", f"{tool}: the fake world has no answer for: {' '.join(args)}\n"

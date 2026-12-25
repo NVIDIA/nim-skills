@@ -10,6 +10,8 @@ Run from the repository root: pytest skills/nim-smoke-check/evals/environment/fa
 from __future__ import annotations
 
 import contextlib
+import errno
+import hashlib
 import json
 import os
 import signal
@@ -317,17 +319,27 @@ def test_every_endpoint_is_listening_when_the_hook_returns(tmp_path):
 
 
 def test_the_hook_reports_it_when_an_endpoint_never_comes_up(tmp_path):
-    first = free_port()
-    with socket.socket() as taken:  # another listener holds the first endpoint, so the server cannot start
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        _, env = hook_env(tmp_path, [taken.getsockname()[1], first])
+    port = free_port()
+    _, env = hook_env(tmp_path, [port])
+    (tmp_path / "fake_nim.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    result = import_hook(env)
+    assert "not every fake NIM endpoint" in result.stderr
+    assert refused(port)
+
+
+def test_the_hook_starts_missing_endpoints_when_one_is_already_listening(tmp_path):
+    with fake_nim.FakeNim("acme/custom-llm-7b") as existing:
+        missing = free_port()
+        path, env = hook_env(tmp_path, [existing.port, missing])
+        endpoints = json.loads(path.read_text(encoding="utf-8"))["nim_endpoints"]
+        existing.world_fingerprint = hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
         try:
-            result = import_hook(env, timeout=60)
+            result = import_hook(env)
+            assert "not every fake NIM endpoint" not in result.stderr
+            with urllib.request.urlopen(f"http://127.0.0.1:{missing}/v1/models", timeout=5) as response:
+                assert json.load(response)["data"][0]["id"] == "acme/custom-llm-7b"
         finally:
             stop_launched(env)
-    assert "not every fake NIM endpoint" in result.stderr
-    assert refused(first)  # no partial set is left serving
 
 
 def test_python_warns_when_the_host_block_of_the_named_world_is_empty(tmp_path):
@@ -409,11 +421,18 @@ def test_a_port_that_is_not_a_port_is_a_problem(tmp_path, port):
         fake_nim.build({"port": port, "model": "m"})
 
 
-def test_serving_stops_what_it_started_when_one_endpoint_cannot_listen(tmp_path):
+def test_serving_stops_what_it_started_on_an_unexpected_bind_error(tmp_path, monkeypatch):
     first = free_port()
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": taken.getsockname()[1], "model": "m"}])
-        assert fake_nim.serve(path) == 1
+    second = free_port()
+    start = fake_nim.FakeNim.start
+
+    def fail_to_bind(server):
+        if server.model == "denied":
+            assert not refused(first)
+            raise OSError(errno.EACCES, "cannot bind")
+        return start(server)
+
+    monkeypatch.setattr(fake_nim.FakeNim, "start", fail_to_bind)
+    path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": second, "model": "denied"}])
+    assert fake_nim.serve(path) == 1
     assert refused(first)

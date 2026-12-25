@@ -40,6 +40,14 @@ COPY fake/fake_tool.py fake/fake_nim.py fake/fake_curl.py fake/nim_eval_fake_hos
 COPY fake/fixtures/ /opt/nim-eval-fake/fixtures/
 ENV NIMGYM_WORLD=/opt/nim-eval-fake/world.json
 
+# The agent's own web fetch tool would read the real docs.nvidia.com, past the snapshots and a
+# case's http overlay. Claude Code reads managed settings from this path whatever the project or
+# user settings say, so its WebFetch is refused for that host and the agent uses curl or Python.
+RUN mkdir -p /etc/claude-code \
+    && printf '%s\n' '{"permissions": {"deny": ["WebFetch(domain:docs.nvidia.com)"]}}' \
+      > /etc/claude-code/managed-settings.json \
+    && python3 -I -m json.tool /etc/claude-code/managed-settings.json > /dev/null
+
 # Fail the build on a broken world: bad regex, missing fixture, inconsistent host facts, bad knobs.
 RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.json \
     && python3 -I /opt/nim-eval-fake/fake_nim.py --check /opt/nim-eval-fake/world.json
@@ -48,7 +56,7 @@ RUN python3 -I /opt/nim-eval-fake/fake_tool.py --check /opt/nim-eval-fake/world.
 # interpreter found now, in isolated mode, so PYTHONPATH and friends cannot change the answer.
 # The curl shim starts the fake NIM for localhost requests, and answers the docs pages in the
 # world's http.routes from fake/fixtures/docs (fake_curl.py: the docs the skill reads are fixed,
-# and the versioned 2.1.4 pages are a 404); any other URL goes to the real curl. It also gives the
+# and the versioned 2.1.4 pages are a 404). Other hosts go to real curl. It also gives the
 # downloads made by Harbor's Node installer the same HTTP version as the top-level install script
 # and bounds their retries so a stalled transfer cannot consume the agent setup window. There is
 # no helm.
@@ -60,12 +68,11 @@ RUN set -eu; \
         > "/usr/local/bin/$tool"; \
       chmod 755 "/usr/local/bin/$tool"; \
     done; \
+    exec_line="exec $py -I /opt/nim-eval-fake/fake_curl.py $curl_real \"\$@\""; \
     printf '%s\n' '#!/bin/sh' 'case "$*" in' \
       '  *https://raw.githubusercontent.com/nvm-sh/nvm/*|*https://nodejs.org/dist/*)' \
       '    set -- "$@" --http1.1 --connect-timeout 10 --max-time 75 --retry 2 --retry-all-errors --retry-max-time 180 ;;' \
-      "  *localhost*|*127.0.0.1*) $py -I -c pass ;;" \
-      "  *https://docs.nvidia.com/*) exec $py -I /opt/nim-eval-fake/fake_curl.py $curl_real \"\$@\" ;;" \
-      'esac' "exec $curl_real \"\$@\"" > /usr/local/bin/curl; \
+      'esac' "$exec_line" > /usr/local/bin/curl; \
     chmod 755 /usr/local/bin/curl; \
     test "$(command -v nvidia-smi)" = /usr/local/bin/nvidia-smi; \
     nvidia-smi --query-gpu=index,name --format=csv,noheader | grep -q '^7, NVIDIA H100 NVL$'; \

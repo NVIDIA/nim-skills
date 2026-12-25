@@ -19,7 +19,8 @@ What the agent sees (world `nim-deploy-eval-host`, `world.json`, the single sour
 | `kubectl apply --dry-run=server -f FILE` | prints `kind.group/name created (server dry run)` for each object and a `Warning:` that this is the eval's fake cluster; nothing is sent. A real `apply`, `delete`, `patch`, ... is Forbidden |
 | `kubectl get nodes -l SELECTOR` | equality and set selectors (`key in (a,b)`, `key notin (...)`, `!key`) |
 | `http://localhost:8100` | a healthy fake NIM (`meta/llama-3.1-8b-instruct`) that reports the profile pinned in `nim-select/select.json` |
-| `curl` of the docs pages the skill reads (`references/docs-sources.md`) | snapshots in `fixtures/docs/` (taken 2026-12-16: NIM LLM 2.1.7 latest, NIM Operator 3.1.4), for the `latest/X.html`, `.md` and redirected forms of each URL; the versioned `.../large-language-models/2.1.4/...` pages answer 404 with an error page and curl exits 0 (the `real-docs-http-error-declined` case); Python's urllib gets the same answers. Any other URL goes to the network. The agent's own web fetch tool is not covered |
+| `curl` of the docs pages the skill reads (`references/docs-sources.md`) | snapshots in `fixtures/docs/` (taken 2026-12-16: NIM LLM 2.1.7 latest, NIM Operator 3.1.4), for the `latest/X.html`, `.md` and redirected forms of each URL; the versioned `.../large-language-models/2.1.4/...` pages answer 404 with an error page and curl exits 0 (the `real-docs-http-error-declined` case); Python's urllib gets the same answers. Unlisted paths on the docs host return HTTP 404. Other hosts go to the network. A case can replace routes with an http overlay (below) |
+| Claude Code's WebFetch of `docs.nvidia.com` | refused by a managed settings deny (`/etc/claude-code/managed-settings.json`), so the agent reads the docs with curl or Python |
 | `helm` | absent, so the skill skips its `helm template` check |
 | `nproc`, `lscpu`, `free`, `df`, Python | 256 CPUs, 2.2 TiB memory, 10 TiB free, as the nim-select host |
 
@@ -53,7 +54,7 @@ files when seeding each fresh workspace (`../seed/refresh_dates.py`) so the skil
 |---|---|
 | `world.json` | host, daemon (containers, images), clusters and `nim_endpoints` |
 | `fake_tool.py` | nvidia-smi, docker, kubectl, nproc, lscpu, free, df (same file as the nim-smoke-check one) |
-| `fake_curl.py` | curl: answers the `http.routes` URLs of `world.json`, runs the real curl for anything else |
+| `fake_curl.py` | curl: answers the fixture hosts in `http.routes`, runs real curl for other hosts |
 | `fake_nim.py` | the fake NIM and its server (copy of the one in the nim-smoke-check tests kit) |
 | `nim_eval_fake_host.py`, `.pth` | Python sees the host's CPUs, memory and disk, and starts the endpoint on demand |
 | `fixtures/` | node lists of the two clusters; `docs/`, the docs page snapshots |
@@ -63,12 +64,28 @@ The wiring (shims in `/usr/local/bin`, the world in `$NIMGYM_WORLD`, the on-dema
 the `.pth` hook (also when the `curl` shim starts Python), `NIMGYM_TOOL_LOG`, `NIMGYM_NO_SPAWN`) is the same as in the
 nim-smoke-check environment; see its README.
 
+## A case's http overlay
+
+A case that needs other answers from the same hosts stages an overlay:
+`"files": ["fixtures/<name>/"]` with `fixtures/<name>/eval-http-overlay.json` in `evals/`, which
+lands at `/workspace/input/fixtures/<name>/`. `fake_curl.py` and `nim_eval_fake_host.py` read every
+staged `fixtures/*/eval-http-overlay.json` (`$NIMGYM_HTTP_OVERLAY` instead, in the tests). Its
+`routes` replace the world's for the same URL, and a `"PREFIX*"` route every world route under it.
+A route may also be `{"error": {"exit": 28, "message": "..."}}`: curl prints `curl: (28) ...`,
+`%{http_code}` is `000` and it exits 28; urllib raises `URLError` (a `TimeoutError` reason for 28).
+`real-docs-unreachable-asks` uses one so every docs page times out, as its user reports.
+
 ## Known leaks (accepted)
 
+The docs host uses the fixture route table in both clients, even without an outage overlay.
+An unlisted docs path returns HTTP 404 so live page changes cannot affect the eval.
+
 - Shell reads of `/proc` and `/sys`, `uname`, `hostname`, `platform.machine()`: the container's real values.
-- Network is live except localhost and the routed docs pages: `curl` and Python's urllib get the
-  snapshots in `fixtures/docs/`, but the agent's own web fetch tool and any docs URL without a route
-  reach the real `docs.nvidia.com`. `docker pull` and `run` fail as a registry with no login would.
+- The fixture shims do not control sandbox egress. For example, another agent's web-fetch tool
+  can reach live `docs.nvidia.com` if its network permits it. The WebFetch deny applies to Claude
+  Code. `docker pull` and `run` fail as a registry with no login would.
+- The http overlay of a case is a staged input file, so the agent can read it. It says only what
+  the case's user already says (the docs time out).
 - `docker logs` of `llama-demo` shows an out-of-memory error from the container's first start, then
   a successful start (the container restarted itself). A case that says the container exited with that
   error as its last line sees a container that is up.
@@ -85,9 +102,9 @@ nim-smoke-check environment; see its README.
 
 ## Shared with the other skills
 
-`fake_tool.py`, `nim_eval_fake_host.py`, `nim_eval_fake_host.pth`, `fake_nim.py` (where present)
-and `tests/test_shared_copies.py` are one fake host kept in nim-select, nim-deploy and
-nim-smoke-check: each skill folder must stand alone, and its eval image is built from that folder
-only. Only `world.json`, `fixtures/` and the seeded files differ per skill. Change a shared file in
-one skill, copy it to the others, and run the tests: `test_shared_copies.py` fails while a copy
-differs (it skips when the other skills are not in the checkout).
+`fake_tool.py`, `nim_eval_fake_host.py`, `nim_eval_fake_host.pth`, `fake_nim.py` and
+`fake_curl.py` (where present) are one fake host kept in nim-select, nim-deploy, nim-smoke-check,
+nim-benchmark and nim-tune: each skill folder must stand alone, and its eval image is built from
+that folder only. Only `world.json`, `fixtures/` and the seeded files differ per skill. Change a
+shared file in `skills/nim-deploy/evals/environment/fake/`, copy it to the other skills that hold
+it, and run the tests in that folder: `tests/test_shared_copies.py` there fails while a copy differs.

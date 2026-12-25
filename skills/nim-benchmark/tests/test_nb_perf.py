@@ -30,9 +30,10 @@ Behavior = Callable[[int, int, int, bool], dict[str, Any] | None]
 
 
 def export_for(requested: int, **changes: Any) -> dict[str, Any]:
-    """The real AIPerf 0.13.0 export, with the request count set to what the plan asked."""
+    """Model a current export by adapting the captured AIPerf 0.13.0 sample."""
     doc: dict[str, Any] = copy.deepcopy(json.loads(FIXTURE.read_text()))
     doc["request_count"]["avg"] = float(requested)
+    doc["aiperf_version"] = nb_common.AIPERF_VERSION
     doc.update(changes)
     return doc
 
@@ -104,7 +105,7 @@ def test_plan_has_documented_seeds_and_request_counts() -> None:
     assert plan["seeds"] == [201, 202, 203, 401, 402, 403]
     assert plan["requests_per_load"] == {"2": 40, "4": 40}
     assert nb_perf.requests_for(128) == 1280
-    assert plan["aiperf_version"] == "0.13.0"
+    assert plan["aiperf_version"] == "0.14.0"
 
 
 def test_aiperf_args_pin_the_workload_and_hold_no_secret() -> None:
@@ -249,9 +250,9 @@ def test_client_argv_for_each_target(tmp_path: Path) -> None:
     assert docker[:7] == ["docker", "run", "--rm", "--name", "nm", "--network", "bridge"]
     assert "-e" in docker and "MY_KEY" in docker and "HF_TOKEN" in docker
     assert f"{tmp_path.resolve()}:/out" in docker
-    assert docker[-1] == "python3 -E -P -m pip install -q aiperf==0.13.0 && aiperf x"
+    assert docker[-1] == "python3 -E -P -m pip install -q aiperf==0.14.0 && aiperf x"
     unkeyed = nb_perf.client_argv(make_plan(), "aiperf x", tmp_path, "nm")
-    assert unkeyed[-1] == "pip install -q aiperf==0.13.0 && aiperf x"
+    assert unkeyed[-1] == "pip install -q aiperf==0.14.0 && aiperf x"
 
     k8s = make_plan(client_target="kubernetes", namespace="ns", pod="pod-1")
     assert nb_perf.client_argv(k8s, "aiperf x", tmp_path, "nm")[:5] == [
@@ -606,7 +607,7 @@ def test_a_vision_run_counts_like_a_text_run(
     assert all("--image-batch-size 2" in c[-1] for c in fake.calls)
 
 
-@pytest.mark.parametrize("version", [None, "0.12.0"])
+@pytest.mark.parametrize("version", [None, "0.13.0"])
 def test_export_must_identify_the_pinned_aiperf_version(version: str | None) -> None:
     """A compatible export schema does not prove the required tool version ran."""
     status, why = nb_perf.check_export(export_for(40, aiperf_version=version), 40)

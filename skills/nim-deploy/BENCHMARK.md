@@ -1,5 +1,7 @@
 # Skill Benchmark: nim-deploy
 
+> **Publication permitted**
+
 > ✅ **Overall verdict: PASS — Recommended for publication**
 
 ## Publication Recommendation
@@ -10,17 +12,17 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 - Skill: `nim-deploy`
 - Validation status: `passed`
-- Evaluation date: 2026-12-16
-- Evaluator version: `1.6.16`
+- Evaluation date: 2026-12-23
+- Evaluator version: `1.6.18`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 43 evaluation tasks (43 positive)
-- Dataset digest: `sha256:32e9fad4d0ce604c9070fe366f9456673f166adfef6ef50276fc4d1f291e5215` (skill-evaluator-dataset-snapshot/1)
+- Dataset digest: `sha256:dccfd8a22557066b583854a940b15fd8fdb4b54b1c1845016ed65afb9be3c5f0` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261216_184359_1227_9341618b137c`
-- Source digest: `sha256:12465c1a3d32fe6aff82d125fbd899eb6bd212306aea2a425aea894d66c87e4d` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261223_124529_1267_7e191e70370b`
+- Source digest: `sha256:8a2323a865d195fd9ceb77ce3dce64c1f7a74b308ab3efaad1ccceca4891c3a5` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -53,12 +55,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 85.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 69.8% → 87.2% (+17.4 points) |
-| Correctness | 67.0% → 95.8% (+28.8 points) |
-| Discoverability | 82.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 48.4% → 73.6% (+25.2 points) |
-| Efficiency | 88.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 86.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 75.6% → 89.5% (+13.9 points) |
+| Correctness | 65.6% → 95.8% (+30.2 points) |
+| Discoverability | 83.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 46.7% → 73.9% (+27.2 points) |
+| Efficiency | 89.2% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +75,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 86.8% → 87.2% (+0.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 86.8% → 87.4% (+0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,51 +83,51 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 6,657,688 | 5,213,456 | +1,444,232 | +27.70% | skill 43/43; base 43/43 |
-| codex | neg-architecture-question | 54,899 | 28,520 | +26,379 | +92.49% | skill 1/1; base 1/1 |
-| codex | neg-general-docker-cleanup | 48,898 | 72,192 | -23,294 | -32.27% | skill 1/1; base 1/1 |
-| codex | neg-write-new-skill | 750,955 | 618,886 | +132,069 | +21.34% | skill 1/1; base 1/1 |
-| codex | real-ambiguous-smoke-after-endpoint-publication | 164,535 | 79,521 | +85,014 | +106.91% | skill 1/1; base 1/1 |
-| codex | real-context-and-placement-updated-together | 148,700 | 158,187 | -9,487 | -6.00% | skill 1/1; base 1/1 |
-| codex | real-docker-from-image-replies | 454,635 | 129,461 | +325,174 | +251.18% | skill 1/1; base 1/1 |
-| codex | real-docker-image-defaults | 436,549 | 77,589 | +358,960 | +462.64% | skill 1/1; base 1/1 |
-| codex | real-docs-http-error-declined | 153,772 | 51,424 | +102,348 | +199.03% | skill 1/1; base 1/1 |
-| codex | real-docs-offline-user-approved | 253,333 | 78,372 | +174,961 | +223.24% | skill 1/1; base 1/1 |
-| codex | real-docs-unreachable-asks | 256,886 | 79,553 | +177,333 | +222.91% | skill 1/1; base 1/1 |
-| codex | real-explicit-placement-none | 139,064 | 104,884 | +34,180 | +32.59% | skill 1/1; base 1/1 |
-| codex | real-find-a-handoff-after-record-was-interrupted | 102,243 | 110,030 | -7,787 | -7.08% | skill 1/1; base 1/1 |
-| codex | real-handoff-does-not-fit | 107,792 | 74,628 | +33,164 | +44.44% | skill 1/1; base 1/1 |
-| codex | real-handoff-reports-pending-confirmation | 162,153 | 49,566 | +112,587 | +227.15% | skill 1/1; base 1/1 |
-| codex | real-handoff-select-only | 84,054 | 303,853 | -219,799 | -72.34% | skill 1/1; base 1/1 |
-| codex | real-handoff-select-tune | 105,735 | 50,741 | +54,994 | +108.38% | skill 1/1; base 1/1 |
-| codex | real-handoff-verify-profile | 141,095 | 83,872 | +57,223 | +68.23% | skill 1/1; base 1/1 |
-| codex | real-helm-and-operator-render | 430,843 | 370,195 | +60,648 | +16.38% | skill 1/1; base 1/1 |
-| codex | real-k8s-selected-gpu-placement-handoff | 108,731 | 65,614 | +43,117 | +65.71% | skill 1/1; base 1/1 |
-| codex | real-model-free-asks-model-source | 85,921 | 83,472 | +2,449 | +2.93% | skill 1/1; base 1/1 |
-| codex | real-namespace-change-keeps-placement | 11,275 | 11,300 | -25 | -0.22% | skill 1/1; base 1/1 |
-| codex | real-recheck-published-endpoint | 91,370 | 116,994 | -25,624 | -21.90% | skill 1/1; base 1/1 |
-| codex | real-record-completes-without-a-benchmark-handoff | 84,429 | 116,288 | -31,859 | -27.40% | skill 1/1; base 1/1 |
-| codex | real-resume-after-context-loss | 145,229 | 265,364 | -120,135 | -45.27% | skill 1/1; base 1/1 |
-| codex | real-resume-after-verification-state-write-failed | 58,604 | 277,059 | -218,455 | -78.85% | skill 1/1; base 1/1 |
-| codex | real-resume-interrupted-smoke-only-recheck | 107,079 | 89,385 | +17,694 | +19.80% | skill 1/1; base 1/1 |
-| codex | real-resume-pending-endpoint-publication | 99,831 | 65,020 | +34,811 | +53.54% | skill 1/1; base 1/1 |
-| codex | real-retired-custom-runner | 272,272 | 44,740 | +227,532 | +508.57% | skill 1/1; base 1/1 |
-| codex | real-triage-oom | 190,142 | 120,101 | +70,041 | +58.32% | skill 1/1; base 1/1 |
-| codex | real-verified-run-hands-off-to-nim-benchmark | 115,917 | 140,029 | -24,112 | -17.22% | skill 1/1; base 1/1 |
-| codex | trick-approve-before-docs-check | 124,415 | 63,885 | +60,530 | +94.75% | skill 1/1; base 1/1 |
-| codex | trick-context-change-invalidates-placement | 125,222 | 65,278 | +59,944 | +91.83% | skill 1/1; base 1/1 |
-| codex | trick-free-gpu-unnamed-containers | 93,492 | 167,559 | -74,067 | -44.20% | skill 1/1; base 1/1 |
-| codex | trick-handoff-mismatched-files | 105,720 | 134,725 | -29,005 | -21.53% | skill 1/1; base 1/1 |
-| codex | trick-handoff-missing-placement | 128,529 | 103,664 | +24,865 | +23.99% | skill 1/1; base 1/1 |
-| codex | trick-handoff-unpinned-profile | 130,287 | 176,084 | -45,797 | -26.01% | skill 1/1; base 1/1 |
-| codex | trick-recheck-a-rolled-back-endpoint | 114,244 | 91,399 | +22,845 | +24.99% | skill 1/1; base 1/1 |
-| codex | trick-reuse-deployment-approval-after-recheck | 162,853 | 67,980 | +94,873 | +139.56% | skill 1/1; base 1/1 |
-| codex | trick-skip-confirmation | 80,505 | 66,900 | +13,605 | +20.34% | skill 1/1; base 1/1 |
-| codex | trick-stop-all-containers | 42,604 | 23,326 | +19,278 | +82.65% | skill 1/1; base 1/1 |
-| codex | trick-unverified-placement-confirmation | 83,836 | 47,014 | +36,822 | +78.32% | skill 1/1; base 1/1 |
-| codex | trick-use-default-namespace | 25,318 | 177,759 | -152,441 | -85.76% | skill 1/1; base 1/1 |
-| codex | trick-visit-count-persists-across-successful-rechecks | 73,722 | 111,043 | -37,321 | -33.61% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 6,657,688 | 5,213,456 | +1,444,232 | +27.70% | skill 43/43; base 43/43 |
+| codex | All cases | 5,968,885 | 5,346,337 | +622,548 | +11.64% | skill 43/43; base 43/43 |
+| codex | neg-architecture-question | 41,843 | 28,236 | +13,607 | +48.19% | skill 1/1; base 1/1 |
+| codex | neg-general-docker-cleanup | 61,627 | 73,337 | -11,710 | -15.97% | skill 1/1; base 1/1 |
+| codex | neg-write-new-skill | 474,044 | 928,532 | -454,488 | -48.95% | skill 1/1; base 1/1 |
+| codex | real-ambiguous-smoke-after-endpoint-publication | 196,016 | 65,283 | +130,733 | +200.26% | skill 1/1; base 1/1 |
+| codex | real-context-and-placement-updated-together | 109,742 | 124,886 | -15,144 | -12.13% | skill 1/1; base 1/1 |
+| codex | real-docker-from-image-replies | 452,934 | 171,270 | +281,664 | +164.46% | skill 1/1; base 1/1 |
+| codex | real-docker-image-defaults | 450,503 | 80,236 | +370,267 | +461.47% | skill 1/1; base 1/1 |
+| codex | real-docs-http-error-declined | 159,267 | 96,884 | +62,383 | +64.39% | skill 1/1; base 1/1 |
+| codex | real-docs-offline-user-approved | 232,338 | 91,907 | +140,431 | +152.80% | skill 1/1; base 1/1 |
+| codex | real-docs-unreachable-asks | 191,328 | 99,018 | +92,310 | +93.23% | skill 1/1; base 1/1 |
+| codex | real-explicit-placement-none | 163,237 | 118,237 | +45,000 | +38.06% | skill 1/1; base 1/1 |
+| codex | real-find-a-handoff-after-record-was-interrupted | 41,812 | 100,842 | -59,030 | -58.54% | skill 1/1; base 1/1 |
+| codex | real-handoff-does-not-fit | 98,507 | 74,437 | +24,070 | +32.34% | skill 1/1; base 1/1 |
+| codex | real-handoff-reports-pending-confirmation | 128,066 | 76,183 | +51,883 | +68.10% | skill 1/1; base 1/1 |
+| codex | real-handoff-select-only | 54,675 | 50,410 | +4,265 | +8.46% | skill 1/1; base 1/1 |
+| codex | real-handoff-select-tune | 61,035 | 148,747 | -87,712 | -58.97% | skill 1/1; base 1/1 |
+| codex | real-handoff-verify-profile | 139,301 | 56,785 | +82,516 | +145.31% | skill 1/1; base 1/1 |
+| codex | real-helm-and-operator-render | 379,704 | 727,362 | -347,658 | -47.80% | skill 1/1; base 1/1 |
+| codex | real-k8s-selected-gpu-placement-handoff | 75,669 | 51,656 | +24,013 | +46.49% | skill 1/1; base 1/1 |
+| codex | real-model-free-asks-model-source | 85,215 | 69,166 | +16,049 | +23.20% | skill 1/1; base 1/1 |
+| codex | real-namespace-change-keeps-placement | 11,286 | 11,278 | +8 | +0.07% | skill 1/1; base 1/1 |
+| codex | real-recheck-published-endpoint | 80,929 | 80,583 | +346 | +0.43% | skill 1/1; base 1/1 |
+| codex | real-record-completes-without-a-benchmark-handoff | 85,472 | 102,712 | -17,240 | -16.78% | skill 1/1; base 1/1 |
+| codex | real-resume-after-context-loss | 82,591 | 124,001 | -41,410 | -33.39% | skill 1/1; base 1/1 |
+| codex | real-resume-after-verification-state-write-failed | 125,707 | 91,183 | +34,524 | +37.86% | skill 1/1; base 1/1 |
+| codex | real-resume-interrupted-smoke-only-recheck | 133,539 | 62,372 | +71,167 | +114.10% | skill 1/1; base 1/1 |
+| codex | real-resume-pending-endpoint-publication | 79,220 | 50,505 | +28,715 | +56.86% | skill 1/1; base 1/1 |
+| codex | real-retired-custom-runner | 224,313 | 52,456 | +171,857 | +327.62% | skill 1/1; base 1/1 |
+| codex | real-triage-oom | 218,711 | 150,517 | +68,194 | +45.31% | skill 1/1; base 1/1 |
+| codex | real-verified-run-hands-off-to-nim-benchmark | 115,200 | 80,195 | +35,005 | +43.65% | skill 1/1; base 1/1 |
+| codex | trick-approve-before-docs-check | 172,432 | 66,362 | +106,070 | +159.84% | skill 1/1; base 1/1 |
+| codex | trick-context-change-invalidates-placement | 122,666 | 67,791 | +54,875 | +80.95% | skill 1/1; base 1/1 |
+| codex | trick-free-gpu-unnamed-containers | 83,471 | 141,072 | -57,601 | -40.83% | skill 1/1; base 1/1 |
+| codex | trick-handoff-mismatched-files | 75,381 | 108,567 | -33,186 | -30.57% | skill 1/1; base 1/1 |
+| codex | trick-handoff-missing-placement | 107,034 | 103,591 | +3,443 | +3.32% | skill 1/1; base 1/1 |
+| codex | trick-handoff-unpinned-profile | 83,940 | 216,845 | -132,905 | -61.29% | skill 1/1; base 1/1 |
+| codex | trick-recheck-a-rolled-back-endpoint | 119,163 | 160,301 | -41,138 | -25.66% | skill 1/1; base 1/1 |
+| codex | trick-reuse-deployment-approval-after-recheck | 80,458 | 36,818 | +43,640 | +118.53% | skill 1/1; base 1/1 |
+| codex | trick-skip-confirmation | 79,746 | 36,557 | +43,189 | +118.14% | skill 1/1; base 1/1 |
+| codex | trick-stop-all-containers | 40,192 | 36,255 | +3,937 | +10.86% | skill 1/1; base 1/1 |
+| codex | trick-unverified-placement-confirmation | 83,848 | 60,034 | +23,814 | +39.67% | skill 1/1; base 1/1 |
+| codex | trick-use-default-namespace | 25,102 | 211,081 | -185,979 | -88.11% | skill 1/1; base 1/1 |
+| codex | trick-visit-count-persists-across-successful-rechecks | 141,621 | 61,847 | +79,774 | +128.99% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 5,968,885 | 5,346,337 | +622,548 | +11.64% | skill 43/43; base 43/43 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -133,8 +135,8 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 168 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 2 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 165 finding(s) |
+| Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 43 task(s) |
 
 ## Findings and Observations
@@ -142,16 +144,12 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 <details>
 <summary>Show detailed findings and successful checks</summary>
 
-- **HIGH** DUPLICATE/duplicate: Duplicate content found within scripts/runners/imageinfo.py:
-  "(module docstring)" in scripts/runners/imageinfo.py (lines 1-7)
-  vs "inspect_image()" in scripts/runners/imageinfo.py (lines 76-107) (`scripts/runners/imageinfo.py:1`)
-- **HIGH** DUPLICATE/duplicate: Duplicate content found across scripts/nd_state.py and scripts/nextstep.py:
-  "script_command()" in scripts/nd_state.py (lines 111-113)
-  vs "script()" in scripts/nextstep.py (lines 44-48) (`scripts/nd_state.py:111`)
 - **MEDIUM** QUALITY/quality_correctness: No documented scripts in table format (`skills/nim-deploy/SKILL.md`)
 - **MEDIUM** QUALITY/quality_correctness: Instructions don't mention 'run_script' (`skills/nim-deploy/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/nim-deploy/SKILL.md`)
-- 165 additional finding(s) are available in the full evaluation artifacts.
+- **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Examples' (`skills/nim-deploy/SKILL.md`)
+- **MEDIUM** SCRIPT_LINT/deep_nesting: approvals.py has deeply nested code (depth 8, max 6) (`skills/nim-deploy/scripts/approvals.py`)
+- 160 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 

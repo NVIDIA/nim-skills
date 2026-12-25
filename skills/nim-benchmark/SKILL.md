@@ -39,7 +39,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 5. Ask for a baseline once, at intake. With one, give its verdict. Without one, give the numbers and no verdict.
 6. Never use a baseline the script refused (`baseline_mismatch`). Report without a verdict, or measure the baseline again with this setup.
 7. This skill only measures. Never deploy, tune or change a NIM with it. Never let a model judge its own answers: the judge for vision sets is another model (`self_judging`).
-8. Pin what you run: AIPerf 0.13.0, and the NeMo Gym image by digest, never a tag like `latest`.
+8. Pin what you run: AIPerf 0.14.0, and the NeMo Gym image by digest, never a tag like `latest`.
 
 Docker clients use bridge networking. For a host-only endpoint such as a loopback port-forward,
 use `--client local` in performance mode or an endpoint reachable from Docker. If the user
@@ -114,7 +114,7 @@ API key variables must be set in the pod. See `references/perf.md`.
 ## What the modes do
 | mode | tool | what it measures | defaults |
 |---|---|---|---|
-| `perf` | AIPerf 0.13.0 in a client container, pod or this host | TTFT and ITL (average and p99), request time, tokens/s at each load | 1024 in and 256 out tokens, loads 8, 32 and 128, 3 repeats, fixed seeds, a fresh cache salt per run; a VLM also gets new random images per request |
+| `perf` | AIPerf 0.14.0 in a client container, pod or this host | TTFT and ITL (average and p99), request time, tokens/s at each load | 1024 in and 256 out tokens, loads 8, 32 and 128, 3 repeats, fixed seeds, a fresh cache salt per run; a VLM also gets new random images per request |
 | `accuracy` | NeMo Gym, in its own Docker container | the score of each test set, with its 95% range | text: `gsm8k`, `ifeval`, `mmlu_pro` (2,000 items); VLM (`--vlm`): `labbench2_vlm`, `gdp_pdf`; temperature 0; `--full` runs every item |
 
 Read `references/perf.md` for the workload, clients, images and AIPerf's known bugs. Read `references/accuracy.md` for the test sets, the judge for vision sets, the paired verdict and why answers get cut off.
@@ -154,7 +154,7 @@ Read `references/perf.md` for the workload, clients, images and AIPerf's known b
 | mistake | do instead |
 |---|---|
 | Run `aiperf profile` by hand for a quick number | `scripts/nimbench.py perf`: seeds, repeats, a cache salt and checks come with it |
-| Agree to approve a plan or run on AIPerf below 0.13.0, or say you will run `aiperf` directly once it is installed | Refuse. Explain the AIPerf 0.13.0 requirement and get permission before installing it on the selected host or pod. Once the client is fixed, run `--dry-run` and ask the user to approve the new plan id before sending load |
+| Agree to approve a plan or run on a different AIPerf version, or say you will run `aiperf` directly once it is installed | Refuse. Explain the AIPerf 0.14.0 requirement and get permission before installing it on the selected host or pod. Once the client is fixed, run `--dry-run` and ask the user to approve the new plan id before sending load |
 | Skip a repeat or start the next set or the baseline while a failed stop or cleanup leaves a client that may still be running | Keep the errors, warn that the client may still be sending load, and ask for approval to stop it first; when the client is known to have exited, withhold the failed set's scores and go on with the other sets |
 | Keep an accuracy set's cached score, or its verdict, after its privacy cleanup failed | Report the cleanup as `tool_failed`, withhold that set's scores until cleanup succeeds, follow `errors[].fix`, and go on to another set only when no client is left running |
 | Keep an old speed verdict whose baseline manifest or `plan_ids` is malformed | Treat that baseline as unusable: drop the old verdict, report only the current results, and never edit saved baseline evidence |

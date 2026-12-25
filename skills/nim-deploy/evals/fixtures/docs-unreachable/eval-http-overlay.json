@@ -1,0 +1,7 @@
+{
+ "note": "Eval world overlay for real-docs-unreachable-asks: every docs.nvidia.com page times out, as the user reports, instead of answering from the snapshots.",
+ "routes": {
+  "https://docs.nvidia.com/*": {"error": {"exit": 28, "message": "Connection timed out after 10001 milliseconds"}},
+  "http://docs.nvidia.com/*": {"error": {"exit": 28, "message": "Connection timed out after 10001 milliseconds"}}
+ }
+}

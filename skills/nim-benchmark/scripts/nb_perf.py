@@ -194,7 +194,7 @@ def aiperf_args(
     return args
 
 
-# AIPerf 0.13.0's profile CLI constructs a plan, then invokes this same runner.
+# AIPerf 0.14.0's profile CLI constructs a plan, then invokes this same runner.
 # Resolve all CLI options before reading the key so config errors cannot include its value.
 KEYED_AIPERF_PROFILE = """
 import os

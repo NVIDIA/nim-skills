@@ -69,7 +69,7 @@ def pod_network(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             name = "judge" if "judge" in url else MODEL
             return subprocess.CompletedProcess(argv, 0, json.dumps({"data": [{"id": name}]}), "")
         if argv[POD_COMMAND_INDEX:] == ["aiperf", "--version"]:
-            return subprocess.CompletedProcess(argv, 0, "AIPerf 0.13.0", "")
+            return subprocess.CompletedProcess(argv, 0, "AIPerf 0.14.0", "")
         if argv[POD_COMMAND_INDEX] == "cat":
             return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)), "")
         return subprocess.CompletedProcess(argv, 0, "", "")
