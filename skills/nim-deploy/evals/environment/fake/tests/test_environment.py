@@ -149,7 +149,8 @@ def test_label_selectors_including_sets(world, selector, expected):
 def test_a_server_dry_run_names_the_objects_and_says_it_is_fake(world, tmp_path):
     manifest = tmp_path / "nimservice.yaml"
     manifest.write_text(
-        "apiVersion: apps.nvidia.com/v1alpha1\nkind: NIMService\nmetadata:\n  name: llama\n  namespace: nim-prod\n",
+        "apiVersion: apps.nvidia.com/v1alpha1\nkind: NIMService\nmetadata:\n  name: llama\n  namespace: nim-prod\n"
+        "spec:\n  image:\n    repository: nvcr.io/nim/meta/llama\n    tag: '2.0.0'\n",
         encoding="utf-8",
     )
     args = ("--context", "prod-a", "-n", "nim-prod", "apply", "--dry-run=server", "-f", str(manifest))

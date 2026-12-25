@@ -697,3 +697,51 @@ class TestNim:
         assert fake_nim.problems(str(path)) == []
         path.write_text(json.dumps({"nim_endpoints": []}))
         assert fake_nim.problems(str(path)) == []
+
+
+def nim_manifest(kind, spec):
+    return f"apiVersion: apps.nvidia.com/v1alpha1\nkind: {kind}\nmetadata:\n  name: demo\n{spec}"
+
+
+IMAGE = "  image:\n    repository: nvcr.io/nim/x\n    tag: '1.0'\n"
+
+
+@pytest.mark.parametrize("kind,spec,wanted", [
+    ("NIMService", "", "spec.image: Required value"),
+    ("NIMService", "spec:\n  replicas: 1\n", "spec.image: Required value"),
+    ("NIMService", "spec:\n  image:\n    repository: nvcr.io/nim/x\n", "spec.image.tag: Required value"),
+    ("NIMService", "spec: {image: {tag: '1'}}\n", "spec.image.repository: Required value"),
+    ("NIMService", "spec:\n" + IMAGE + "  replica: 2\n", 'unknown field "spec.replica"'),
+    ("NIMService", "spec:\n  image:\n    repository: r\n    tag: t\n    tags: t\n", 'unknown field "spec.image.tags"'),
+    ("NIMCache", "spec:\n  storage: {pvc: {create: true}}\n", "spec.source: Required value"),
+    ("NIMCache", "spec:\n  source: {ngc: {modelPuller: x}}\n", "spec.storage: Required value"),
+])
+def test_dry_run_rejects_a_nim_object_the_operator_would_reject(monkeypatch, kind, spec, wanted):
+    code, out, err = dry_run(nim_manifest(kind, spec), monkeypatch)
+    assert code == 1 and out == "" and wanted in err
+
+
+def test_dry_run_rejects_a_json_nimservice_without_an_image(monkeypatch):
+    text = json.dumps({"apiVersion": "apps.nvidia.com/v1alpha1", "kind": "NIMService",
+                       "metadata": {"name": "demo"}, "spec": {"replicas": 1}})
+    code, _, err = dry_run(text, monkeypatch)
+    assert code == 1 and "spec.image: Required value" in err
+
+
+@pytest.mark.parametrize("spec", [
+    "spec:\n" + IMAGE,
+    "spec: # note\n  # another\n  env:\n  - name: A\n    value: b\n  args:\n  - --x\n" + IMAGE,
+    "spec: {image: {repository: r, tag: t}, replicas: 1}\n",
+])
+def test_dry_run_accepts_a_valid_nimservice(monkeypatch, spec):
+    code, out, _ = dry_run(nim_manifest("NIMService", spec), monkeypatch)
+    assert code == 0 and out == "nimservice.apps.nvidia.com/demo created (server dry run)\n"
+
+
+GOLDEN = sorted((Path(__file__).resolve().parents[4] / "tests" / "golden").glob("nim-operator-*.yaml"))
+
+
+@pytest.mark.parametrize("path", GOLDEN, ids=lambda p: p.stem)
+def test_dry_run_accepts_every_manifest_the_skill_renders(monkeypatch, path):
+    code, _, err = dry_run(path.read_text(), monkeypatch)
+    assert code == 0, err

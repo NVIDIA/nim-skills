@@ -7,6 +7,7 @@
 The docker daemon here is read-only: it lists the world's containers and images (`docker ps`,
 `inspect`, `port`, `logs`, `image inspect`, `buildx imagetools inspect`) and refuses every change.
 `kubectl apply --dry-run=server` names the objects and sends nothing; a real apply is refused.
+It also refuses a NIMService or NIMCache that misses a required field or has an unknown one.
 
     fake_tool.py TOOL [ARGS...]     answer as TOOL would on the host the world file describes
     fake_tool.py --check WORLD      validate a world file; exit 0 when it is usable
@@ -1198,6 +1199,66 @@ def manifest_fields(document: str) -> tuple[str | None, str, str | None]:
     return top("kind"), top("apiVersion") or "", metadata_name(document)
 
 
+# What the NIM Operator's CRDs require and allow under spec, so a dry run refuses what a real cluster would.
+NIM_KINDS = {
+    "NIMService": (("image",), frozenset(
+        "affinity annotations args authSecret command draResources env expose groupID image inferencePlatform "
+        "initContainers labels livenessProbe metrics multiNode nodeSelector podAffinity priorityClassName proxy "
+        "readinessProbe replicas resources runtimeClassName scale schedulerName sidecarContainers startupProbe "
+        "storage tolerations userID".split())),
+    "NIMCache": (("source", "storage"), frozenset(
+        "certConfig env groupID initContainers nodeSelector proxy resources runtimeClassName source storage "
+        "tolerations userID".split())),
+}
+IMAGE_FIELDS = frozenset(("pullPolicy", "pullSecrets", "repository", "tag"))
+
+
+def mapping_fields(value: Any) -> dict[str, Any]:
+    """The direct keys of a mapping: a parsed dict, flow YAML, or an indented block; {} for anything else."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return {}
+    lines = [line for line in value.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if not lines:
+        return {}
+    if lines[0].lstrip().startswith("{"):
+        return flow_fields("\n".join(lines).lstrip())
+    indent = min(len(line) - len(line.lstrip(" ")) for line in lines)
+    fields: dict[str, str] = {}
+    key = None
+    for line in lines:
+        found = re.match(r"""(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(?:[ \t]+(.*))?$""", line[indent:])
+        if found and len(line) - len(line.lstrip(" ")) == indent:
+            key = found.group(2)
+            inline = re.sub(r"^(?:[&!]\S*[ \t]*)?(?:#.*)?", "", found.group(3) or "")
+            fields[key] = inline
+        elif key is not None:
+            fields[key] += "\n" + line
+    return fields
+
+
+def nim_spec_error(document: str, kind: str, name: str) -> str:
+    """Why the operator's CRD would refuse this NIMService or NIMCache, or "" when it would not."""
+    required, known = NIM_KINDS[kind]
+    try:
+        top = json.loads(document)
+    except ValueError:
+        top = mapping_fields(document)
+    spec = mapping_fields(mapping_fields(top).get("spec"))
+    missing = [f"spec.{key}" for key in required if spec.get(key) in (None, "")]
+    unknown = [f"spec.{key}" for key in spec if key not in known]
+    if kind == "NIMService" and "spec.image" not in missing:
+        image = mapping_fields(spec["image"])
+        missing += [f"spec.image.{key}" for key in ("repository", "tag") if image.get(key) in (None, "")]
+        unknown += [f"spec.image.{key}" for key in image if key not in IMAGE_FIELDS]
+    if unknown:
+        return f'{kind} "{name}": strict decoding error: unknown field "{unknown[0]}"'
+    if missing:
+        return f'{kind}.apps.nvidia.com "{name}" is invalid: {missing[0]}: Required value'
+    return ""
+
+
 def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) -> Answer:
     """`kubectl apply --dry-run=...`: names what would be created, changes nothing."""
     path = opts.get("--filename", "")
@@ -1222,6 +1283,10 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
             return 1, "", (f'error: error validating "{path}": document {number} has no readable kind and metadata.name '
                            "(the fake reads block or flow YAML and JSON)\n")
         group = version.split("/")[0] if "/" in version else ""
+        if group == "apps.nvidia.com" and kind in NIM_KINDS:
+            problem = nim_spec_error(document, kind, name)
+            if problem:
+                return 1, "", f'Error from server: error when creating "{path}": {problem}\n'
         resource = kind.lower() + (f".{group}" if group else "")
         lines.append(f"{resource}/{name} created ({opts['--dry-run']} dry run)")
     if not lines:
