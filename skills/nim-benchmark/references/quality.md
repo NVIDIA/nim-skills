@@ -94,21 +94,14 @@ replies are never saved.
   (percent) is optional: `pass` when the whole range is at or above N, `fail` when below, else
   `inconclusive`. No default floor exists: none has a run on a real NIM behind it.
 
-Simulated power (400 runs per row, baseline 97.5% right, margin 5):
-
-| items | candidate | pass | fail | inconclusive |
-|---|---|---|---|---|
-| 40 | same | 0 to 23% | 0 | 77 to 100% |
-| 40 | 90% right | about 0 to 2% | 3 to 4% | about 94 to 97% |
-| 40 | 80% right | 0 | 47 to 59% | 41 to 53% |
-| 40 | 50% right | 0 | 100% | 0 |
-| 100 | same, same hard items | 100% | 0 | 0 |
-| 100 | 90% right | about 0 to 3% | 7 to 10% | about 90% |
-| 100 | 80% right | 0 | 84 to 95% | 5 to 16% |
-
-Reading it: at 40 items "the same as the baseline" is almost never a pass; a collapse to 80% is
-seen in about half the runs; a drop to 90% is hard to see at either size. So the suites are gross-break
-detectors, and the report says so.
+With a baseline a `pass` needs 100 paired items, and `--items` only makes a suite smaller, so `embed_pairs`
+(32 items), `embed_retrieval` and `rerank_top1` (40 items each) can never return `pass`: not at the default
+size, not at any size, and not for a NIM compared with itself. They return `fail` (the whole range of the
+difference is below minus the margin, so only a large drop shows) or `inconclusive`. The report prints
+"inconclusive (not proven)" with the reason "under 100 items": say "not proven", never "no drop".
+`vlm_synthetic` has 100 items by default (up to 512), so it can return `pass`. `bio_golden` has its own
+rule, above. `--floor N` on a run with no baseline is the other way to a `pass`. So the suites are
+gross-break detectors, and the report says so.
 
 ## Validity gates
 Before any score, the answers must be well formed. A failed gate fails the set as

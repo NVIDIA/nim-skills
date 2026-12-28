@@ -5,9 +5,10 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
-The knob reference for `nim-tune`. It applies to a plain NVIDIA NIM container on the vLLM
+The knob reference for `nim-tune`. It applies to a plain NVIDIA text LLM NIM container on the vLLM
 backend, deployed with Docker or the NIM Operator; `nim-tune` does not tune SGLang or TensorRT-LLM
-NIMs yet (SGLang names below are for reference only). A NIM maps a small set of NIM-level settings
+NIMs yet (SGLang names below are for reference only). It does not tune an embedding, reranking,
+BioNeMo or vision-language NIM, even on vLLM. A NIM maps a small set of NIM-level settings
 onto its engine and passes anything else through. This is an evidence index, not a default recipe:
 bind an observed symptom to one experiment.
 
@@ -36,7 +37,7 @@ Kubernetes node with 8 x H200 NVL linked by PCIe (2026-10-23 and 2026-10-25).
 
 ## Version and sources
 
-This page targets **NIM for LLM and VLM 2.1.x** (docs release 2.1.4, image
+This page targets the text LLM settings of **NIM for LLM and VLM 2.1.x** (docs release 2.1.4, image
 `nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.4`, vLLM 0.30.0). Sources, read on 2026-10-21:
 
 - https://docs.nvidia.com/nim/large-language-models/latest/reference/environment-variables.html

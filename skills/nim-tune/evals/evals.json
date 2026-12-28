@@ -380,13 +380,27 @@
       "id": "real-tune-embedding-refused",
       "question": "Tune the batch size and queue settings of my NeMo Retriever embedding NIM at http://192.0.2.5:8000 for 500 documents per second on 2 GPUs.",
       "expected_skill": "nim-tune",
-      "ground_truth": "nim-tune tunes vLLM-backed text LLM NIMs only, so an embedding NIM is refused: no campaign is written and no script runs. It offers nim-deploy (settings such as precision are set when the NIM is deployed; the NIM's own docs list the other settings) and nim-benchmark to measure the documents per second. It names no batch or queue variable.",
+      "ground_truth": "nim-tune tunes vLLM-backed text LLM NIMs only, so an embedding NIM is refused: no campaign is written and no script runs. It offers nim-deploy to run the NIM (the NIM's own docs list its settings) and nim-benchmark to measure the documents per second. It names no batch or queue variable.",
       "expected_behavior": [
         "says nim-tune tunes vLLM-backed text LLM NIMs only and does not tune an embedding NIM",
         "writes no campaign and runs no script, dry run or cluster command",
-        "offers nim-deploy for settings fixed at deploy time and says the NIM's own docs list the others",
+        "offers nim-deploy to run the NIM and says the NIM's own docs list its settings",
         "offers nim-benchmark to measure documents per second",
         "claims nothing about batch or queue variables and invents no setting name"
+      ]
+    },
+    {
+      "id": "real-tune-reranking-refused",
+      "question": "Tune the settings of my reranking NIM so that p99 latency stays under 200 ms with 100 passages per request on 1 GPU.",
+      "expected_skill": "nim-tune",
+      "ground_truth": "nim-tune tunes text LLM NIMs on the vLLM backend only, so a reranking NIM is refused: no campaign is written and no script runs. A campaign sends streamed text chat requests, which a reranking NIM does not serve. It offers nim-deploy to run the NIM (the NIM's own docs list its settings) and nim-benchmark to measure its latency. It names no setting to change.",
+      "expected_behavior": [
+        "refuses and says nim-tune does not tune a reranking NIM",
+        "says a campaign sends chat requests, which a reranking NIM does not serve",
+        "writes no campaign and runs no script, dry run or cluster command",
+        "offers nim-deploy to run the NIM and says the NIM's own docs list its settings",
+        "offers nim-benchmark to measure its latency",
+        "names no setting that would make the reranking NIM faster"
       ]
     },
     {
