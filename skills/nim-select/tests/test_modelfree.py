@@ -8,8 +8,11 @@ copies (the contract tests skip when that skill is absent)."""
 
 from __future__ import annotations
 
+import builtins
 import copy
+import io
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -661,6 +664,140 @@ def test_a_partly_copied_local_checkpoint_is_not_sized(tmp_path: Path) -> None:
         handle.truncate(4_000_000_000)
     whole = mf(str(folder))
     assert whole.payload["state"] == "fits" and whole.handoff is not None
+
+
+POINTER_FILE = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "ab" * 32 + "\nsize 16000000000\n"
+
+
+def folder_of(tmp_path: Path, config: str = "Qwen__Qwen3-8B.config.json") -> Path:
+    folder = tmp_path / "acme-7b"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps(fixture_json("hf", config)))
+    return folder
+
+
+def test_a_git_lfs_pointer_folder_is_not_sized(tmp_path: Path) -> None:
+    """A clone made without git-lfs: config.json and the index are real, the weight file is a
+    pointer file of 136 bytes. Sized from the file sizes it was `fits` with 53 GiB to spare; the
+    folder is not one checkpoint, and no weight file is opened to say so."""
+    folder = folder_of(tmp_path)
+    (folder / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": 16_000_000_000}, "weight_map": {"w": "model.safetensors"}})
+    )
+    (folder / "model.safetensors").write_text(POINTER_FILE)
+    assert len(POINTER_FILE) < 1024
+    run = mf(str(folder), "--tensor-parallel-size", "1")
+    assert run.code == 0 and run.facts["verdict"] == "unknown" and run.facts["estimate"]["confidence"] == "none"
+    assert run.facts["estimate"]["reasons"][0].startswith("incomplete checkpoint: 1 weight file is 1 KiB or smaller")
+    assert run.facts["estimate"]["weights"]["bytes"] is None
+    # a one-file checkpoint has no index: the size alone is enough
+    (folder / "model.safetensors.index.json").unlink()
+    alone = mf(str(folder), "--tensor-parallel-size", "1")
+    assert alone.facts["verdict"] == "unknown" and "git-lfs pointer file" in alone.facts["estimate"]["reasons"][0]
+    # the real weights in its place are sized as before
+    with open(folder / "model.safetensors", "wb") as handle:
+        handle.truncate(16_381_470_720)
+    whole = mf(str(folder))
+    assert whole.payload["state"] == "fits" and whole.handoff is not None
+
+
+def test_weight_files_that_do_not_add_up_to_the_index_are_not_sized(tmp_path: Path) -> None:
+    """Four shards, all named in the index, but the third was cut short: 13 of 16 GB."""
+    folder = folder_of(tmp_path)
+    names = [f"model-0000{i}-of-00004.safetensors" for i in range(1, 5)]
+    (folder / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": 16_000_000_000}, "weight_map": {f"w{i}": n for i, n in enumerate(names)}})
+    )
+    for name, size in zip(names, (4_000_000_000, 4_000_000_000, 1_000_000_000, 4_000_000_000), strict=True):
+        with open(folder / name, "wb") as handle:
+            handle.truncate(size)
+    run = mf(str(folder), "--tensor-parallel-size", "1")
+    assert run.code == 0 and run.facts["verdict"] == "unknown"
+    reason = run.facts["estimate"]["reasons"][0]  # 13 GB of shards against 16 GB of index, in GiB
+    assert "add up to 12.11 GiB but the index says 14.90 GiB (more than 3 percent less)" in reason
+    with open(folder / names[2], "wb") as handle:
+        handle.truncate(4_000_000_000)
+    assert mf(str(folder)).payload["state"] == "fits"
+
+
+def test_an_unfinished_download_folder_is_not_sized(tmp_path: Path) -> None:
+    """The shape of an interrupted `huggingface-cli download --local-dir`: the first shards are
+    done, the index has not arrived (it is listed after the shards), and the rest is still
+    `*.incomplete` in `.cache/huggingface/download/`, below the top level. Nothing at the top
+    level says a shard is missing; the name does."""
+    folder = folder_of(tmp_path)
+    for name in ("model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors"):
+        with open(folder / name, "wb") as handle:
+            handle.truncate(4_000_000_000)
+    partial = folder / ".cache" / "huggingface" / "download"
+    partial.mkdir(parents=True)
+    with open(partial / "model-00003-of-00004.safetensors.0123abcd.incomplete", "wb") as handle:
+        handle.truncate(2_000_000_000)
+    run = mf(str(folder), "--tensor-parallel-size", "1")
+    assert run.code == 0 and run.facts["verdict"] == "unknown"
+    assert run.facts["estimate"]["reasons"][0] == (
+        "incomplete checkpoint: the folder holds 1 file named *.incomplete, a download that did not finish"
+    )
+    assert mf_estimate.INCOMPLETE_SUFFIX == mf_source.INCOMPLETE_SUFFIX
+
+
+def test_no_weight_file_is_opened_to_find_incomplete_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the docs promise: only names and sizes are read of the weights. A pointer file and an
+    unfinished download are found without opening either (a pointer is told by its size, not by
+    reading `version https://git-lfs...` from it)."""
+    pointer = tmp_path / "pointer"
+    pointer.mkdir()
+    (pointer / "config.json").write_text(json.dumps(fixture_json("hf", "Qwen__Qwen3-8B.config.json")))
+    (pointer / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": 16_000_000_000}, "weight_map": {"w": "model.safetensors"}})
+    )
+    (pointer / "model.safetensors").write_text(POINTER_FILE)
+    partial = tmp_path / "partial"
+    (partial / ".cache" / "huggingface" / "download").mkdir(parents=True)
+    (partial / "config.json").write_text(json.dumps(fixture_json("hf", "Qwen__Qwen3-8B.config.json")))
+    with open(partial / "model-00001-of-00004.safetensors", "wb") as handle:
+        handle.truncate(4_000_000_000)
+    (partial / ".cache" / "huggingface" / "download" / "model-00002-of-00004.safetensors.0123abcd.incomplete").write_bytes(b"x")
+    opened: list[str] = []
+
+    def watch(real: Any) -> Any:
+        def inner(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if str(path).endswith((".safetensors", ".bin", ".incomplete")):
+                opened.append(str(path))
+            return real(path, *args, **kwargs)
+
+        return inner
+
+    real_path_open = Path.open
+
+    def path_open(self: Path, *args: Any, **kwargs: Any) -> Any:  # Path.read_bytes and read_text use it
+        if str(self).endswith((".safetensors", ".bin", ".incomplete")):
+            opened.append(str(self))
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", watch(builtins.open))
+    monkeypatch.setattr(io, "open", watch(io.open))
+    monkeypatch.setattr(os, "open", watch(os.open))
+    monkeypatch.setattr(Path, "open", path_open)
+    control = tmp_path / "control.safetensors"
+    control.write_bytes(b"x")
+    for way in (
+        control.read_bytes,
+        lambda: open(control, "rb").close(),
+        lambda: io.open(control, "rb").close(),
+        lambda: os.close(os.open(control, os.O_RDONLY)),
+    ):
+        opened.clear()
+        way()
+        assert opened, "the watch must see every way to open a weight file"
+    opened.clear()
+    reasons = []
+    for folder in (pointer, partial):
+        data, _, _ = nimselect.read_model(mf_source.parse_source(str(folder)), [])
+        assert data is not None
+        reasons.append(mf_estimate.estimate_model(data, 1, 80.0)["reasons"][0])
+    assert "1 weight file is 1 KiB or smaller" in reasons[0] and "named *.incomplete" in reasons[1]
+    assert opened == []
 
 
 def test_local_folder_problems(tmp_path: Path) -> None:

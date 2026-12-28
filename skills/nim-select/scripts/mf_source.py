@@ -43,6 +43,7 @@ INDEX_CAP = 4 * 1024 * 1024  # bytes read of model.safetensors.index.json
 MAX_SIBLINGS = 50_000
 MAX_ENTRIES = 20_000  # entries a model folder may hold
 MAX_DEPTH = 12  # levels a model folder may nest
+INCOMPLETE_SUFFIX = ".incomplete"  # what an interrupted Hugging Face download leaves behind (as in mf_estimate)
 MAX_SOURCE = 512  # characters of a source
 
 SEG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -568,6 +569,7 @@ class HubClient:
 class FolderStats:
     files: int
     bytes: int
+    incomplete: int = 0  # files named `*.incomplete` at any depth: what an interrupted download leaves
 
 
 def _inside(real: str, root: str) -> bool:
@@ -588,7 +590,8 @@ def check_model_folder(path: str) -> tuple[str, FolderStats]:
     `os.path.commonpath`, never a string prefix), and a link to a folder is counted, never walked;
     at most MAX_ENTRIES entries and MAX_DEPTH levels. A link that leaves the folder (a Hugging
     Face cache `snapshots/` folder) is `local_path_symlink_escape`: a container that mounts only
-    the folder cannot read it."""
+    the folder cannot read it. The walk also counts the files named `*.incomplete`, wherever they
+    are (Hugging Face keeps an unfinished download in `.cache/huggingface/download/`), by name only."""
     try:
         root = os.path.realpath(path)
         info = os.stat(root)
@@ -614,7 +617,7 @@ def check_model_folder(path: str) -> tuple[str, FolderStats]:
             "Give the absolute path of the folder that holds config.json and the weights",
             ns.EXIT_PRECONDITION,
         )
-    entries = files = size = 0
+    entries = files = size = unfinished = 0
 
     def too_large(what: str) -> ns.ScriptError:
         return ns.ScriptError(
@@ -651,9 +654,13 @@ def check_model_folder(path: str) -> tuple[str, FolderStats]:
                     if os.path.isfile(real):
                         files += 1
                         size += os.stat(real).st_size
+                        if name.endswith(INCOMPLETE_SUFFIX):
+                            unfinished += 1
                 elif stat.S_ISREG(mode.st_mode):
                     files += 1
                     size += mode.st_size
+                    if name.endswith(INCOMPLETE_SUFFIX):
+                        unfinished += 1
                 if name in folders and not stat.S_ISLNK(mode.st_mode):
                     walked.append(name)
             folders[:] = walked
@@ -666,7 +673,7 @@ def check_model_folder(path: str) -> tuple[str, FolderStats]:
             "Give a folder this user can read",
             ns.EXIT_PRECONDITION,
         ) from exc
-    return root, FolderStats(files, size)
+    return root, FolderStats(files, size, unfinished)
 
 
 @dataclasses.dataclass
@@ -759,8 +766,8 @@ def _json_problem(name: str, raw: bytes) -> tuple[Any, str | None]:
 
 def read_local(path: str) -> LocalModel:
     """The checkpoint folder `path`: its top-level file sizes, `config.json` (at most 1 MiB) and
-    the `total_size` and the shard names of `model.safetensors.index.json` (at most 4 MiB). No weight
-    file is opened.
+    the `total_size` and the shard names of `model.safetensors.index.json` (at most 4 MiB), and in
+    `stats` how many files named `*.incomplete` it holds at any depth. No weight file is opened.
     Errors (exit 3): `local_path_not_found`, `local_path_unreadable`, `local_path_not_regular`,
     `local_path_too_large`, `local_path_symlink_escape`. A config.json that is not JSON is not an
     error: `config_problem` says so and the weights are sized alone."""

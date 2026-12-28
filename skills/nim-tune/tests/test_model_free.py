@@ -149,14 +149,16 @@ def test_end_of_support_repository_is_refused(tmp_path: Path) -> None:
     assert code == 0
 
 
-def test_the_model_free_flag_overrides_the_image_rule(tmp_path: Path) -> None:
+def test_the_model_free_flag_adds_the_rules_to_an_image_but_never_removes_them(tmp_path: Path) -> None:
     mirror = docker_block(tmp_path, image="registry.example/team/my-nim:1")
     mirror["env"].pop("NIM_MODEL_PATH")
     assert dry(tmp_path, mirror)[0] == 0  # not a model-free repository: no model-free rules
     code, out = dry(tmp_path, mirror, model_free=True)
     assert code == 2 and codes(out) == ["model_source_missing"]
     plain = with_env(tmp_path, NIM_MODEL_PATH=None)
-    assert dry(tmp_path, plain, model_free=False)[0] == 0  # the user said it is not model-free
+    # a model-free repository: `false` is refused and every rule still runs (the guards tests)
+    code, out = dry(tmp_path, plain, model_free=False)
+    assert code == 2 and sorted(codes(out)) == ["bad_input", "model_source_missing"]
     code, out = dry(tmp_path, plain, model_free="yes")
     assert code == 2 and codes(out) == ["bad_field_type"]
 

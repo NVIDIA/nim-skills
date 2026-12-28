@@ -42,6 +42,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_campaign as rc
 import targets
+import tune_source as ts
 
 SCHEMA = Path(__file__).resolve().parent.parent / "references" / "recommended-config.schema.json"
 DIGEST_IN_ID = re.compile(r"@(sha256:[a-f0-9]{64})$")
@@ -707,6 +708,14 @@ def main(argv: list[str] | None = None) -> None:
             'Add "model": "<name as nim-select gives it>" to campaign.json (nim-select '
             "facts.handoff.model), then run this again.",
         )
+    # A model-free result names the source the NIM ran: `model` and the recorded NIM_MODEL_PATH
+    # are one value, whatever `model_free` says (the runner checked it at the plan; the file may
+    # have been edited since).
+    docker_block = c.get("docker") if isinstance(c.get("docker"), dict) else {}
+    if ts.is_model_free_campaign(image, c.get("model_free")) or docker_block.get("model_dir"):
+        conflict = rc.model_conflict(model, env.get("NIM_MODEL_PATH"))
+        if conflict:
+            fail(conflict["code"], conflict["message"], conflict["fix"])
     # The profile counts only when the measured NIM was pinned to it: model_profile is a label the
     # runner does not use, and an unpinned NIM may have picked another profile on its own.
     pinned = env.get("NIM_MODEL_PROFILE")

@@ -39,6 +39,11 @@ MIN_USEFUL_CONTEXT = 8192  # tokens a profile must still serve to count as "low 
 TP_CANDIDATES = (1, 2, 4, 8)
 ACT_TOKENS = 2048  # batched tokens of one sampling pass: the calibration knob of the logits buffer
 STATE_MIB = 4  # MiB of recurrent state per state-space layer and sequence (rough)
+INDEX_TOLERANCE = 0.03  # share the weight files may be off the index total_size (their headers add under 0.1 percent)
+POINTER_BYTES = 1024  # a weight file this small is a git-lfs pointer file or empty (git-lfs reads up to 1 KiB as a pointer)
+INCOMPLETE_SUFFIX = ".incomplete"  # what an interrupted Hugging Face download leaves behind
+# rope scaling types whose factor is not multiplied into max_position_embeddings (yarn has its own rule)
+ROPE_NOT_MULTIPLIED = ("su", "longrope", "llama3", "yarn")
 
 # Bytes per element of a safetensors dtype name, as the Hub reports parameter counts.
 DTYPE_BYTES = {
@@ -117,7 +122,7 @@ def pick_weight_files(siblings: list[dict[str, Any]]) -> dict[str, Any]:
     counts: a repository may hold the same weights again in a folder (`original/`, `metal/`), and
     `consolidated.*` files next to Hugging Face shards are a second copy. Result: `format`
     (`safetensors`, `pytorch_bin`, `gguf`, `none`), `bytes` (None when a size is unknown),
-    `files`, `notes`."""
+    `files`, `sizes` (the known sizes of the files counted), `notes`."""
     root = [
         s
         for s in siblings
@@ -132,14 +137,16 @@ def pick_weight_files(siblings: list[dict[str, Any]]) -> dict[str, Any]:
     if shards:
         sizes = [s.get("size") for s in shards]
         total = None if any(n is None for n in sizes) else sum(sizes)  # type: ignore[arg-type]
-        return {"format": "safetensors", "bytes": total, "files": len(shards), "notes": notes}
+        known = [n for n in sizes if n is not None]
+        return {"format": "safetensors", "bytes": total, "files": len(shards), "sizes": known, "notes": notes}
     binaries = [s for s in root if re.fullmatch(r"(pytorch_model|model).*\.bin", s["rfilename"])]
     if binaries:
         total = sum(s.get("size") or 0 for s in binaries)
-        return {"format": "pytorch_bin", "bytes": total or None, "files": len(binaries), "notes": notes}
+        known = [s["size"] for s in binaries if s.get("size") is not None]
+        return {"format": "pytorch_bin", "bytes": total or None, "files": len(binaries), "sizes": known, "notes": notes}
     if any(s["rfilename"].endswith(".gguf") for s in root):
-        return {"format": "gguf", "bytes": None, "files": 0, "notes": notes}
-    return {"format": "none", "bytes": None, "files": 0, "notes": notes}
+        return {"format": "gguf", "bytes": None, "files": 0, "sizes": [], "notes": notes}
+    return {"format": "none", "bytes": None, "files": 0, "sizes": [], "notes": notes}
 
 
 def params_by_dtype_bytes(params: dict[str, int] | None) -> int | None:
@@ -211,6 +218,16 @@ def text_config(cfg: dict[str, Any]) -> dict[str, Any]:
         if isinstance(cfg.get(key), dict):
             return {**cfg, **cfg[key]}
     return cfg
+
+
+def rope_scales_context(kind: object, *configs: dict[str, Any]) -> bool:
+    """Whether the engine multiplies the model's default context by the factor of rope scaling of
+    this `kind`: every type but those of ROPE_NOT_MULTIPLIED and the `deepseek_*` types, so linear
+    and dynamic scaling too. Gemma 3 is skipped by model type (in any of `configs`): its
+    max_position_embeddings is already the scaled length."""
+    if not isinstance(kind, str) or kind in ROPE_NOT_MULTIPLIED or kind.startswith("deepseek"):
+        return False
+    return not any(isinstance(c.get("model_type"), str) and "gemma3" in c["model_type"] for c in configs)
 
 
 def detect_quant(cfg: dict[str, Any], weight_dtype: str | None) -> tuple[str, int, int, bool]:
@@ -367,6 +384,11 @@ def _facts(cfg: dict[str, Any], weight_dtype: str | None) -> Facts:
             base = whole(scaling.get("original_max_position_embeddings") or f.max_pos, LIMIT_CONTEXT)
             f.default_len = whole(int(base * factor), LIMIT_CONTEXT)
             f.notes.append(f"yarn rope scaling x{factor:g}: default context {f.default_len}")
+        elif number and factor > 1 and f.max_pos and rope_scales_context(kind, cfg, c):
+            # linear, dynamic and any type the engine does not exempt: the default context is
+            # max_position_embeddings times the factor, with the range check of the yarn length
+            f.default_len = whole(int(f.max_pos * factor), LIMIT_CONTEXT)
+            f.notes.append(f"{shown_name(kind)} rope scaling x{factor:g}: default context {f.default_len}")
         elif kind in ("linear", "dynamic"):
             f.notes.append(f"{kind} rope scaling: default context taken as max_position_embeddings")
     experts = 0
@@ -724,6 +746,7 @@ class ModelData:
     config_problem: str | None = None
     local: bool = False
     index_shards: list[str] | None = None  # the shard names a local index lists
+    incomplete_files: int = 0  # files named `*.incomplete` anywhere in a local folder (an unfinished download)
 
 
 def missing_shards(data: ModelData) -> tuple[int, int] | None:
@@ -736,6 +759,58 @@ def missing_shards(data: ModelData) -> tuple[int, int] | None:
     present = {s.get("rfilename") for s in data.siblings}
     gone = [n for n in data.index_shards if n not in present]
     return (len(gone), len(data.index_shards)) if gone else None
+
+
+def incomplete_checkpoint(data: ModelData) -> dict[str, Any] | None:
+    """The `unknown` result for a local folder that is not one whole checkpoint, else None. The
+    weight files that are there are then not the model's size, so nothing is sized from them. Only
+    names and sizes are read, no weight file is opened. A folder is not whole when: the index lists
+    shards that are not in it (`missing_shards`); it holds `*.incomplete` files, a download that
+    did not finish (the walk of the folder counts them at any depth); a weight file is at most
+    POINTER_BYTES, a git-lfs pointer file where a clone made without git-lfs never fetched the
+    weights; or the weight files add up to more than INDEX_TOLERANCE away from the index
+    `total_size` (a truncated or partly copied download, or weights the index does not list). An
+    unsharded file that was cut short has no index to be compared with and is not found."""
+    if not data.local:
+        return None
+    picked = pick_weight_files(data.siblings)
+    gap = missing_shards(data)
+    unfinished = data.incomplete_files or sum(
+        str(s.get("rfilename")).endswith(INCOMPLETE_SUFFIX) for s in data.siblings
+    )
+    tiny = sum(1 for size in picked["sizes"] if size <= POINTER_BYTES)
+    nbytes, total = picked["bytes"], data.index_total_size
+    reason = None
+    if gap:
+        reason = f"{gap[0]} of the {gap[1]} weight files the index lists are not in the folder"
+    elif unfinished:
+        reason = (
+            f"the folder holds {unfinished} {'file' if unfinished == 1 else 'files'} named *{INCOMPLETE_SUFFIX}, "
+            "a download that did not finish"
+        )
+    elif tiny:
+        reason = (
+            f"{tiny} weight {'file is' if tiny == 1 else 'files are'} 1 KiB or smaller, a git-lfs pointer file "
+            "or an empty file, not weights (a clone made without git-lfs leaves pointer files)"
+        )
+    elif total and nbytes and picked["format"] == "safetensors" and abs(nbytes - total) > INDEX_TOLERANCE * total:
+        sums = f"the weight files add up to {nbytes / GIB:.2f} GiB but the index says {total / GIB:.2f} GiB"
+        percent = round(INDEX_TOLERANCE * 100)
+        if nbytes < total:
+            reason = f"{sums} (more than {percent} percent less): a truncated or partly copied download"
+        else:
+            reason = (
+                f"{sums} (more than {percent} percent more): the folder holds weight files the index "
+                "does not list, or the index is out of date"
+            )
+    if reason is None:
+        return None
+    return {
+        "weights": {"format": picked["format"], "bytes": None, "from": None, "notes": []},
+        "basis": "estimate", "label": LABEL, "confirmed": False, "verdict": "unknown",
+        "confidence": "none", "candidates": [], "best_tp": None,
+        "reasons": [f"incomplete checkpoint: {reason}"],
+    }  # fmt: skip
 
 
 def weight_size(data: ModelData) -> tuple[dict[str, Any], int | None, str]:
@@ -772,16 +847,12 @@ def estimate_model(
     """The estimate of one model on `gpus` GPUs of `gpu_gib` GiB: `decide` over the tensor-parallel
     sizes, with the weights read as `weight_size` says. The result carries `weights` (format,
     bytes, origin, notes), `confidence` capped at `low` when the weights are not from file sizes
-    (and never `fits` then), and `facts` (a few checked figures of the model). An exception inside
-    is the caller's `estimator_failed`."""
-    gap = missing_shards(data)
-    if gap:
-        return {
-            "weights": {"format": "safetensors", "bytes": None, "from": None, "notes": []},
-            "basis": "estimate", "label": LABEL, "confirmed": False, "verdict": "unknown",
-            "confidence": "none", "candidates": [], "best_tp": None,
-            "reasons": [f"incomplete checkpoint: {gap[0]} of the {gap[1]} weight files the index lists are not in the folder"],
-        }  # fmt: skip
+    (and never `fits` then), and `facts` (a few checked figures of the model). A local folder that
+    is not one whole checkpoint is `unknown` and sized from nothing (`incomplete_checkpoint`). An
+    exception inside is the caller's `estimator_failed`."""
+    stopped = incomplete_checkpoint(data)
+    if stopped:
+        return stopped
     picked, nbytes, origin = weight_size(data)
     result: dict[str, Any] = {
         "weights": {"format": picked["format"], "bytes": nbytes, "from": origin if nbytes else None, "notes": list(picked["notes"])}

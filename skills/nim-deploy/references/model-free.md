@@ -43,6 +43,11 @@ the script did not print; the name the script prints is fine.
   profile, so a disagreement is refused (`parallel_size_mismatch`). TP x PP must equal the GPUs named
   (`gpus=all` with a pin is allowed with a warning). TP must be 1, 2, 4 or 8 and PP 1
   (`parallel_size_unsupported`).
+- An argument and the env must agree too: `--tensor-parallel-size` in `extra_args` and
+  `NIM_TENSOR_PARALLEL_SIZE` (likewise `--pipeline-parallel-size` and `NIM_PIPELINE_PARALLEL_SIZE`)
+  with different values are refused (`parallel_size_mismatch`). Set the size once. On Kubernetes
+  the render writes the pin as env and drops the argument, and it writes the size the summary
+  shows.
 - No profile and no TP argument (the user built the run alone): exactly one GPU implies TP 1; more
   GPUs are `engine_not_pinned`. Set `model_profile` or `extra_args='--tensor-parallel-size N'`.
 - SGLang: names of its profiles are not verified, so a hand-off pins it by the arguments

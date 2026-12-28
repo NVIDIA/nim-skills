@@ -47,7 +47,8 @@ disagreement rules: `references/model-free.md`.
 | select only | summary `tuning`: "not tuned" |
 | tune result without select | used; Docker asks for GPU device ids (`facts.questions`); Kubernetes asks for the usual inputs |
 | select with `gpu_ids: null` (nim-select could not tell which GPUs are idle), Docker or nim CLI | `facts.questions` asks for the GPU ids; never the runner default of all GPUs. Answer with `set RUN gpus=...` |
-| select `does_not_fit`, or no `handoff.model_profile` (unless `profile_mode` is `args` or `automatic`) | refused, exit 3, ask the user |
+| select `does_not_fit`, or no `handoff.model_profile` (unless the hand-off is model-free and its `profile_mode` is `args` or `automatic`) | refused, exit 3, ask the user |
+| a select that is not model-free, holds `handoff.model_profile` and says `profile_mode` `args` or `automatic` | refused, exit 2 (`handoff_invalid`): it must stay pinned, so validate keeps asking for `model_profile`. Without `model_profile` it is the row above (exit 3) |
 | tune `baseline_won` | no tuned change: deployed without tuned arguments (`args` must be `[]`); `env` is still the base env the baseline was measured with (for example `NIM_MAX_MODEL_LEN`) and is applied as `env.NAME` like any tuned env; the summary says so |
 | files disagree on model, image, profile, GPU count or GPU model (`handoff.gpu_name` against the tune result's `gpu_name`; case, spacing and the NVIDIA prefix are ignored) | refused, exit 3, both values in the message |
 | the tune result has `gpu_name: null` (the campaign did not record it) | warning and the `confirm_handoff` question: its settings were not checked against this hardware |

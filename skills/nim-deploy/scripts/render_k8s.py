@@ -152,14 +152,16 @@ def _env(extra: Any) -> list[dict[str, str]]:
 def model_free_parts(inputs: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """(env, args) of a model-free run: the env without a context length that repeats
     `--max-model-len`; in mode `args` the parallel sizes are env and no longer arguments (a tune
-    candidate replaces the arguments and would drop them; a value is never rendered twice)."""
+    candidate replaces the arguments and would drop them; a value is never rendered twice). The
+    env gets the pinned size, the one the approval summary shows (arguments win over env), so an
+    env value that disagrees with an argument is replaced here and refused by validate."""
     env = nd_contract.merged_env(inputs)
     args = nd.parse_extra_args(inputs.get("extra_args"))
     pin = engineargs.engine_pin(inputs)
     if pin.mode == "args":
         for value, name in ((pin.tp, "NIM_TENSOR_PARALLEL_SIZE"), (pin.pp, "NIM_PIPELINE_PARALLEL_SIZE")):
             if value:
-                env.setdefault(name, str(value))
+                env[name] = str(value)
         args = engineargs.strip_pin_args(args)
     return env, args
 

@@ -13,8 +13,10 @@ the model-free NIM and the model profiles and selection pages of the NVIDIA NIM 
 
 Scope: the vLLM image on Docker or the NIM Operator. The runner decides from the image
 repository's last path segment (`model-free-nim`, with an optional `vllm-` or `sglang-` prefix and
-an optional `-experimental` or `-pbN` suffix), or from `"model_free": true` or `false` in the
-campaign. A campaign that is not model-free is checked as before.
+an optional `-experimental` or `-pbN` suffix). `"model_free": true` in the campaign adds an image
+whose repository has another name, such as a mirror. Otherwise leave `model_free` out: `false` on
+a model-free image is refused (`bad_input`), because it would switch off every check on this page.
+A campaign that is not model-free is checked as before.
 
 - SGLang image (`sglang-model-free-nim`): refused (`backend_unsupported`); say so and offer
   `nim-deploy` and `nim-benchmark`.
@@ -87,7 +89,7 @@ docker block (no `cache_dir`), and set `workload.tokenizer` to the base model's 
 
 | field | meaning |
 |---|---|
-| `model_free` | `true` or `false`; the default is the image rule above |
+| `model_free` | `true` marks an image that the image rule above does not recognise (a mirror with another name) as model-free. Otherwise leave it out: the image repository decides, and `false` on a model-free image is refused (`bad_input`) |
 | `docker.model_dir` | An absolute host folder, mounted read-only at the same path. `NIM_MODEL_PATH` must be this folder or lie under it. Letters, digits and `. _ + -` only; never a system folder, a home folder itself, `/data`, `/mnt` and the like themselves, or one that holds credentials. The dry run reads the folder (nothing is opened) |
 | `docker.allow_cold_start` | `true` accepts one model download per candidate when there is no `cache_dir` |
 | `confirm_remote_code` | `true` only after the user said yes in words (see Refused) |
@@ -99,6 +101,7 @@ Each error has a code, a message and a fix; the exit code is 2 unless noted.
 | code | when |
 |---|---|
 | `model_source_missing`, `model_source_invalid` | no `NIM_MODEL_PATH` in `docker.env` (or the base NIMService's `spec.env`); or it breaks the grammar: `hf://ORG/NAME[:REV]`, `ngc://ORG[/TEAM]/NAME:VERSION`, `s3://` or `gs://`, `modelscope://ORG/NAME[:REV]`, or an absolute folder. A bare `org/name`, a relative path, `file://`, `http://`, a query string, `@`, `%`, a space or a credential is invalid |
+| `model_source_mismatch` | the campaign's `model` is not the `NIM_MODEL_PATH` of the shared environment (or of the base NIMService's `spec.env`). A result names the model and carries the environment, so both must be the exact same source; `write_recommended.py` refuses the same (exit 3). A campaign with no `model` is not refused here: the writer asks for it (`model_unknown`) |
 | `model_source_positional` | a candidate's `args`, or the base manifest's `spec.args`, starts with the model, has a model after `--`, or holds a `scheme://` value anywhere. Put it in `NIM_MODEL_PATH`: a positional model silently beats the variable, and the launch line shows only a temporary folder, so no setting can be proved |
 | `served_name_mismatch` | `NIM_SERVED_MODEL_NAME` differs from `workload.model` (the smoke test and AIPerf send `workload.model`). Warning `served_name_unset`: set it, so the name does not depend on the NIM version |
 | `parallel_size_mismatch` | the profile NAME parses (`vllm-tp<N>-pp<M>[-feat_lora]`) and N x M differs from a candidate's `gpus`; otherwise the run fails after the pull |
@@ -107,6 +110,7 @@ Each error has a code, a message and a fix; the exit code is 2 unless noted.
 | `local_model_not_mounted`, `model_dir_invalid`, `model_dir_extra_mount` (all exit 2, also when the real path of `model_dir` is the cause) | a folder source outside `docker.model_dir`, or no `model_dir`; an unsafe or malformed `model_dir`; a `-v`, `--volume`, `--mount`, `--volumes-from` or `--tmpfs` in `extra_run_args` (the model folder has `model_dir`, the cache has `cache_dir`) |
 | `local_model_missing`, `local_model_no_config`, `local_model_symlink_escape`, `local_model_not_regular`, `local_model_too_large` (dry run, exit 3) | the folder is missing or unreadable; has no `config.json`; holds a link that resolves outside it (a Hugging Face cache `snapshots/` folder mounted alone fails this way; an absolute link that only resolves on the host path is refused too, because the container sees the folder at `docker.model_dir`; tell the user which links to replace with real files, for example with `cp -L` or `huggingface-cli download --local-dir`, let the user do it and repeat the dry run; never change host files yourself); `config.json` is not a regular file; more than 20,000 entries or deeper than 12 levels |
 | `backend_unsupported`, `model_free_end_of_support` | the images above |
+| `bad_input` | `"model_free": false` on a model-free image: it would skip the source, argument and env checks. Leave `model_free` out (the image repository decides). Every other check still runs on the campaign, so one run lists all the errors |
 | `engine_arg_refused`, `env_refused` | see Refused. An unsafe `docker.cache_dir` (a system folder, a credential folder, or a link into one) is refused with exit 2 as `dry_run_failed` |
 
 Warnings (shown in `facts.warnings` of the dry run, never a refusal): `model_free_unpinned` (no

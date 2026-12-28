@@ -59,6 +59,8 @@ CONTAINER_PREFIXES = (
 )
 # Host folders that are only refused as the folder itself (their subfolders are fine).
 BROAD_FOLDERS = ("/var", "/srv", "/mnt", "/media", "/opt", "/data", "/home", "/Users", "/tmp")
+# The folders that hold the home folders: refused as themselves for every mount.
+HOME_PARENTS = ("/home", "/Users")
 # Below any folder of a path (any user, any home folder), for every mount role and mode.
 CREDENTIAL_DIRS = (
     ".ssh",
@@ -307,16 +309,19 @@ def _components_match(parts: list[str], needle: tuple[str, ...]) -> bool:
     return any(tuple(parts[i : i + n]) == needle for i in range(len(parts) - n + 1))
 
 
-def _mount_reason(path: str, home: str | None) -> str | None:
-    """Why one spelling of a path (written or real) is never mounted, or None."""
+def _mount_reason(path: str, home: str | None, system_folders: bool = True) -> str | None:
+    """Why one spelling of a path (written or real) is never mounted, or None. Without
+    `system_folders` the system, container and broad-folder tests are skipped (the root, the home
+    folders and the credential folders are still refused)."""
     if path == "/" or (home and path == home):
         return "the folder is the root or the home folder itself"
-    for root in (*CONTAINER_PREFIXES, "/var/run"):
-        if _under(path, root):
-            return f"{root} is a system or container folder"
+    if system_folders:
+        for root in (*CONTAINER_PREFIXES, "/var/run"):
+            if _under(path, root):
+                return f"{root} is a system or container folder"
     if re.fullmatch(r"/(home|Users)/[^/]+", path):
         return "the folder is a home folder itself"
-    if path in BROAD_FOLDERS:
+    if path in (BROAD_FOLDERS if system_folders else HOME_PARENTS):
         return f"{path} is too broad: use a folder below it"
     parts = [p for p in path.split("/") if p]
     for hidden in CREDENTIAL_DIRS:
@@ -325,7 +330,7 @@ def _mount_reason(path: str, home: str | None) -> str | None:
     return None
 
 
-def mount_problem(path: str, must_exist: bool = True) -> str | None:
+def mount_problem(path: str, must_exist: bool = True, system_folders: bool = True) -> str | None:
     """Why this host folder must not be mounted (a message), else None.
 
     Judged as written and by its REAL path (links resolved): refuses `/`, the home folder of this
@@ -333,7 +338,12 @@ def mount_problem(path: str, must_exist: bool = True) -> str | None:
     few broad folders as themselves, and a credential folder (`.ssh`, `.aws`, ...) anywhere in
     the path, under any user's home or not. Same rule as the nim-tune skill's. With `must_exist`
     the folder must exist and be a directory. A non-empty read-write folder is not refused: the
-    default cache is shared by design."""
+    default cache is shared by design.
+
+    `system_folders=False` is for the cache folder of a catalog run, which has a fixed place in the
+    container and shadows nothing: the system, container and broad-folder tests are skipped, so
+    the default cache folder renders for root (HOME=/root) and `/data` may be the cache. The root,
+    the folders that hold home folders, the home folders and the credential folders stay refused."""
     text = str(path)
     if text.startswith("~/") or text == "~":
         text = os.path.expanduser(text)
@@ -343,7 +353,7 @@ def mount_problem(path: str, must_exist: bool = True) -> str | None:
     real = os.path.realpath(written)
     home = os.path.realpath(os.path.expanduser("~"))
     for spelling in dict.fromkeys((written, real)):
-        reason = _mount_reason(spelling, home)
+        reason = _mount_reason(spelling, home, system_folders)
         if reason:
             return reason
     if must_exist and not os.path.isdir(real):
