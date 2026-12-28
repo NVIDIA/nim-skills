@@ -552,10 +552,29 @@ def image_of(c: dict[str, Any], base: Any = None) -> str | None:
 
 
 def is_model_free(c: dict[str, Any], base: Any = None) -> bool:
-    """Whether the campaign tunes a model-free NIM: `model_free` when set, else the image rule."""
-    if isinstance(c.get("model_free"), bool):
-        return c["model_free"]
-    return ts.is_model_free_image(image_of(c, base))
+    """Whether the campaign tunes a model-free NIM: the image rule, or `model_free: true` for an
+    image the rule does not recognise. `model_free: false` never turns the image rule off (the
+    review refuses it), so one flag cannot skip every model-free check."""
+    return ts.is_model_free_campaign(image_of(c, base), c.get("model_free"))
+
+
+def model_conflict(model: object, source: object) -> dict[str, str] | None:
+    """The contract error when a campaign's `model` is not the NIM_MODEL_PATH it runs, else None.
+
+    A recommendation names `model` and carries the environment of the measured NIM, so for a
+    model-free NIM both must be the same source. A campaign with no `model` only measures (the
+    result writer asks for it), and a NIM with no known source has nothing to compare. Neither
+    value is echoed: a source can look like a credential.
+    """
+    if source is None or not isinstance(model, str) or model == str(source):
+        return None
+    return err(
+        "model_source_mismatch",
+        "the campaign's model is not the NIM_MODEL_PATH the NIM runs: a model-free result names "
+        "the exact source",
+        "Set model to the exact NIM_MODEL_PATH (the hand-off's model_source). Another model is a "
+        "separate study (references/model-free.md).",
+    )
 
 
 def shared_env(c: dict[str, Any], base: Any = None) -> dict[str, str | None] | None:
@@ -584,11 +603,12 @@ def model_free_review(
     """What the contract of a model-free campaign says about this file.
 
     Returns {"errors", "warnings", "facts"}; `facts` is None unless `planning` and model-free.
-    The file alone decides the errors (the source, the pin, the served name, the arguments and
-    variables, the model folder); `base` (the Kubernetes base NIMService) adds what only it shows.
-    With `planning` the checks of a plan are added: the shared model cache and the warnings.
-    A campaign that is not model-free, and sets no docker.model_dir, is not looked at, so old
-    campaigns run unchanged.
+    The file alone decides the errors (the source and the campaign's `model`, the pin, the served
+    name, the arguments and variables, the model folder); `base` (the Kubernetes base NIMService)
+    adds what only it shows. With `planning` the checks of a plan are added: the shared model
+    cache and the warnings. A campaign that is not model-free, and sets no docker.model_dir, is
+    not looked at, so old campaigns run unchanged. `"model_free": false` on a model-free image is
+    an error (`bad_input`) and every check still runs.
     """
     d = c.get("docker") if isinstance(c.get("docker"), dict) else {}
     docker = c.get("target") == "docker"
@@ -610,6 +630,16 @@ def model_free_review(
     image, env = image_of(c, base), shared_env(c, base)
     cands = [x for x in (c.get("candidates") or []) if isinstance(x, dict)]
     model = (c.get("workload") or {}).get("model")
+    if c.get("model_free") is False and ts.is_model_free_image(image):
+        # the flag may add the checks for an image the rule does not recognise, never remove
+        # them from one it does: every check below still runs on this campaign
+        bad(
+            "bad_input",
+            '"model_free": false is refused for a model-free image: it would skip the source, '
+            "argument and env checks",
+            "Leave model_free out of the campaign (the image repository decides), or use the "
+            "catalog image of a model.",
+        )
     if ts.image_backend(image) == "sglang":
         bad(
             "backend_unsupported",
@@ -657,6 +687,10 @@ def model_free_review(
                 "Keep NIM_MODEL_PATH in the shared environment only. A candidate changes one "
                 "engine setting; another model is a separate study.",
             )
+    # the result names `model` and carries this environment: they must be the same source
+    conflict = model_conflict(c.get("model"), source)
+    if conflict:
+        errors.append(conflict)
     if model_dir is not None:
         shape, why = ts.classify_source(model_dir)
         reason = ts.mount_problem(model_dir, local=False, must_exist=False) if shape else None

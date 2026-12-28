@@ -10,7 +10,8 @@ path or a folder mounted from the host. The campaign names that source, a profil
 the parallel layout, a shared model cache and the engine arguments, so every one of them is checked
 here, without a network, a GPU or Docker:
 
-  - the model-source grammar (`classify_source`) and the image class (`is_model_free_image`);
+  - the model-source grammar (`classify_source`) and the image class (`is_model_free_image`, with
+    the campaign flag in `is_model_free_campaign`);
   - the mount rules for the host folders a candidate can read (`mount_problem`,
     `check_model_folder`);
   - the refusal tables for engine arguments and environment names (`arg_refusal`, `env_refusal`);
@@ -47,6 +48,16 @@ def image_leaf(image: object) -> str:
 def is_model_free_image(image: object) -> bool:
     """True when the image's repository name is a model-free NIM; None and others are False."""
     return bool(MODEL_FREE_LEAF.fullmatch(image_leaf(image)))
+
+
+def is_model_free_campaign(image: object, flag: object = None) -> bool:
+    """True when a campaign tunes a model-free NIM: the image rule says so, or `flag` is true.
+
+    The rule decides for an image it recognises: `model_free: false` never turns it off (that
+    would skip every model-free check). The flag only adds an image the rule does not recognise,
+    such as a mirror with another name. Only a real `true` counts.
+    """
+    return is_model_free_image(image) or flag is True
 
 
 def image_backend(image: object) -> str | None:

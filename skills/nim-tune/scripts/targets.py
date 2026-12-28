@@ -1360,9 +1360,9 @@ class DockerTarget:
         self.check_model_mounts()
 
     def model_free(self) -> bool:
-        """Whether the campaign tunes a model-free NIM (its own flag, else the image rule)."""
-        flag = self.c.get("model_free")
-        return flag if isinstance(flag, bool) else ts.is_model_free_image(self.d.get("image"))
+        """Whether the campaign tunes a model-free NIM: the image rule, or `model_free: true` for
+        an image the rule does not recognise (`false` never turns the rule off)."""
+        return ts.is_model_free_campaign(self.d.get("image"), self.c.get("model_free"))
 
     def check_model_mounts(self) -> None:
         """Check the host folders a model-free run mounts: the cache and the model folder.
