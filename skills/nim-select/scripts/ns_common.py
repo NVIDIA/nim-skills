@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import re
@@ -124,6 +125,54 @@ def load_json_file(path: Path, code: str = "bad_input") -> Any:
         ) from exc
 
 
+def macos_acl_shared(folder: Path, uid: int) -> bool:
+    """Does a macOS ACL let a group or another user change entries in this folder?
+    Read the ACL without following a symlink. Compare user IDs, never display names."""
+    import ctypes as c
+
+    # Darwin sys/acl.h: ACL_ADD_FILE is also ACL_WRITE_DATA.
+    extended, allow = 0x100, 1
+    first_entry, next_entry = 0, -1
+    changes = (1 << 2) | (1 << 5) | (1 << 6)  # add_file, add_subdirectory, delete_child
+    lib = c.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    lib.acl_get_link_np.restype = lib.acl_get_qualifier.restype = c.c_void_p
+    acl = c.c_void_p(lib.acl_get_link_np(os.fsencode(folder), extended))
+    if not acl:
+        # Darwin also reports ENOENT for an existing folder with no extended ACL.
+        if c.get_errno() == errno.ENOENT and stat.S_ISDIR(folder.lstat().st_mode):
+            return False
+        raise OSError
+    try:
+        entry, tag, mask = c.c_void_p(), c.c_int(), c.c_uint64()
+        which = first_entry
+        while lib.acl_get_entry(acl, which, c.byref(entry)) == 0:
+            which = next_entry
+            if lib.acl_get_tag_type(entry, c.byref(tag)):
+                raise OSError
+            if tag.value != allow:
+                continue
+            if lib.acl_get_permset_mask_np(entry, c.byref(mask)):
+                raise OSError
+            if not mask.value & changes:
+                continue
+            principal = c.c_void_p(lib.acl_get_qualifier(entry))
+            if not principal:
+                raise OSError
+            try:
+                who, kind = c.c_uint(), c.c_int()
+                if lib.mbr_uuid_to_id(principal, c.byref(who), c.byref(kind)):
+                    raise OSError
+                if kind.value != 0 or who.value not in (uid, 0):  # ID_TYPE_UID is 0
+                    return True
+            finally:
+                lib.acl_free(principal)
+        if c.get_errno() != errno.EINVAL:  # no more entries
+            raise OSError
+        return False
+    finally:
+        lib.acl_free(acl)
+
+
 def check_private(folder: Path) -> Path:
     """Raise ScriptError out_not_private when another user could replace a file written in
     `folder`: the folder, or one above it, belongs to another user (root aside), or a group or
@@ -136,8 +185,8 @@ def check_private(folder: Path) -> Path:
     is sent to a folder of its own instead. Each folder is read as it is (lstat), never through a
     symlink: one that is no folder now changed after `resolve` (another user can swap a folder of
     theirs for a symlink to a folder of the user's) and is refused. So once the check passes, no
-    other user can rename or replace a folder on the way, as far as the owners and the mode bits
-    show (an ACL of another kind, as on macOS, is not read). Return the folder checked, its
+    other user can rename or replace a folder on the way, as far as the owners, the mode bits
+    and, on macOS, the extended ACLs show. Return the folder checked, its
     symlinks resolved, to write in: a symlink on the way could change after the check. No check
     on a system without POSIX owners."""
     resolved = folder.resolve()
@@ -165,6 +214,13 @@ def check_private(folder: Path) -> Path:
                     "they can write in it, or pass --out a file in a folder only the user can "
                     "write"
                 )
+        elif sys.platform == "darwin":
+            try:
+                if not macos_acl_shared(part, uid):
+                    continue
+                problem = "has a macOS ACL that lets other users change its contents"
+            except (OSError, ImportError, AttributeError):
+                problem = "could not be checked for a macOS ACL"
         else:
             continue
         raise ScriptError(
