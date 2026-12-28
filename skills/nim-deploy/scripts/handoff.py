@@ -231,9 +231,11 @@ def check_select(path: str, data: dict[str, Any]) -> None:
     if not isinstance(environment, dict) or environment.get("target") not in ("host", "k8s"):
         problems.append("environment_summary.target must be host or k8s")
     require(path, problems, SELECT_FIX)
-    mode = (
-        nd_contract.normalize_mode(handoff.get("profile_mode")) if isinstance(handoff, dict) else None
-    )
+    # `args` and `automatic` mean that no profile is pinned, and only a model-free hand-off may say
+    # so. Any other file is hostile input: its mode decides whether validate keeps asking for the
+    # model_profile (`pin_required`), so it must hold a profile and stay `pinned`.
+    model_free = isinstance(handoff, dict) and handoff.get("model_free") is True
+    mode = nd_contract.normalize_mode(handoff.get("profile_mode")) if model_free else None
     if not isinstance(handoff, dict) or not (
         handoff.get("model_profile") or mode in ("args", "automatic")
     ):
@@ -242,6 +244,11 @@ def check_select(path: str, data: dict[str, Any]) -> None:
             f"{path} has no recommended profile (no handoff.model_profile)",
             "Stop and ask the user: finish nim-select (the user confirms a profile) first",
             nd.EXIT_PRECONDITION,
+        )
+    if not model_free and nd_contract.normalize_mode(handoff.get("profile_mode")) != "pinned":
+        problems.append(
+            f"handoff.profile_mode {handoff.get('profile_mode')!r} is only for a model-free "
+            "hand-off: this one pins its profile by handoff.model_profile"
         )
     keys = [("image", str), ("gpu_count", int)]
     if handoff.get("model_profile") or mode == "pinned":
@@ -252,7 +259,7 @@ def check_select(path: str, data: dict[str, Any]) -> None:
     ids = handoff.get("gpu_ids")
     if ids is not None and not (isinstance(ids, list) and all(isinstance(i, int) for i in ids)):
         problems.append("handoff.gpu_ids must be a list of GPU indices or null")
-    if handoff.get("model_free") is True:
+    if model_free:
         problems += model_free_problems(handoff)
     require(path, problems, SELECT_FIX)
 

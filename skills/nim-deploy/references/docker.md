@@ -55,6 +55,11 @@ model-free image also needs `model_path` and `gpus`. Values the user did not giv
   `NIM_BACKEND_PORT` (default 8001) and is not exposed.
 - The model cache `/opt/nim/.cache` must be writable by group 0, so the container runs as
   `-u $(id -u):0`. A root-owned cache folder gives permission errors at download time.
+- The render refuses a `cache_dir` that is `/`, a home folder, `/home`, `/Users` or a credential
+  folder (`~/.ssh`, `~/.aws`, `~/.kube`, ...) in every run. A model-free run also refuses system and
+  container folders (`/etc`, `/usr`, `/root`, ...) and broad folders (`/data`, `/mnt`, `/tmp`, ...)
+  as its cache, as it does for a model folder. A catalog run is not held to those two lists: its
+  default `~/.cache/nim` renders when HOME is `/root`.
 - `NGC_API_KEY` is passed by NAME only (`-e NGC_API_KEY`); the value stays in the user's shell. A
   key is optional for eligible public-catalog images and required for production-branch images
   (tag suffix `-pb<version>`) and releases before 2.0.10. A model-free `hf://` or local start needs

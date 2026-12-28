@@ -57,6 +57,7 @@ PIN_FLAGS = {
     "--pipeline-parallel-size": "pp",
     "-pp": "pp",
 }
+PIN_ENV = {"tp": "NIM_TENSOR_PARALLEL_SIZE", "pp": "NIM_PIPELINE_PARALLEL_SIZE"}
 DOCUMENTED_ARGS = frozenset(
     {
         "--tensor-parallel-size",
@@ -315,7 +316,7 @@ def pin_from_args(args: list[str]) -> dict[str, int]:
 
 def pin_from_env(env: dict[str, Any] | None) -> dict[str, int]:
     found: dict[str, int] = {}
-    for key, name in (("tp", "NIM_TENSOR_PARALLEL_SIZE"), ("pp", "NIM_PIPELINE_PARALLEL_SIZE")):
+    for key, name in PIN_ENV.items():
         raw = str((env or {}).get(name, ""))
         if raw:
             found[key] = int(raw) if raw.isdigit() else 0
@@ -373,7 +374,8 @@ class Pin:
 def engine_pin(inputs: dict[str, Any]) -> Pin:
     """The effective pin of a run, first match: (1) `model_profile` set; (2) tp and pp from
     `extra_args` (last wins) or env NIM_TENSOR_PARALLEL_SIZE and NIM_PIPELINE_PARALLEL_SIZE
-    (arguments win over env); (3) nothing: implicit single GPU when exactly one GPU is named."""
+    (arguments win over env; `pin_issues` refuses an env value that disagrees); (3) nothing:
+    implicit single GPU when exactly one GPU is named."""
     from nd_render import parse_extra_args
 
     profile = str(inputs.get("model_profile") or "") or None
@@ -405,6 +407,11 @@ MISMATCH_FIX = (
     "gpus=N); a profile name and an explicit tensor parallel argument must agree: the argument "
     "would win and run another profile"
 )
+SOURCES_FIX = (
+    "Set the parallel size once: --tensor-parallel-size (or --pipeline-parallel-size) in "
+    "extra_args, or the env NIM_TENSOR_PARALLEL_SIZE (or NIM_PIPELINE_PARALLEL_SIZE), not both "
+    "with different values. The argument would win over the env"
+)
 UNSUPPORTED_FIX = (
     "The generated profiles cover tensor parallel 1, 2, 4 and 8 and pipeline parallel 1: use a "
     "supported size and set gpus to match"
@@ -416,13 +423,32 @@ NOT_PINNED_FIX = (
 )
 
 
+def _size_text(size: int) -> str:
+    return str(size) if size else "0 or not a whole number"
+
+
+def source_disagreements(from_args: dict[str, int], from_env: dict[str, int]) -> list[Problem]:
+    """A parallel size that `extra_args` and the env name with different values. The summary shows
+    the argument (it wins over env), so the env value would be a surprise: this is refused."""
+    found: list[Problem] = []
+    for key, shown in (("tp", "tensor"), ("pp", "pipeline")):
+        if key in from_args and key in from_env and from_args[key] != from_env[key]:
+            msg = (
+                f"{shown} parallel size: extra_args say {_size_text(from_args[key])}, "
+                f"env {PIN_ENV[key]} says {_size_text(from_env[key])}"
+            )
+            found.append(("parallel_size_mismatch", msg, SOURCES_FIX))
+    return found
+
+
 def pin_issues(
     inputs: dict[str, Any], gpus: int | None, recorded_mode: str | None
 ) -> list[Problem]:
     """The pin checks of a model-free run (nim-deploy truth table, section 2.3 of the contract).
 
     `gpus` is the number of GPUs the run names (None for `all` or unknown); `recorded_mode` is the
-    mode the hand-off recorded (None without a hand-off)."""
+    mode the hand-off recorded (None without a hand-off). An argument and an env variable that
+    name different parallel sizes are reported first, whatever the profile or the mode."""
     from nd_render import parse_extra_args
 
     profile = str(inputs.get("model_profile") or "")
@@ -432,11 +458,11 @@ def pin_issues(
         args = []
     env = inputs.get("env") if isinstance(inputs.get("env"), dict) else {}
     from_args, from_env = pin_from_args(args), pin_from_env(env)
-    problems: list[Problem] = []
+    problems: list[Problem] = source_disagreements(from_args, from_env)
     if profile:
         parsed = parse_profile_name(profile)
         if parsed is None:
-            return []  # a 64-hex id or another shape: the size checks are skipped
+            return problems  # a 64-hex id or another shape: the size checks are skipped
         name_tp, name_pp, _ = parsed
         tp = from_args.get("tp", from_env.get("tp", name_tp))
         pp = from_args.get("pp", from_env.get("pp", name_pp))
@@ -448,7 +474,7 @@ def pin_issues(
                 problems.append(("parallel_size_mismatch", msg, MISMATCH_FIX))
     else:
         if recorded_mode == "automatic":
-            return []
+            return problems
         tp, pp = from_args.get("tp", from_env.get("tp")), from_args.get("pp", from_env.get("pp"))
         if tp is None and pp is None:
             if gpus == 1:

@@ -306,7 +306,10 @@ def render_text(inputs: dict[str, Any]) -> str:
     nd_contract.check_inputs(inputs, "docker")  # model-free runs only: source, arguments, env
     cache_path = str(inputs.get("cache_dir", "~/.cache/nim"))
     cache = _cache_expression(cache_path)
-    problem = modelsource.mount_problem(cache_path, must_exist=False)
+    # A catalog run keeps its old freedom (HOME may be /root, the cache may be /data): only a
+    # model-free run also refuses system, container and broad folders for its cache. The root, the
+    # home folders and the credential folders are refused for every run.
+    problem = modelsource.mount_problem(cache_path, must_exist=False, system_folders=model_free)
     if problem:
         raise RenderError(f"cache_dir {cache_path!r} cannot be mounted: {problem}")
     keys = nd_contract.required_keys(inputs)

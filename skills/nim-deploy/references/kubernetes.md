@@ -57,7 +57,8 @@ Two objects in `nimservice.yaml`:
 - A model-free run (`references/model-free.md`): `NIM_MODEL_PATH`, `NIM_SERVED_MODEL_NAME` and
   `NIM_MODEL_PROFILE` (the generated profile name) are env; `NIM_MAX_MODEL_LEN` is env too when it comes from a select file (so a tune
   candidate that replaces `spec.args` does not drop it); a `--max-model-len` you set in `extra_args` stays an argument. In mode `args` (SGLang) the pin is env
-  `NIM_TENSOR_PARALLEL_SIZE` and `NIM_PIPELINE_PARALLEL_SIZE`. The startup probe
+  `NIM_TENSOR_PARALLEL_SIZE` and `NIM_PIPELINE_PARALLEL_SIZE`; a size you set in `extra_args` is
+  rendered as that env, and an env value that disagrees with it is refused (`parallel_size_mismatch`). The startup probe
   `failureThreshold` is `startup_timeout_min` (default 60) x 6 unless `startup_failure_threshold`
   is set. The spec carries `userID: 1000` and `groupID: 0` for the cache the NIM writes (the server
   dry run in `validate.py` checks the fields on your cluster). A local folder is refused; there is
