@@ -39,9 +39,10 @@ create the Secrets in the approved namespace and use only those Secret names in 
 
 Never type credential values into commands or chat. They can leak through shell history, process
 arguments, or logs. Keep values out of handoff JSON, rendered scripts and YAML, run state,
-approval records, and port-forward commands. Restrict access to run folders and redact secrets
-before sharing logs or summaries. If a value may have leaked, advise the credential owner to
-revoke or rotate it and remove any exposed copies.
+approval records, and port-forward commands. Recommend limiting access to run folders. Ask
+the user for approval before changing permissions. Redact secrets before sharing logs or
+summaries. If a value may have leaked, advise the credential owner to revoke or rotate it
+and remove any exposed copies.
 
 ## Rules
 | case | result |
