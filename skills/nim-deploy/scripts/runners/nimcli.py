@@ -11,6 +11,9 @@ It implements the runner contract in runners/__init__.py. Facts about the nim CL
 - `nim run` force-removes any container named `nim-<leaf>` before it starts (leaf: the last path
   segment of the model, lowercased, tag and registry host dropped, nim/ cnd/ public/
   cnd-enterprise/ prefixes stripped), so validate refuses when that name belongs to something else.
+- `nim run -p PORT` publishes on every address and the script passes no user, restart policy, weights
+  mount or engine variable, so a NeMo Retriever, BioNeMo or told-`other` NIM (an API with no
+  authentication that needs them) is refused here: `families.runner_refusal`.
 - stdin comes from /dev/null so nim never waits on a prompt.
 """
 
@@ -26,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import families
 import nd_common as nd
 from nd_common import RenderError, whole_number
 
@@ -199,7 +203,19 @@ def _env_pairs(inputs: dict[str, Any]) -> list[str]:
     return result
 
 
+def refuse_family(inputs: dict[str, Any]) -> None:
+    """The second guard of `nimdeploy.py new`: this runner cannot start a NeMo Retriever, BioNeMo
+    or told-`other` NIM (`families.runner_refusal`), also not after a `set` changed the runner or the
+    family. Checked first, so that the reason is the family and not an input of another runner."""
+    family, how = families.detect(inputs)
+    found = families.runner_refusal(family, "nimcli", how)
+    if found:
+        code, message, fix = found
+        raise nd.ModelInputError(code, message, fix)
+
+
 def render_text(inputs: dict[str, Any]) -> str:
+    refuse_family(inputs)
     model = str(inputs.get("model") or "")
     if not _MODEL.fullmatch(model) or not model_leaf(model):
         raise RenderError("model must be a model name or image reference without spaces")

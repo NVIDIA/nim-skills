@@ -11,11 +11,15 @@ below are examples seen on NGC on 2026-12-07: run `nim-select resolve` before re
 this order, from: the user (`set RUN family=...`), the select file, the image label
 `com.nvidia.nim.type` (`embedding`, `ranking`, `bionemo`, `vlm`; a vision-language image says `llm`,
 so a label never overrides a vision-language name), the image name (markers such as `embed`,
-`rerank`, `openfold`, `boltz`, `-vl`), else `llm`. The approval summary prints the family and its
-source. When the source is `default`, say: "Family not detected from the name; tell me if it reads
-images, or is an embedding, reranking or BioNeMo NIM." A vision-language NIM often has a chat name
-(`gemma-4`, `qwen3.5`): when its model card says it reads images, set `family=vlm`. A model-free
-image is `llm` or `vlm` only, never named by its labels.
+`rerank`, `openfold`, `boltz`, `-vl`; a `model` such as `nvcr.io/nim/nvidia/nemotron-embed:2.5` is
+read the same way, without its registry and tag), else `llm`. A select file whose `family_source`
+is `default` only says that nim-select found no marker: it is kept as information and is not the
+family of the run, so the image label and name still decide. A family that nim-select was told
+(`user`) or found (`name`, `backend`, `checkpoint`) is used. The approval summary prints the
+family and its source. When the source is `default`, say: "Family not detected from the name; tell
+me if it reads images, or is an embedding, reranking or BioNeMo NIM." A vision-language NIM often
+has a chat name (`gemma-4`, `qwen3.5`): when its model card says it reads images, set
+`family=vlm`. A model-free image is `llm` or `vlm` only, never named by its labels.
 
 | family | API | ready | smoke | credentials | `-u` | cache in the container | published on |
 |---|---|---|---|---|---|---|---|
@@ -149,6 +153,16 @@ the `/model` mount that path does not render. Docker is the verified path. `othe
 when the family came from the user, the select file or a label; a guess from the name gives a
 warning. Say what is missing: a `/model` mount and the NIM's own manifest.
 
+## The nim CLI runner
+The script of `runner=nimcli` is `nim run MODEL -p PORT --gpus G -d`, with `--profile` or `-e` only when
+set. It has no bind address, `-u`, `--shm-size`, `--restart`, weights mount or `NIM_ENGINE_*` variable,
+and `-p PORT` publishes on every interface. These APIs have no authentication, so `nimdeploy.py new`
+refuses this runner for an embedding, reranking, BioNeMo or told-`other` NIM
+(`family_runner_unsupported`), and the renderer refuses it again after a `set`. Use the docker runner,
+or say `family=llm` (or `vlm`) if the family was guessed wrongly. A vision-language NIM, or an `other`
+NIM guessed from its name, is not refused: its summary says "every interface", ignores `bind_address`
+as the script does, and says that the runner passes no `-u`, `--shm-size` or `--restart`.
+
 ## The approval summary
 `family_spec` shows the family and its source, the protocol, the served model (or "NIM default (not
 pinned)"), the user flag, the mounts, the credentials by name and which one the script passes, the
@@ -161,11 +175,12 @@ a weights folder. Published on 127.0.0.1 only. Smoke: POST /v1/embeddings with i
 first start can take up to 30 minutes."
 
 ## Endpoint keys
-Every run gets `family`, `family_source`, `profile_mode`, `verified`, `gpus`, `api`, `request_path`,
+`nimdeploy.py record` writes these keys into `endpoint.json`, next to the base keys: every run gets
+`family`, `family_source`, `profile_mode`, `verified`, `gpus`, `api`, `request_path`,
 `health_path`, `smoke_level`, `smoke_checks`, `startup_seconds`, `nim_name`, `modalities` and
 `runtime_env` (five allowlisted names with their values); an embedding NIM also `dimension` and
 `input_type_required`. `model` is the served id that answered, or the short name for BioNeMo and
-`other`. `verified` is false after a `health_only` smoke.
+`other`. `verified` is false after a `health_only` smoke, and `smoke_level` says `health_only`.
 
 ## Tuning
 nim-tune tunes vLLM-backed text LLM NIMs only. An embedding, reranking, BioNeMo or vision-language

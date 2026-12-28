@@ -27,6 +27,7 @@ from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import approvals as ap
+import endpoint_extras
 import families
 import handoff as ho
 import nd_common as nd
@@ -224,11 +225,15 @@ def apply_defaults(state: dict[str, Any]) -> None:
 
 def refuse_unsupported_family(state: dict[str, Any]) -> None:
     """Helm and the NIM Operator are not supported for a NeMo Retriever, BioNeMo or told-`other` NIM
-    (`families.refusal`): say so before the run asks for the inputs of that target. The renderer
-    keeps the same check as its second guard. Nothing is saved when this refuses."""
+    (`families.refusal`), and the nim CLI runner cannot start one either, because it passes none of
+    the start flags of the family and publishes on every interface (`families.runner_refusal`): say
+    so before the run asks for the inputs of that target. The renderers keep the same checks as
+    their second guard. Nothing is saved when this refuses."""
     inputs = nd.run_inputs(state)
     family, how = families.detect(inputs)
     found = families.refusal(family, state["target"], how)
+    if not found and state["target"] == "docker":
+        found = families.runner_refusal(family, runners.name_of(state), how)
     if found:
         code, message, fix = found
         refuse(state["state"], code, message, fix)
@@ -581,7 +586,8 @@ def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]
     """Collect endpoint.json data after a passed ready and smoke check.
 
     It holds only what the checks proved (the URL that answered and the served model that
-    replied) plus where it came from. No key: nim-deploy never sets an endpoint key.
+    replied) plus where it came from, and the family keys of `endpoint_extras` (`verified` is false
+    after a `health_only` smoke). No key: nim-deploy never sets an endpoint key.
     Returns (data, "") or (None, why the handoff is unavailable)."""
     history = state.get("history") or [{}]
     came_from = state["state"] if state["state"] != "record" else history[-1].get("from")
@@ -621,6 +627,10 @@ def endpoint_handoff(state: dict[str, Any]) -> tuple[dict[str, Any] | None, str]
         ),
         "recorded_at": nd.utc_now().isoformat(),
     }
+    try:
+        data.update(endpoint_extras.fields_for(state))
+    except ValueError as exc:  # an input that no renderer accepts: the run is still recorded, without the file
+        return None, f"the family keys of this run could not be read: {nd.clip(exc, 120)}"
     return data, ""
 
 

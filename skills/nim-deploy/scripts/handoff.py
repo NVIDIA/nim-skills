@@ -570,23 +570,27 @@ def map_select(plan: Plan, select: HandoffFile, runner: str, user: dict[str, Any
 
 
 def map_family(plan: Plan, handoff: dict[str, Any]) -> None:
-    """The family keys of EVERY hand-off: `family` (source `select`, never a stored default; a
-    value outside the six becomes `other` with a warning), where it came from, the NIM's own name,
-    the model and precision a native retriever serves (the file is hostile input: each value must
-    match its grammar), and the End of Support and pull notes of a catalog NIM. A select file
-    without these keys (an old one) maps nothing."""
+    """The family keys of EVERY hand-off: `family` (source `select`, never a stored default: a
+    family whose `family_source` is `default` means that nim-select matched no marker and said
+    `llm`, which is no evidence, so it is recorded with the source only and the image label and
+    name still decide; a value outside the six becomes `other` with a warning), where it came
+    from, the NIM's own name, the model and precision a native retriever serves (the file is
+    hostile input: each value must match its grammar), and the End of Support and pull notes of a
+    catalog NIM. A select file without these keys (an old one) maps nothing."""
     value = handoff.get("family")
     if isinstance(value, str) and value:
-        if value in nd_contract.FAMILIES:
-            plan.put("family", value, "select")
-        else:
-            plan.put("family", "other", "select")
-            plan.record["warnings"].append(
-                "the select file names a NIM family this skill does not know: it is treated as "
-                "'other' (health route only; set family=... to change it)"
-            )
-        if isinstance(handoff.get("family_source"), str):
-            plan.record["family_source"] = handoff["family_source"][:20]
+        source = handoff.get("family_source")
+        if isinstance(source, str):
+            plan.record["family_source"] = source[:20]
+        # a defaulted family is information only (the source above): families.detect reads the label
+        if not (isinstance(source, str) and source.strip().lower() == "default"):
+            stored = value if value in nd_contract.FAMILIES else "other"
+            plan.put("family", stored, "select")
+            if stored != value:
+                plan.record["warnings"].append(
+                    "the select file names a NIM family this skill does not know: it is treated as "
+                    "'other' (health route only; set family=... to change it)"
+                )
     for key, pattern in (
         ("nim_name", NIM_NAME), ("engine_model_name", families.ENGINE_VALUE), ("precision", families.ENGINE_VALUE),
     ):

@@ -537,6 +537,11 @@ USER_TEXT = {
 PUBLIC_PAGE_WARNING = "taken from the NIM's public page, not run by the skill authors"
 
 
+def not_passed(runner: str, flag: str) -> str:
+    """What the summary says for a start flag that the runner of the run does not pass."""
+    return f"not set by this run ({families.runner_label(runner)} passes no {flag})"
+
+
 def restart_summary(state: dict[str, Any], inputs: dict[str, Any], plan: Any, row: dict[str, Any]) -> str:
     """The restart policy of the run. On Docker it comes from the function that renders the
     script (a model-free run has its own default), so it equals the script's `--restart`."""
@@ -557,11 +562,15 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     summary = family_summary(state)
     family, how = families.detect(inputs)
     row = families.spec(family, inputs)
-    plan = families.docker_plan(inputs) if state["target"] == "docker" else None
+    # only the docker runner renders the family plan; the nim CLI runner ("bare") passes none of the
+    # start flags and publishes on every address, whatever bind_address says
+    runner = runners.name_of(state) if state["target"] == "docker" else ""
+    bare = bool(runner) and runner != families.PLAN_RUNNER
+    plan = families.docker_plan(inputs) if runner == families.PLAN_RUNNER else None
     port = inputs.get("port") or inputs.get("container_port") or 8000
     bind = plan["bind"] if plan else None
     legacy = state["target"] == "docker" and not plan  # a catalog VLM or model-free run: the script's own start
-    if legacy:
+    if legacy and not bare:
         try:
             bind = families.legacy_bind(inputs)  # None: every interface, unless the user set bind_address
         except ValueError:  # RenderError: the render step refuses this input before approval
@@ -588,6 +597,10 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     warnings = list(plan["warnings"]) if plan else []
     if legacy and bind != "127.0.0.1":
         warnings.append("published on every interface: this API has no authentication")
+    if bare:
+        warnings.append(families.runner_note(runner))
+        if str(inputs.get("bind_address") or "").strip():
+            warnings.append(f"bind_address is ignored by {families.runner_label(runner)}: nim run publishes on every address")
     if plan:
         warnings += families.cache_warnings(inputs, plan)
         if folder and row["profile"] == "none":
@@ -617,6 +630,11 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
     startup = {"timeout_min": minutes, "source": source, "text": f"up to {minutes} minutes" if minutes else "900 s"}
     if row.get("row") == "openfold/openfold2":
         startup["note"] = "provisional: the first start was not measured on an idle GPU"
+    user = USER_TEXT[plan["user"] if plan else row["user"]]
+    shm = plan["shm"] if plan else row["shm"]
+    restart = restart_summary(state, inputs, plan, row)
+    if bare:  # the script of the runner has none of these flags
+        user, shm, restart = (not_passed(runner, flag) for flag in ("-u", "--shm-size", "--restart"))
     return {
         "family": family,
         "family_source": summary["source"],
@@ -628,16 +646,16 @@ def family_spec(state: dict[str, Any]) -> dict[str, Any]:
         "smoke": {"request": smoke_note, "level_expected": row["level_expected"]},
         "model": model,
         "profile": "none to pin: this NIM chooses its own build" if row["profile"] == "none" else row["profile"],
-        "user": USER_TEXT[plan["user"]] if plan else USER_TEXT[row["user"]],
+        "user": user,
         "cache": f"{mounts_summary(state)[0].get('host_path', '')} -> {mounts_summary(state)[0]['container']}"
         if plan and mounts_summary(state) else None,
         "mounts": mounts_summary(state),
         "credentials": credentials,
         "startup": startup,
         "target": row["target"],
-        "shm": plan["shm"] if plan else row["shm"],
+        "shm": shm,
         "ulimits": plan["ulimits"] if plan else [],
-        "restart": restart_summary(state, inputs, plan, row),
+        "restart": restart,
         "publish": publish,
         "weights_source": weights,
         "verified": row["verified"],

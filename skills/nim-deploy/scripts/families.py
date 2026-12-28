@@ -10,6 +10,7 @@ One module holds every family fact, so no other script hard-codes one:
   protocol(inputs)      native-v1 or triton, for a retriever
   spec(family, inputs)  the row of the table: ready route, keys, user, mounts, budgets, refusals
   docker_plan(inputs)   what the docker script changes for a NeMo Retriever, BioNeMo or other NIM
+  refusal / runner_refusal  where a family is refused: Helm and the Operator, the nim CLI runner
   smoke_steps / judge   the documented request of each family and the rule that decides it
   check_request_file    a request file given by the user, read once and checked
 
@@ -141,7 +142,8 @@ def normalize(value: Any) -> str:
 def detect(inputs: dict[str, Any]) -> tuple[str, str]:
     """(family, how): the input `family` (`input`), else a model-free image (always `llm`,
     `default`: its name and labels say nothing), else the image label (`label`), else the image
-    repository, then the served id in `model` (`name`), else `llm` (`default`)."""
+    repository, then the model (`name`), else `llm` (`default`). The model is read like the image,
+    without its registry and tag: `nvcr.io/nim/nvidia/nemotron-embed:2.5` names an embedding NIM."""
     if str(inputs.get("family") or "").strip():
         return normalize(inputs.get("family")), "input"
     if modelsource.is_model_free(inputs.get("image"), inputs):
@@ -149,7 +151,7 @@ def detect(inputs: dict[str, Any]) -> tuple[str, str]:
     label = LABEL_FAMILY.get(str(inputs.get("image_type") or "").strip().lower())
     if label:
         return label, "label"
-    for text in (repository_path(inputs.get("image")), inputs.get("model")):
+    for text in (repository_path(inputs.get("image")), repository_path(inputs.get("model"))):
         found = family_from_name(text) if text else None
         if found:
             return found, "name"
@@ -491,6 +493,50 @@ def refusal(family: str, target: str, how: str) -> tuple[str, str, str] | None:
         "Use Docker, or ask the platform team for the NIM's own manifest; the Operator path "
         "would need the /model mount and the NIM's own settings rendered." + wrong,
     )
+
+
+PLAN_RUNNER = "docker"  # the one runner whose script renders `docker_plan`
+RUNNER_LABELS = {"nimcli": "the nim CLI runner"}
+
+
+def runner_label(runner: str) -> str:
+    return RUNNER_LABELS.get(runner, f"the {runner} runner")
+
+
+def runner_refusal(family: str, runner: str, how: str) -> tuple[str, str, str] | None:
+    """(code, message, fix) when the runner of a run on the docker target cannot start the family,
+    else None.
+
+    Only the docker runner renders `docker_plan` (the bind address 127.0.0.1, the user, the weights
+    and output mounts, the restart policy, the engine variables). The nim CLI runner starts
+    `nim run MODEL -p PORT`, which publishes on every address and passes none of them, and the API
+    of a NeMo Retriever, BioNeMo or other NIM has no authentication. The rule is that of `refusal`:
+    `other` is refused only when the family was told (`input`, `label`); a guess from the name
+    gives the warning of `runner_note` in the approval summary."""
+    if runner == PLAN_RUNNER or family in ("llm", "vlm"):
+        return None
+    if family == "other" and how not in ("input", "label"):
+        return None
+    article = "an" if family[0] in "aeiou" else "a"
+    wrong = (
+        f" If the {how} gave the wrong family, set family=llm (or vlm) and render again."
+        if how in ("name", "label") else ""
+    )
+    return (
+        "family_runner_unsupported",
+        f"{runner_label(runner)} cannot start {article} {family} NIM: it passes none of the start flags "
+        "this family needs, and it publishes the API on every interface although this API has no "
+        "authentication",
+        "Use the docker runner: add --set runner=docker to nimdeploy.py new, or run nimdeploy.py set RUN "
+        "runner=docker on an existing run, and render again. It publishes on 127.0.0.1 only and passes "
+        "the user, the mounts and the restart policy this family needs." + wrong,
+    )
+
+
+def runner_note(runner: str) -> str:
+    """The approval-summary warning for a run whose runner does not render the family plan (a
+    vision-language NIM, or an `other` NIM guessed from its name, that `runner_refusal` let through)."""
+    return f"{runner_label(runner)} passes no bind address, -u, --shm-size or --restart; use the docker runner to set them"
 
 
 def guess_warning(family: str, how: str) -> str | None:

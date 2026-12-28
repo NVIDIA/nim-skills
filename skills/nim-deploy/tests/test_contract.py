@@ -109,7 +109,12 @@ def test_new_from_each_select_golden(name: str, capsys: pytest.CaptureFixture[st
     inputs = values(plan)
     assert plan.record["profile"]["mode"] == data["profile_mode"]
     assert inputs["image"] == data["image"] and inputs["model_path"] == data["model_source"]
-    assert inputs["model_free"] == "true" and inputs["family"] == "llm"
+    assert inputs["model_free"] == "true"
+    if data["family_source"] == "default":  # nim-select only defaulted: information, never an input
+        assert "family" not in inputs and plan.record["family_source"] == "default"
+    else:
+        assert inputs["family"] == "llm" and plan.record["family_source"] == data["family_source"]
+    assert nd_contract.family_of(inputs) == "llm"  # either way a model-free image reads as llm
     assert inputs["gpus"] == data["gpus"] and inputs["served_model_name"] == data["served_model_name"]
     if data["profile_mode"] == "pinned":
         assert inputs["model_profile"] == data["model_profile"] == plan.record["profile"]["id"]
