@@ -92,8 +92,15 @@ in a group cannot be verified on every host (directory services such as SSSD or 
 `initgroups` sources), so no group is trusted, and the user removes the access with the chmod in
 the fix. With a POSIX ACL, the group bits show the ACL's mask, which bounds every user and group
 the ACL names, so the same check covers them, and `chmod g-w` takes the write access out of the
-mask. An ACL of another kind, as on macOS, is not read. The
-JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
+mask.
+
+On macOS the mode bits do not show the extended ACL. The scripts read it on each folder and
+refuse a grant of `add_file` (`write`), `add_subdirectory` or `delete_child` to a group or to a
+user other than the current user or root. The usual `group:everyone deny delete` on a home
+folder is safe. If the ACL cannot be checked, the folder is refused too. Choose a private folder
+in that case. Changing the group mode bits alone leaves a macOS ACL in place.
+
+The JSON goes to a new temporary file that then replaces the named file, so a symlink planted at that
 name is replaced, never followed. SKILL.md keeps the files in `~/.cache/nim-select/`. `--env` and
 `--metadata-file` read the file the user names, such as an environment file from another host.
 

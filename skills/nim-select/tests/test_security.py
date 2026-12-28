@@ -20,6 +20,7 @@ import re
 import shlex
 import stat
 import struct
+import subprocess
 import sys
 import textwrap
 import urllib.error
@@ -527,6 +528,68 @@ def test_out_refuses_a_folder_an_acl_lets_another_user_write(tmp_path: Path) -> 
     shared.chmod(0o750)  # the fix: the mask loses w
     ns.write_json_file(path, {"a": 1})
     assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+@pytest.mark.parametrize(
+    "grant",
+    [
+        "group:everyone allow add_file",
+        "group:everyone allow add_subdirectory",
+        "group:everyone allow delete_child",
+        "user:nobody allow write",
+    ],
+)
+def test_out_and_cache_refuse_a_macos_acl_on_an_ancestor(tmp_path: Path, grant: str) -> None:
+    shared = tmp_path.resolve() / "shared"
+    shared.mkdir(mode=0o700)
+    path = shared / "private" / "env.json"
+    ns.write_json_file(path, {"a": 1})
+    subprocess.run(["/bin/chmod", "+a", "group:everyone allow readattr", shared], check=True)
+    subprocess.run(["/bin/chmod", "+a", grant, shared], check=True)
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o700
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(path, {"a": 2})
+    assert info.value.code == "out_not_private"
+    assert str(shared) in info.value.message and "ACL" in info.value.message
+    assert "chmod" not in info.value.fix  # chmod g-w would leave the ACL in place
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+    assert ns.read_private_json(path) == (None, info.value.message)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_out_accepts_a_macos_home_acl_and_the_users_own_grant(tmp_path: Path) -> None:
+    import pwd
+
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    user = pwd.getpwuid(os.getuid()).pw_name
+    path = home / "env.json"
+    subprocess.run(["/bin/chmod", "+a", "group:everyone deny delete", home], check=True)
+    try:
+        subprocess.run(["/bin/chmod", "+a", "user:nobody deny add_file", home], check=True)
+        subprocess.run(["/bin/chmod", "+a", "group:everyone allow list", home], check=True)
+        subprocess.run(["/bin/chmod", "+a", f"user:{user} allow add_file", home], check=True)
+        ns.write_json_file(path, {"a": 1})
+        assert ns.read_private_json(path) == ({"a": 1}, None)
+    finally:
+        subprocess.run(["/bin/chmod", "-N", home], check=True)  # permit test cleanup
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
+def test_out_refuses_a_folder_when_the_macos_acl_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unreadable(folder: Path, uid: int) -> bool:
+        raise PermissionError
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(ns, "macos_acl_shared", unreadable)
+    path = tmp_path / "env.json"
+    with pytest.raises(ns.ScriptError) as info:
+        ns.write_json_file(path, {"a": 1})
+    assert info.value.code == "out_not_private" and "ACL" in info.value.message
+    assert not path.exists()
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners only")
