@@ -12,6 +12,7 @@ family_features.json (nsc_features.load_family_table).
   judge_embedding, judge_ranking       a documented answer: the reason it breaks, or None
   judge_bio                            the answer of a BioNeMo NIM, by the record's `expect`
   cosine, finite_numbers               small numeric helpers
+  is_zero_vector                       an all-zero vector: it has no direction
   EMBED_TRIPLES, RANK_SETS, ...        the authored texts of the checks (public, written here)
   FAMILY_FIELDS, NEVER_SEND            the request fields each route may carry
 
@@ -156,14 +157,22 @@ def cosine(left: Sequence[float], right: Sequence[float]) -> float:
     return dot / norm if norm else 0.0
 
 
+def is_zero_vector(vector: Sequence[float]) -> bool:
+    """Whether a vector has no length: every number is 0, or so small that its square is 0.0 in
+    a float. Such a vector has no direction, so no cosine says anything about it (cosine gives
+    0.0), and it says nothing about the text it came back for."""
+    return math.sqrt(sum(a * a for a in vector)) == 0.0
+
+
 # --- judges ------------------------------------------------------------------------------------
 
 
 def judge_embedding(payload: Any, count: int) -> tuple[str | None, str, list[list[float]]]:
     """(reason, message, vectors) of an answer to `count` inputs. reason None: the answer is as
-    documented: one item per input, each a non-empty list of finite numbers under `embedding`,
-    one length, `index` 0, 1, 2 ... when it is there. Else bad_response_shape, batch_mismatch
-    (the count, the index or the length) or empty_embedding."""
+    documented: one item per input, each a non-empty list of finite numbers under `embedding`
+    that are not all zero (a zero vector has no direction), one length, `index` 0, 1, 2 ... when
+    it is there. Else bad_response_shape, batch_mismatch (the count, the index or the length) or
+    empty_embedding (empty, not finite numbers, or all zeros)."""
     data = payload.get("data") if isinstance(payload, Mapping) else None
     if not isinstance(data, list):
         return "bad_response_shape", 'the body has no "data" list of embeddings', []
@@ -177,6 +186,9 @@ def judge_embedding(payload: Any, count: int) -> tuple[str | None, str, list[lis
         if not finite_numbers(vector):
             return "empty_embedding", (f"data[{number}].embedding is empty or not a list of "
                                        "finite numbers"), []
+        if is_zero_vector(vector):
+            return "empty_embedding", (f"data[{number}].embedding is all zeros, which says "
+                                       "nothing about the text"), []
         if item.get("index") not in (None, number):
             return "batch_mismatch", f"data[{number}].index is not {number}", []
         vectors.append(vector)

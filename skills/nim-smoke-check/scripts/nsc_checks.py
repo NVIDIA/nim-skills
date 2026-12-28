@@ -282,10 +282,10 @@ REASONS: dict[str, str] = {
     # embedding, reranking and BioNeMo NIMs (references/families.md)
     "wrong_route": "HTTP 404 or 405 on the route of this kind: the NIM does not serve it, so "
                    "the kind may be wrong; never retried",
-    "empty_embedding": "an embedding that is empty, or not a list of finite numbers",
+    "empty_embedding": "an embedding that is empty, all zeros, or not a list of finite numbers",
     "dimension_mismatch": "the embedding has another length than the documented dimension",
     "batch_mismatch": "the number, the index order or the length of the items differs from the "
-                      "request",
+                      "request, or a batch vector is not the vector of its text sent alone",
     "retrieval_sanity_failed": "the passage that answers the query was not closer to it than the "
                                "unrelated one in 2 of 3 examples",
     "ranking_invalid": "a ranking with a repeated, missing or out of range index, a wrong count "

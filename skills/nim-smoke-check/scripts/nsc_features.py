@@ -369,6 +369,7 @@ def image_name_text(image: str | None) -> str | None:
 
 
 PROBE_ROUTES = ("/v1/chat/completions", "/v1/embeddings", "/v1/ranking")  # decide a kind
+CHAT_ROUTE = PROBE_ROUTES[0]
 PROBE_PREFIX = "/biology/"  # any route under it shows BioNeMo
 
 
@@ -442,6 +443,22 @@ def kind_from_probes(probes: Mapping[str, Any] | None) -> str | None:
     return None
 
 
+def chat_route_shown(probes: Mapping[str, Any] | None) -> bool:
+    """Whether the probes show a NIM that serves chat: GET /openapi.json lists
+    /v1/chat/completions with a POST (`openapi_ops`, probe_operations), or lists it and gives no
+    operations for it at all (the route names decide then, as in kind_from_probes). A chat path
+    item with no POST (GET only, or empty) shows none. Nothing in the probes, or no document,
+    shows none either."""
+    if not isinstance(probes, Mapping):
+        return False
+    paths = [path for path in probes.get("openapi_paths") or [] if isinstance(path, str)]
+    if CHAT_ROUTE not in paths:
+        return False
+    ops = probes.get("openapi_ops")
+    methods = ops.get(CHAT_ROUTE) if isinstance(ops, Mapping) else None
+    return "post" in methods if isinstance(methods, (list, tuple)) else True
+
+
 def kind_of(
     image: str | None = None,
     served_id: str | None = None,
@@ -453,21 +470,36 @@ def kind_of(
     `other`), the kind of the matched record (`record`), the name of the image's repository and
     then the served id (`name`), what the probes show (`probe`), else llm (`default`). A
     model-free image is decided first and is never named: llm, or vlm when the record of its
-    served model says so."""
+    served model says so. The image's repository is the NIM's own name; a served id is free text
+    that the person who started the NIM chose, and a generic word in it (generator, image) can
+    name a kind by chance. So a probe that shows a chat POST (chat_route_shown) overrules a name
+    of the served id that says a kind with no chat; an image name is never overruled."""
     if user is not None:
         return (user if user in KINDS else "other"), "user"
     if model_free_image(image):
         return ("vlm", "record") if record_kind == "vlm" else ("llm", "default")
     if record_kind in KINDS:
         return str(record_kind), "record"
-    for text in (image_name_text(image), served_id):
-        found = name_kind(text)
-        if found:
-            return found, "name"
+    found = name_kind(image_name_text(image))
+    if found:
+        return found, "name"
+    found = name_kind(served_id)
+    if found and (found in CHAT_KINDS or not chat_route_shown(probes)):
+        return found, "name"
     found = kind_from_probes(probes)
     if found:
         return found, "probe"
     return "llm", "default"
+
+
+def probe_can_overrule(kind: str, how: str, image: str | None = None) -> bool:
+    """Whether reading GET /openapi.json can still change the (kind, how) that kind_of gave
+    without probes: the default always can, and so can a name of the served id alone (the
+    image's repository names no kind) that says a kind with no chat (see kind_of). A user,
+    record, image name, chat kind or probe result is final."""
+    if how == "default":
+        return True
+    return how == "name" and kind not in CHAT_KINDS and name_kind(image_name_text(image)) is None
 
 
 def kinds_conflict(user: str | None, record_kind: str | None) -> bool:

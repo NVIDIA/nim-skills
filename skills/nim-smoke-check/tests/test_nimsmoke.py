@@ -2132,7 +2132,9 @@ def test_a_check_of_another_kind_is_bad_input_before_any_request(tmp_path: Path)
     assert "does not apply" in payload["errors"][0]["message"]
     with kit.FakeNim(EMBED_MODEL, kind="embedding") as nim:
         code, payload, _ = smoke(nim, tmp_path / "c", "--checks", "embed_batch,health")
-        assert [s.body["input"] for s in nim.posts()] == [list(nfam.EMBED_BATCH_TEXTS)]
+        # the batch, then each text alone: the vectors of the batch are compared with those
+        assert [s.body["input"] for s in nim.posts()] == [
+            list(nfam.EMBED_BATCH_TEXTS), *([text] for text in nfam.EMBED_BATCH_TEXTS)]
     assert code == 0 and list(statuses(payload)) == ["health", "embed_batch"]
 
 

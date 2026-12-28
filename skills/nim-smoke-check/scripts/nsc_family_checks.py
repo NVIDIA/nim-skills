@@ -46,6 +46,9 @@ INPUT_TYPE_IGNORED = ("The vector of a text sent with input_type query equals th
                       "same text sent as passage: this NIM may ignore input_type (not documented "
                       "as a failure for models that embed both alike).")
 SAME_VECTOR = 0.9999999  # a cosine at or above this: the same vector
+# The cosine of a vector of a batch and the vector of the same text sent alone: at or above this
+# it is the same text (a batch may differ a little in the last digits, not in direction).
+BATCH_SAME_TEXT = 0.99
 
 
 def _session(ep: nc.Endpoint, ev: nc.Evidence | None, check: str,
@@ -200,19 +203,63 @@ def check_embed_dimension(ep: nc.Endpoint, ev: nc.Evidence | None, model: str,
                     details={"dimension": got, "documented": wanted})
 
 
+def _batch_order(batch: list[list[float]], alone: list[list[float]]
+                 ) -> tuple[int, float, int, float] | None:
+    """None when every vector of the batch is the vector of its own text sent alone: its cosine
+    with it is at or above BATCH_SAME_TEXT, and higher than with the vector of any other text.
+    Else (position, its cosine with its own text, the nearest other text, that cosine) for the
+    first vector that is not; positions count from 0."""
+    for number, vector in enumerate(batch):
+        own = nfam.cosine(vector, alone[number])
+        rival, near = max(((index, nfam.cosine(vector, other))
+                           for index, other in enumerate(alone) if index != number),
+                          key=lambda pair: pair[1])
+        if own < BATCH_SAME_TEXT or own <= near:
+            return number, own, rival, near
+    return None
+
+
 def check_embed_batch(ep: nc.Endpoint, ev: nc.Evidence | None, model: str,
                       plan_entry: Mapping[str, Any] | None = None) -> nc.Result:
-    """Three texts in one request. Pass: three items, index 0, 1, 2 when it is there, one
-    length (batch_mismatch otherwise). The size of a batch the NIM accepts is never probed."""
+    """Three texts in one request, then each of the three alone. Pass: three items, one length,
+    index 0, 1, 2 when it is there, no zero vector, and every vector of the batch is the vector
+    of its own text sent alone (cosine at or above BATCH_SAME_TEXT, and nearer to it than to the
+    vector of either other text). `index` is optional, so only that comparison proves the
+    order. It also fails when the three texts get one and the same vector, as no order can be
+    seen then. batch_mismatch otherwise (empty_embedding for a zero vector). The size of a batch
+    the NIM accepts is never probed."""
     s = _session(ep, ev, "embed_batch", plan_entry)
     if s.not_applicable:
         return s.not_applicable_result()
     texts = list(nfam.EMBED_BATCH_TEXTS)
-    ex, failed, vectors = _embed(s, model, texts, "passage", "three texts")
+    ex, failed, batch = _embed(s, model, texts, "passage", "three texts")
     if failed is not None:
         return failed
-    return s.result(nc.PASS, nc.OK, f"{len(vectors)} items of {len(vectors[0])} numbers, in "
-                    "order", ex=ex, details={"inputs": len(texts), "dimension": len(vectors[0])})
+    alone: list[list[float]] = []
+    for number, text in enumerate(texts):
+        one, failed, found = _embed(s, model, [text], "passage", f"text {number + 1} alone")
+        if failed is not None:
+            return failed
+        if len(found[0]) != len(batch[number]):
+            return _fail(s, "batch_mismatch", f"text {number + 1} has {len(found[0])} numbers "
+                         f"sent alone and {len(batch[number])} in the batch", one)
+        alone.append(found[0])
+    wrong = _batch_order(batch, alone)
+    if wrong is not None:
+        position, own, rival, near = wrong
+        if own > near:  # still nearest to its own text: not the order, the batch changes the vector
+            why = (f"the batch is in order but changes the vector by more than the check allows "
+                   f"(cosine under {BATCH_SAME_TEXT})")
+        else:
+            why = "the batch came back out of order, or the NIM gives different texts one vector"
+        return _fail(s, "batch_mismatch", f"item {position + 1} of the batch is not the vector "
+                     f"of text {position + 1} sent alone (cosine {own:.3f}; text {rival + 1}: "
+                     f"{near:.3f}): {why}", ex, position=position + 1, cosine=round(own, 4),
+                     nearest=rival + 1, nearest_cosine=round(near, 4))
+    lowest = min(nfam.cosine(vector, own) for vector, own in zip(batch, alone))
+    return s.result(nc.PASS, nc.OK, f"{len(batch)} items of {len(batch[0])} numbers, in order: "
+                    f"each is the vector of its text sent alone (lowest cosine {lowest:.4f})",
+                    ex=ex, details={"inputs": len(texts), "dimension": len(batch[0])})
 
 
 # --- reranking -------------------------------------------------------------------------------

@@ -19,12 +19,21 @@ its sources, and a check with no source is not sent.
 |---|---|---|
 | `user` | `--kind llm\|vlm\|embedding\|reranking\|bionemo\|other` | wins over everything; another kind than the record's is `kind_conflict` (exit 2), except between `llm` and `vlm` |
 | `record` | the record the image or the served id matches, in `model_features.json` (LLM, VLM) or `family_features.json` | a model-free image is `llm`, or `vlm` by record, and is never named |
-| `name` | the repository of the image, then the served id: `embed`, `rerank`, `openfold`, `boltz`, `genmol`, `vl` ... | a name table, the same words in every skill of this repository |
-| `probe` | `GET /openapi.json` routes, or an `available_models` list in `/v1/models` | read only when nothing above decided; a negative guard, see below |
+| `name` | the repository of the image, then the served id: `embed`, `rerank`, `openfold`, `boltz`, `genmol`, `vl` ... | a name table, the same words in every skill of this repository; a served id that names a kind with no chat gives way to a probe that lists a chat POST, see below |
+| `probe` | `GET /openapi.json` routes, or an `available_models` list in `/v1/models` | read when nothing above decided, or when only the served id named a kind with no chat; a negative guard, see below |
 | `default` | nothing says otherwise: `llm` | the first chat request that answers HTTP 404 or 405 is `wrong_route`, and no other chat check is sent |
 
 A kind the name only suggests (no record) does not conflict with `--kind`: `--kind llm` on an
 embedding-named NIM sends chat requests, so pass it only when sure.
+
+The name of the image's repository is the NIM's own name. A served id is free text that the
+person who started the NIM chose, and a word in it such as `generator`, `predict` or `image`
+can name a kind by chance. So when only the served id names `embedding`, `reranking`,
+`bionemo` or `other`, `GET /openapi.json` is read once, and a POST of `/v1/chat/completions`
+there overrules the name: the kind is `llm` (`default`) and the chat checks run. A name of
+the image, `--kind` and a record are never overruled, and neither is a served id that names a
+chat kind (`vl`, `vision`). Without that document (a hosted API, the offline `features`
+command, or a 404) the name decides as before.
 
 A probe keeps chat checks from being sent and plans `health` and `models` only, with no record:
 it never makes a check of the kind apply, and `--kind` confirms the kind and runs its checks. A
@@ -74,10 +83,10 @@ record, nothing else). `model` is the served id read from `/v1/models`.
 
 | check | sends | passes when |
 |---|---|---|
-| `embed_query` | the documented request: two short texts, `input_type` query | HTTP 200, one item per input, each a non-empty list of finite numbers, one length |
+| `embed_query` | the documented request: two short texts, `input_type` query | HTTP 200, one item per input, each a non-empty list of finite numbers that are not all zero, one length |
 | `embed_passage` | three authored triples: a query, the passage that answers it, an unrelated passage; query as `query`, passages as `passage` | one vector length throughout, and the query is closer (cosine) to the passage that answers it in at least 2 of 3 triples; the margins are in the details |
 | `embed_dimension` | one short query | the vector has the dimension the record documents for the served id |
-| `embed_batch` | three texts in one request | three items, `index` 0, 1, 2 when it is there, one length |
+| `embed_batch` | three texts in one request, then each text alone | three items, `index` 0, 1, 2 when it is there, one length, and each vector of the batch is the vector of its own text sent alone (cosine at least 0.99, and nearer to it than to the other two texts): this is what shows the order, as `index` is optional |
 | `concurrency` | four copies of the documented request at once (`--concurrency`, at most 8) | all four answer as above |
 
 `embed_passage` is a behavior check with large contrast, not a quality score: it says the
@@ -145,9 +154,9 @@ A failed check names one of these (the reasons any request can give, such as
 | code | status | check | when |
 |---|---|---|---|
 | `wrong_route` | fail | any request | HTTP 404 or 405 on the route of the kind: the NIM does not serve it, so the kind may be wrong. Never retried; the checks after it are not sent (`not_run`) |
-| `empty_embedding` | fail | embedding checks | an embedding that is empty, not a list of numbers or has a null in it |
+| `empty_embedding` | fail | embedding checks | an embedding that is empty, not a list of numbers, has a null in it or is all zeros |
 | `dimension_mismatch` | fail | `embed_dimension`, `embed_passage` | another length than the documented dimension, or query and passage vectors of different lengths |
-| `batch_mismatch` | fail | embedding checks, `rank_batch` | the number, the `index` order or the length of the items differs from the request |
+| `batch_mismatch` | fail | embedding checks, `rank_batch` | the number, the `index` order or the length of the items differs from the request; for `embed_batch` also a batch vector that is not the vector of its text sent alone (the batch is out of order, the texts share one vector, or the batch changes the vectors by more than a cosine of 0.99 allows) |
 | `retrieval_sanity_failed` | fail | `embed_passage` | the passage that answers the query was closer in fewer than 2 of 3 triples |
 | `ranking_invalid` | fail | rerank checks | a repeated, missing or out of range index, a wrong count or a logit that is not a finite number |
 | `ranking_order_wrong` | fail | `rank_order` | the passage that answers the query was first in fewer than 2 of 3 sets |

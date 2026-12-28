@@ -160,8 +160,8 @@ def hosted_kind_refused(kind: str | None) -> None:
             f"the hosted API cannot be checked as a NIM of kind {kind}: this skill's requests "
             "for that kind are those of a NIM you run, and the routes on the hosted API are not "
             "verified",
-            "Check a NIM you run yourself (--url of it, --docker or --k8s) with --kind, or leave "
-            "--kind out to check the hosted chat model")
+            "Check a NIM you run yourself (--url of it, --docker or --k8s) with --kind, or pass "
+            "--kind llm to check a hosted chat model")
 
 
 def kind_conflict(user: str, record_kind: str, record: str | None) -> nsc.ScriptError:
@@ -902,9 +902,11 @@ class Run:
         before any POST. The first hit of
         nf.kind_of: --kind, the kind of the matched record (the chat table or the family table),
         the image's name or the served id, what the probes show, else llm. When nothing but the
-        default is left, GET /openapi.json is probed once (best effort). --kind that contradicts
-        the kind of the record is kind_conflict (exit 2); a hosted API with a kind that does not
-        serve chat is bad_input."""
+        default is left, or only the served id names a kind that serves no chat, GET
+        /openapi.json is probed once (best effort): a chat POST in it overrules such a name of
+        the served id (a generic word like generator or image is not proof of a kind).
+        --kind that contradicts the kind of the record is kind_conflict (exit 2); a hosted API
+        with a kind that does not serve chat is bad_input."""
         args = self.args
         served = chosen or args.model
         probes: dict[str, Any] = {"models_shape": models.details.get("shape"),
@@ -915,7 +917,7 @@ class Run:
         if nf.kinds_conflict(args.kind, record_kind):
             raise kind_conflict(args.kind, record_kind, (record or frecord or {}).get("id"))
         kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
-        if how == "default" and not self.ep.hosted:
+        if nf.probe_can_overrule(kind, how, image) and not self.ep.hosted:
             probes["openapi_paths"] = self.openapi_paths()
             probes["openapi_ops"] = self.openapi_ops
             kind, how = nf.kind_of(image, served, record_kind, args.kind, probes)
