@@ -546,18 +546,30 @@ class Reader:
             raise self.unreachable(problem or "no answer", host)
         return body
 
-    def details(self, lookups: list[Callable[[], Found | list[Found] | None]]) -> list[Found]:
-        """The matches whose detail could be read, at most PARALLEL requests at a time. One that
-        fails, or answers in a shape the scripts do not read, is left out (logged); when every
-        one fails, or none of the others names an image, the first error is raised: a failed
-        lookup is never reported as a name with no image."""
+    def details(
+        self,
+        hits: list[dict[str, Any]],
+        detail: Callable[[dict[str, Any]], Found | list[Found] | None],
+        *,
+        query: Sequence[str] | None,
+    ) -> list[Found]:
+        """An unread exact match may name a different image, so a name search cannot
+        pick a winner without it. A lookup by full repository (query=None) can use
+        partial results. If no lookup finds an image, propagate the first failure."""
+        lookups = [lambda hit=hit: detail(hit) for hit in hits[:MAX_MATCHES]]
         results = self.detail_results(lookups)
         found: list[Found] = []
-        for item in results:
+        for hit, item in zip(hits, results):
             if isinstance(item, Found):
                 found.append(item)
             elif isinstance(item, list):
                 found.extend(item)
+            elif (
+                isinstance(item, ns.ScriptError)
+                and query
+                and exact(query, (_text(hit.get("name")),))
+            ):
+                raise item
         failed = [item for item in results if isinstance(item, ns.ScriptError)]
         if failed and not found:
             raise failed[0]
@@ -718,7 +730,7 @@ class TgcReader(HarborReader):
             total = _total(body)
             more = len(items) < total if total is not None else len(found) >= 100
             if not found or not more:
-                return items, False
+                return items, more
         ns.log(f"the TGC catalog lists more than its first {len(items)} items: the rest are unread")
         return items, True
 
@@ -734,6 +746,10 @@ class TgcReader(HarborReader):
         hits = [item for item in items if matches(words, (_text(item.get("name")),))]
         hits = exact_first(words, hits, lambda item: _text(item.get("name")))
         if more and not in_part:
+            if not items:
+                raise self.unreachable(
+                    "the first page was empty but the catalog reports more items"
+                )
             names = [_text(item.get("name")) for item in hits]
             raise self.not_searched_in_full(
                 words,
@@ -743,8 +759,10 @@ class TgcReader(HarborReader):
                 f"first {len(items)} items",
                 "tgcr-gz.turing-agi.com or tgcr.turing-agi.com",
             )
-        lookups = [lambda item=item: self.detail(base, item) for item in hits[:MAX_MATCHES]]
-        return self.details(lookups), len(hits)
+        found = self.details(
+            hits, lambda item: self.detail(base, item), query=None if in_part else words
+        )
+        return found, len(hits)
 
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every catalog item (pages of 100, at most TGC_PAGES) with its image tags: one detail
@@ -756,7 +774,7 @@ class TgcReader(HarborReader):
         catalog = self.catalog_of(items, left_out, lambda item: self.detail(base, item))
         if more:
             catalog.unread = (
-                f"it lists more than the {len(listed)} items of its first {TGC_PAGES} pages of 100"
+                f"it lists more than the {len(listed)} items read in up to {TGC_PAGES} pages of 100"
             )
         return catalog
 
@@ -932,8 +950,7 @@ class TuringcmReader(HarborReader):
             raise self.unreachable("no records list", urllib.parse.urlsplit(base).netloc)
         hits = [item for item in records if matches(words, (_text(item.get("name")),))]
         hits = exact_first(words, hits, lambda item: _text(item.get("name")))
-        lookups = [lambda item=item: self.detail(base, item) for item in hits[:MAX_MATCHES]]
-        return self.details(lookups), len(hits)
+        return self.details(hits, lambda item: self.detail(base, item), query=words), len(hits)
 
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every catalog record with the images its deploy text names: one detail request for
