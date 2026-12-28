@@ -24,5 +24,6 @@ def base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """A minimal environment for a test subprocess, with a temporary HOME, plus EXTRA."""
     env = {name: os.environ[name] for name in KEEP if name in os.environ}
     env["HOME"] = TEST_HOME
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # a script a test starts leaves no __pycache__ behind
     env.update(extra or {})
     return env

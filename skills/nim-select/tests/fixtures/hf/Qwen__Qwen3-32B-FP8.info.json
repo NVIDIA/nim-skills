@@ -1,0 +1,50 @@
+{
+ "gated": false,
+ "id": "Qwen/Qwen3-32B-FP8",
+ "safetensors": {
+  "parameters": {
+   "BF16": 1556501504,
+   "F8_E4M3": 31205621760
+  },
+  "total": 32762123264
+ },
+ "sha": "aa55da1ecc13d006e8b8e4f54579b1ea8c3db2df",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 896
+  },
+  {
+   "rfilename": "model-00001-of-00007.safetensors",
+   "size": 4969518200
+  },
+  {
+   "rfilename": "model-00002-of-00007.safetensors",
+   "size": 4971089136
+  },
+  {
+   "rfilename": "model-00003-of-00007.safetensors",
+   "size": 4876704184
+  },
+  {
+   "rfilename": "model-00004-of-00007.safetensors",
+   "size": 4876704184
+  },
+  {
+   "rfilename": "model-00005-of-00007.safetensors",
+   "size": 4876704184
+  },
+  {
+   "rfilename": "model-00006-of-00007.safetensors",
+   "size": 4876704184
+  },
+  {
+   "rfilename": "model-00007-of-00007.safetensors",
+   "size": 4875143568
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 99220
+  }
+ ]
+}

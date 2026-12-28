@@ -1,0 +1,69 @@
+{
+ "gated": false,
+ "id": "unsloth/gemma-3-27b-it",
+ "safetensors": {
+  "parameters": {
+   "BF16": 27432406640
+  },
+  "total": 27432406640
+ },
+ "sha": "7a5a3053dbd5d1d58e48159e87b9df2fc545a49a",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 1661
+  },
+  {
+   "rfilename": "model-00001-of-00012.safetensors",
+   "size": 4854573696
+  },
+  {
+   "rfilename": "model-00002-of-00012.safetensors",
+   "size": 4954792944
+  },
+  {
+   "rfilename": "model-00003-of-00012.safetensors",
+   "size": 4954792976
+  },
+  {
+   "rfilename": "model-00004-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00005-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00006-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00007-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00008-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00009-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00010-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00011-of-00012.safetensors",
+   "size": 4954793016
+  },
+  {
+   "rfilename": "model-00012-of-00012.safetensors",
+   "size": 462476696
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 126651
+  }
+ ]
+}

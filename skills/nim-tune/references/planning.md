@@ -42,7 +42,9 @@ GPUs held at once (`gpus` x `replicas` of the candidate that runs). Example: 2 h
 Compare the estimated hours with that `--max-hours`, and show the user both numbers.
 
 - Startup is the engine load: about 1 minute with the model cached, much more on the first start
-  (an image pull and a model download: about 11 minutes for the untuned NIM below).
+  (an image pull and a model download: about 11 minutes for the untuned NIM below). A model-free
+  NIM adds the profile build to that first start, once per image and model when the cache is
+  shared (`model-free.md`): plan the first start of a large model as its own hour.
 - Minutes per run is not fixed, and low loads are the slowest because one request at a time
   leaves the GPU idle. **[run]** gpt-oss-20b on one RTX 4090 (Docker, 1000 in / 200 out, 3
   repeats): about 4 minutes per run at concurrency 1 and about 1 minute at concurrency 16. The

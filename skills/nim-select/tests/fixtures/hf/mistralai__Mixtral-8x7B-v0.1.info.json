@@ -1,0 +1,97 @@
+{
+ "gated": false,
+ "id": "mistralai/Mixtral-8x7B-v0.1",
+ "safetensors": {
+  "parameters": {
+   "BF16": 46702792704
+  },
+  "total": 46702792704
+ },
+ "sha": "fc7ac94680e38d7348cfa806e51218e6273104b0",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 720
+  },
+  {
+   "rfilename": "model-00001-of-00019.safetensors",
+   "size": 4892809584
+  },
+  {
+   "rfilename": "model-00002-of-00019.safetensors",
+   "size": 4983004016
+  },
+  {
+   "rfilename": "model-00003-of-00019.safetensors",
+   "size": 4983004016
+  },
+  {
+   "rfilename": "model-00004-of-00019.safetensors",
+   "size": 4899035200
+  },
+  {
+   "rfilename": "model-00005-of-00019.safetensors",
+   "size": 4983004016
+  },
+  {
+   "rfilename": "model-00006-of-00019.safetensors",
+   "size": 4983004016
+  },
+  {
+   "rfilename": "model-00007-of-00019.safetensors",
+   "size": 4899035248
+  },
+  {
+   "rfilename": "model-00008-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00009-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00010-of-00019.safetensors",
+   "size": 4899035248
+  },
+  {
+   "rfilename": "model-00011-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00012-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00013-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00014-of-00019.safetensors",
+   "size": 4899035248
+  },
+  {
+   "rfilename": "model-00015-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00016-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00017-of-00019.safetensors",
+   "size": 4899035248
+  },
+  {
+   "rfilename": "model-00018-of-00019.safetensors",
+   "size": 4983004072
+  },
+  {
+   "rfilename": "model-00019-of-00019.safetensors",
+   "size": 4221679088
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 92658
+  }
+ ]
+}

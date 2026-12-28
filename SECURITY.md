@@ -30,8 +30,9 @@ The nim-select skill only reads. It sends anonymous HTTPS GET requests to fixed,
 - the TGC and TuringCM catalogs, `tgc.turing-agi.com` and `nim.turingcm.com`;
 - `www.google.com/generate_204`, only from `nimselect.py locate`, as a reachability check that carries no data about the user.
 - `www.cloudflare.com/cdn-cgi/trace`, only from `nimselect.py country`, which the agent runs only after the user agrees to a lookup of their country. Cloudflare sees this machine's public IP address and names its country; the skill keeps only the country code.
+- Hugging Face, `huggingface.co`: the model's public metadata (`/api/models/ORG/NAME`) and `config.json`, only from `nimselect.py model-free`, for the model the user named. The request is anonymous: no token is read or sent. Hugging Face sees this machine's IP address and the model id (a private model's id is part of the URL).
 
-No environment variable changes these hosts: `NIM_SELECT_NGC_BASE` and `NIM_SELECT_HARBOR_BASE` are ignored. Redirects are not followed. Local test servers are injected by test code only.
+No environment variable changes these hosts: `NIM_SELECT_NGC_BASE`, `NIM_SELECT_HARBOR_BASE` and `NIM_SELECT_HF_BASE` are ignored, and so are the variables Hugging Face's own tools read (`HF_ENDPOINT`, `HF_TOKEN`). A redirect is not followed, except one hop on huggingface.co to the canonical spelling of a model id, which is checked first (`references/security.md`). `model-free` also reads `config.json` and file sizes in a folder the user names and opens no weight file. Local test servers are injected by test code only.
 
 Inspection finds `nvidia-smi`, `docker` and `kubectl` on the absolute entries of `PATH`; `NIM_SELECT_NVIDIA_SMI`, `NIM_SELECT_DOCKER` and `NIM_SELECT_KUBECTL` are ignored. A remote Docker daemon, set by `DOCKER_HOST` or the Docker context, is detected and not reported as this host's.
 

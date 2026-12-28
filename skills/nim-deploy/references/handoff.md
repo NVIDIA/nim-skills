@@ -30,13 +30,25 @@ secret-looking names are refused. `env_from_host` names: `NGC_API_KEY` is passed
 `HF_TOKEN` becomes `pass_hf_token` (Docker) or a question for `hf_token_secret` (Kubernetes); any
 other name is refused, because nim-deploy cannot pass it by name.
 
+## Model-free results
+A select file of a model-free request has `handoff.model_free: true`. It gives the run `model_path`
+(the source), `served_model_name`, `extra_args` (select's `engine_args`), `family`, `pass_hf_token`
+(or the `hf_token_secret` question) and the profile NAME as `model_profile` (`profile_mode:
+pinned`; SGLang has none and `profile_mode: args`, pinned by `--tensor-parallel-size`). The file is
+checked as hostile input: the NAME, the anchored image, the source grammar, `gpu_count` equal to
+TP x PP, and `engine_args` as a list of strings. A tune result for a model-free NIM is an ordinary
+one: its `model` is the source, its env has `NIM_MODEL_PATH`, `NIM_SERVED_MODEL_NAME` and
+`NIM_MODEL_PROFILE`, and its `args` are added after select's `engine_args`. Details and the
+disagreement rules: `references/model-free.md`.
+
 ## Rules
 | case | result |
 |---|---|
 | select only | summary `tuning`: "not tuned" |
 | tune result without select | used; Docker asks for GPU device ids (`facts.questions`); Kubernetes asks for the usual inputs |
 | select with `gpu_ids: null` (nim-select could not tell which GPUs are idle), Docker or nim CLI | `facts.questions` asks for the GPU ids; never the runner default of all GPUs. Answer with `set RUN gpus=...` |
-| select `does_not_fit`, or no `handoff.model_profile` | refused, exit 3, ask the user |
+| select `does_not_fit`, or no `handoff.model_profile` (unless the hand-off is model-free and its `profile_mode` is `args` or `automatic`) | refused, exit 3, ask the user |
+| a select that is not model-free, holds `handoff.model_profile` and says `profile_mode` `args` or `automatic` | refused, exit 2 (`handoff_invalid`): it must stay pinned, so validate keeps asking for `model_profile`. Without `model_profile` it is the row above (exit 3) |
 | tune `baseline_won` | no tuned change: deployed without tuned arguments (`args` must be `[]`); `env` is still the base env the baseline was measured with (for example `NIM_MAX_MODEL_LEN`) and is applied as `env.NAME` like any tuned env; the summary says so |
 | files disagree on model, image, profile, GPU count or GPU model (`handoff.gpu_name` against the tune result's `gpu_name`; case, spacing and the NVIDIA prefix are ignored) | refused, exit 3, both values in the message |
 | the tune result has `gpu_name: null` (the campaign did not record it) | warning and the `confirm_handoff` question: its settings were not checked against this hardware |
@@ -116,13 +128,26 @@ The cache job uses the same selector to keep node-local storage on the selected 
 type. This does not guarantee service placement on the exact caching node: a local
 PV's node affinity can restrict which matching node the service can use.
 
-The profile chosen in nim-select is the one that runs. It is always pinned: Docker and Helm
+The profile chosen in nim-select is the one that runs. In mode `pinned` (the default: an absent or
+unknown `profile_mode` counts as `pinned`) it is always pinned: Docker and Helm
 `NIM_MODEL_PROFILE`, Operator NIMCache `profiles` and `nimCache.profile`, nim CLI `--profile`.
 The approval summary shows `handoff.profile` (id, a name built from backend, precision, TP and PP,
 "chosen in nim-select", and how it is pinned). A profile the image does not have is never dropped
 to let NIM pick another: stop and ask (triage `profile-not-found`). A blank `model_profile` is
-refused (`profile_not_pinned`, exit 2), and `validate.py` fails a run made from results that has no
-pinned profile, so no approval summary is produced for it.
+refused (`profile_not_pinned`, exit 2), and `validate.py` fails a run made from results in mode
+`pinned` that has no pinned profile, so no approval summary is produced for it.
+
+The one exception is a model-free hand-off whose `profile_mode` is `args` or `automatic` (a file
+that is not model-free is refused if it says so: see the rules above). It needs no `model_profile`
+and `validate.py` asks for none. A model-free run pins by arguments or not at all:
+
+- `args` pins by the engine arguments (SGLang runs this way, because its profile names are not
+  verified): `--tensor-parallel-size N` after the image on Docker, the env
+  `NIM_TENSOR_PARALLEL_SIZE` and `NIM_PIPELINE_PARALLEL_SIZE` on Kubernetes. With more than one
+  GPU, or `gpus=all`, and no such size, `validate.py` stops with `engine_not_pinned`.
+- `automatic` pins nothing: the NIM chooses.
+
+Without a `model_profile`, the summary's `handoff.profile` shows the `mode` and no `id`.
 
 After start, `verify.py ready` reads `GET /v1/metadata`. The public NIM API reference says it
 returns the active profile, model info and license; the exact JSON shape is not verified against

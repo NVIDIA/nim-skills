@@ -39,4 +39,13 @@ rules:
     Both separately named programs ship with the skill. Verified that nb_compare.py --metrics
     emits the metric names as JSON and bench_guard.py --check denies a direct AIPerf command.
     The rule matches the finding about this specific incomplete excerpt.
+- id: TP4
+  path: SKILL.md
+  message: '*Description-behavior mismatch*code also performs*tokenizer*'
+  reason: >-
+    Reviewed 2026-12-16: The chunk is scripts/nb_tokenizer.py, the --tokenizer check that
+    nimbench.py runs before it builds a perf plan, or its unit tests in tests/test_nb_tokenizer.py.
+    Both are the skill's own support code and do what references/perf.md documents: they compare
+    the value with patterns and look for a local folder, with no network call and no AIPerf, NeMo
+    Gym or endpoint use.
 fingerprints: []

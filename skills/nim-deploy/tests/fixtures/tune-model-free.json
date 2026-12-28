@@ -1,0 +1,23 @@
+{
+  "apiVersion": "nim-tune/v1",
+  "kind": "RecommendedConfig",
+  "created_at": "2026-12-07T09:00:00Z",
+  "campaign": "qwen3-0-6b-docker",
+  "model": "hf://Qwen/Qwen3-0.6B",
+  "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7",
+  "image_digest": "sha256:abababababababababababababababababababababababababababababababab",
+  "model_profile": "vllm-tp1-pp1",
+  "target": "docker",
+  "gpus": 1,
+  "gpu_name": "NVIDIA H100 NVL",
+  "replicas": 1,
+  "args": ["--max-num-seqs", "64"],
+  "env": {
+    "NIM_MODEL_PATH": "hf://Qwen/Qwen3-0.6B",
+    "NIM_SERVED_MODEL_NAME": "Qwen/Qwen3-0.6B",
+    "NIM_MODEL_PROFILE": "vllm-tp1-pp1"
+  },
+  "env_from_host": [],
+  "baseline_won": false,
+  "verdict": "--max-num-seqs 64 is better than the untuned NIM on TTFT p99 at loads 8 and 32 (3 repeats, engaged)."
+}

@@ -1,0 +1,59 @@
+{
+ "gated": false,
+ "id": "nvidia/Llama-3.3-70B-Instruct-NVFP4",
+ "safetensors": {
+  "parameters": {
+   "BF16": 2102665376,
+   "F8_E4M3": 4278190080,
+   "U8": 34225520640
+  },
+  "total": 40606376096
+ },
+ "sha": "f792b707002f2c613e0729c6b37bbcedc4efa94e",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 940
+  },
+  {
+   "rfilename": "model-00001-of-00009.safetensors",
+   "size": 4989342736
+  },
+  {
+   "rfilename": "model-00002-of-00009.safetensors",
+   "size": 4898263386
+  },
+  {
+   "rfilename": "model-00003-of-00009.safetensors",
+   "size": 4945447880
+  },
+  {
+   "rfilename": "model-00004-of-00009.safetensors",
+   "size": 4945447872
+  },
+  {
+   "rfilename": "model-00005-of-00009.safetensors",
+   "size": 4992668346
+  },
+  {
+   "rfilename": "model-00006-of-00009.safetensors",
+   "size": 4983197070
+  },
+  {
+   "rfilename": "model-00007-of-00009.safetensors",
+   "size": 4945447872
+  },
+  {
+   "rfilename": "model-00008-of-00009.safetensors",
+   "size": 4992668346
+  },
+  {
+   "rfilename": "model-00009-of-00009.safetensors",
+   "size": 3016840884
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 220264
+  }
+ ]
+}

@@ -1,0 +1,49 @@
+{
+ "gated": false,
+ "id": "deepseek-ai/DeepSeek-V2-Lite",
+ "safetensors": {
+  "parameters": {
+   "BF16": 15706484224
+  },
+  "total": 15706484224
+ },
+ "sha": "604d5664dddd88a0433dbae533b7fe9472482de0",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 1522
+  },
+  {
+   "rfilename": "configuration_deepseek.py",
+   "size": 10338
+  },
+  {
+   "rfilename": "model-00001-of-000004.safetensors",
+   "size": 8594887408
+  },
+  {
+   "rfilename": "model-00002-of-000004.safetensors",
+   "size": 8591757448
+  },
+  {
+   "rfilename": "model-00003-of-000004.safetensors",
+   "size": 8590718520
+  },
+  {
+   "rfilename": "model-00004-of-000004.safetensors",
+   "size": 5636263200
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 479924
+  },
+  {
+   "rfilename": "modeling_deepseek.py",
+   "size": 78672
+  },
+  {
+   "rfilename": "tokenization_deepseek_fast.py",
+   "size": 1368
+  }
+ ]
+}

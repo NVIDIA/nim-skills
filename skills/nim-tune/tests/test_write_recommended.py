@@ -49,18 +49,21 @@ DOCKER_BLOCK: dict[str, Any] = {
         "NIM_MODEL_PROFILE": PROFILE,
     },
     "env_from_host": ["NGC_API_KEY"],
+    "allow_cold_start": True,  # a model-free NIM with a remote model and no cache_dir
 }
 UNPINNED_BLOCK: dict[str, Any] = {
     **DOCKER_BLOCK,
     "env": {k: v for k, v in DOCKER_BLOCK["env"].items() if k != "NIM_MODEL_PROFILE"},
 }
+# a model-free campaign names the exact NIM_MODEL_PATH it runs as its model
+MODEL = DOCKER_BLOCK["env"]["NIM_MODEL_PATH"]
 
 
 def measure(tmp: Path, **over: Any) -> Path:
     """Run a two-candidate docker campaign to the end: the untuned NIM and a tuned one."""
     fields: dict[str, Any] = {
         "docker": DOCKER_BLOCK,
-        "model": "meta/llama-3.1-8b-instruct",
+        "model": MODEL,
         "model_profile": PROFILE,
         "image_digest": DIGEST,
         "sla": {"metric": "ttft_p99", "max_ms": 500},
@@ -195,7 +198,7 @@ def test_winner_is_written_and_matches_the_schema(run_dir: Path) -> None:
         "kind": "RecommendedConfig",
         "created_at": STAMP,
         "campaign": "d1",
-        "model": "meta/llama-3.1-8b-instruct",
+        "model": MODEL,
         "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.4",
         "image_digest": DIGEST,
         "model_profile": PROFILE,

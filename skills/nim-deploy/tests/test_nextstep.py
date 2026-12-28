@@ -67,6 +67,34 @@ def test_next_step_walks_the_states() -> None:
         assert got_next == next_ and text in command, state_name
 
 
+def test_a_done_run_with_no_recorded_smoke_model_is_offered_the_smoke_check_for_its_own_model() -> None:
+    """The recheck offer after an interrupted withdrawal falls back to the run's own model name."""
+    state = make_run(DOCKER_VALUES, target="docker", state="done")
+    url = "http://verified.example:8000"
+    state["record_handoff"] = {"url": url}
+    state["attempts"] = {"wait_ready": nd.MAX_VISITS}
+    state["verify"] = {"ready": {"ready": True, "url": url}}
+    nd.save_state(state)
+    next_, command = nextstep.next_step(state)
+    assert next_ == "verify"
+    assert f"verify.py smoke --url {url} --model meta/llama-3.1-8b-instruct" in command
+
+
+def test_a_done_model_free_run_is_offered_the_smoke_check_for_its_served_name() -> None:
+    free = {
+        "image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7", "gpus": "1", "port": "8000",
+        "container_port": "8000", "name": "mf", "model_path": "hf://o/m", "served_model_name": "mine",
+    }  # fmt: skip
+    state = make_run(free, target="docker", state="done")
+    url = "http://verified.example:8000"
+    state["record_handoff"] = {"url": url}
+    state["attempts"] = {"wait_ready": nd.visit_cap(state, "wait_ready")}
+    state["verify"] = {"ready": {"ready": True, "url": url}}
+    nd.save_state(state)
+    next_, command = nextstep.next_step(state)
+    assert next_ == "verify" and f"verify.py smoke --url {url} --model=mine" in command
+
+
 def test_approval_summary_binds_the_scope_into_the_token() -> None:
     state = with_docs(make_run(K8S_VALUES, state="approve"))
     path = nd.run_dir("run1") / "nimservice.yaml"

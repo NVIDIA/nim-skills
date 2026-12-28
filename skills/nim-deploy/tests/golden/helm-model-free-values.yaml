@@ -1,6 +1,6 @@
 image:
-  repository: nvcr.io/nim/nvidia/llm-nim
-  tag: "2.0.0"
+  repository: nvcr.io/nim/nvidia/vllm-model-free-nim
+  tag: "2.1.7"
   pullPolicy: IfNotPresent
 imagePullSecrets:
 - name: ngc-secret
@@ -22,5 +22,7 @@ podAnnotations:
 env:
 - name: NIM_MAX_MODEL_LEN
   value: "32768"
+- name: NIM_SERVED_MODEL_NAME
+  value: qwen3
 - name: NIM_MODEL_PROFILE
-  value: vllm-bf16-tp2
+  value: vllm-tp2-pp1

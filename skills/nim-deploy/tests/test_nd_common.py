@@ -114,7 +114,9 @@ def test_missing_inputs_by_target_and_runner() -> None:
     assert nd.missing_inputs(make_run({}, target="docker")) == ["image"]  # name, port, gpus default
     assert nd.missing_inputs(make_run({"image": "i"}, target="docker")) == []
     model_free = make_run({"image": "nvcr.io/nim/nvidia/model-free-nim:2"}, target="docker")
-    assert nd.missing_inputs(model_free) == ["model_path"]
+    assert nd.missing_inputs(model_free) == ["model_path", "gpus"]  # no GPU default
+    free_k8s = make_run({"image": "nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7"}, target="helm")
+    assert "model_path" in nd.missing_inputs(free_k8s)
     assert nd.missing_inputs(make_run({}, target="helm")) == list(nd.REQUIRED["helm"])
     assert nd.missing_inputs(make_run({}, target="nim-operator"))[:2] == ["image", "namespace"]
 
@@ -158,3 +160,32 @@ def test_open_run_refuses_wrong_state_and_target(capsys: pytest.CaptureFixture[s
         nd.open_run("run1", ("docker",), preview=False)
     assert exit_info.value.code == nd.EXIT_PRECONDITION
     assert json.loads(capsys.readouterr().out)["errors"][0]["code"] == "wrong_state"
+
+
+def test_scrub_replaces_every_credential_shape_and_the_process_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NGC_API_KEY", "ngc-secret-value-1")
+    monkeypatch.setenv("HF_TOKEN", "hf-secret-value-2")
+    aws = "AKIA" + "ABCDEFGHIJKLMNOP"  # built at run time: no secret-looking literal in the repo
+    mail = "admin" + "@" + "example.org"
+    shapes = [
+        FAKE_NVAPI, FAKE_HF, "Authorization: Bearer abc.def", aws,
+        "https://h/x?X-Amz-Signature=abc123", "https://h/x?token=abc123", "https://h/x?key=abc123",
+        "value ngc-secret-value-1 and hf-secret-value-2 here", f"mail {mail}",
+    ]  # fmt: skip
+    for shape in shapes:
+        clean = nd.scrub(f"log line: {shape} end")
+        assert "[redacted]" in clean or "[email]" in clean, shape
+    clean = nd.scrub(" | ".join(shapes))
+    for secret in (FAKE_NVAPI, FAKE_HF, aws, "abc123", "ngc-secret-value-1", "hf-secret-value-2", mail):
+        assert secret not in clean
+    assert nd.scrub("INFO nothing secret here") == "INFO nothing secret here"
+
+
+def test_clip_limits_length_removes_control_characters_and_scrubs() -> None:
+    assert nd.clip("a" * 500) == "a" * 128
+    assert nd.clip("a\x1b[31mb\x00c\nd") == "a[31mbcd"
+    assert nd.clip(FAKE_HF) == "[redacted]"
+    assert nd.clip(None) == "None" and nd.clip(12) == "12"
+    assert nd.clip("abcdef", 3) == "abc"

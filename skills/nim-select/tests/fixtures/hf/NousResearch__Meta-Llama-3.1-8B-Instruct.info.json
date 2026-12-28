@@ -1,0 +1,37 @@
+{
+ "gated": false,
+ "id": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+ "safetensors": {
+  "parameters": {
+   "BF16": 8030261248
+  },
+  "total": 8030261248
+ },
+ "sha": "d10aef7999a2b5ba950ab3974312feeedbfe0b77",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 855
+  },
+  {
+   "rfilename": "model-00001-of-00004.safetensors",
+   "size": 4976698672
+  },
+  {
+   "rfilename": "model-00002-of-00004.safetensors",
+   "size": 4999802720
+  },
+  {
+   "rfilename": "model-00003-of-00004.safetensors",
+   "size": 4915916176
+  },
+  {
+   "rfilename": "model-00004-of-00004.safetensors",
+   "size": 1168138808
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 23950
+  }
+ ]
+}

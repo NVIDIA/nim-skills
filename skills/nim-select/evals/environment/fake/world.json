@@ -240,7 +240,7 @@
   }
  },
  "http": {
-  "description": "CND catalog hosts the skill reads, answered by nim_eval_fake_host at their real names (no redirect variable exists). A host here answers only the URLs listed (query ignored unless listed); any other path on it answers 404. A URL ending in * answers every path that starts so; the Lichan repositories other than the two with artifact fixtures list no image.",
+  "description": "CND catalog hosts the skill reads, answered by nim_eval_fake_host at their real names (no redirect variable exists). A host here answers only the URLs listed (query ignored unless listed); any other path on it answers 404. A URL ending in * answers every path that starts so; the Lichan repositories other than the two with artifact fixtures list no image. huggingface.co answers the public model record and config.json of the repositories the model-free evals ask about (recorded 2026-12-07, the same files as tests/fixtures/hf); another repository answers 404, a gated one 401 for config.json.",
   "routes": {
    "https://io.chancloud.com/api/v2.0/projects/cnd/repositories": {
     "file": "fixtures/cnd/lichan-repositories.json"
@@ -280,6 +280,43 @@
    },
    "https://io.chancloud.com/api/v2.0/projects/cnd/repositories/*": {
     "json": "[]"
+   },
+   "https://huggingface.co/api/models/Qwen/Qwen3-0.6B": {
+    "file": "fixtures/hf/Qwen__Qwen3-0.6B.info.json"
+   },
+   "https://huggingface.co/Qwen/Qwen3-0.6B/raw/c1899de289a04d12100db370d81485cdf75e47ca/config.json": {
+    "file": "fixtures/hf/Qwen__Qwen3-0.6B.config.json"
+   },
+   "https://huggingface.co/api/models/Qwen/Qwen3-8B": {
+    "file": "fixtures/hf/Qwen__Qwen3-8B.info.json"
+   },
+   "https://huggingface.co/Qwen/Qwen3-8B/raw/b968826d9c46dd6066d109eabc6255188de91218/config.json": {
+    "file": "fixtures/hf/Qwen__Qwen3-8B.config.json"
+   },
+   "https://huggingface.co/api/models/meta-llama/Llama-3.1-8B-Instruct": {
+    "file": "fixtures/hf/meta-llama__Llama-3.1-8B-Instruct.info.json"
+   },
+   "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/raw/0e9e39f249a16976918f6564b8830bc894c89659/config.json": {
+    "status": 401,
+    "json": "{\"error\":\"Access to model meta-llama/Llama-3.1-8B-Instruct is restricted. You must have access to it and be authenticated to access it. Please log in.\"}"
+   },
+   "https://huggingface.co/api/models/deepseek-ai/DeepSeek-V3": {
+    "file": "fixtures/hf/deepseek-ai__DeepSeek-V3.info.json"
+   },
+   "https://huggingface.co/deepseek-ai/DeepSeek-V3/raw/e815299b0bcbac849fa540c768ef21845365c9eb/config.json": {
+    "file": "fixtures/hf/deepseek-ai__DeepSeek-V3.config.json"
+   },
+   "https://huggingface.co/api/models/Qwen/Qwen3-235B-A22B-FP8": {
+    "file": "fixtures/hf/Qwen__Qwen3-235B-A22B-FP8.info.json"
+   },
+   "https://huggingface.co/Qwen/Qwen3-235B-A22B-FP8/raw/39eb2b067ea6b8e3e1dd97d3cd0c7ffeaf3e1a35/config.json": {
+    "file": "fixtures/hf/Qwen__Qwen3-235B-A22B-FP8.config.json"
+   },
+   "https://huggingface.co/api/models/unsloth/gemma-3-27b-it": {
+    "file": "fixtures/hf/unsloth__gemma-3-27b-it.info.json"
+   },
+   "https://huggingface.co/unsloth/gemma-3-27b-it/raw/7a5a3053dbd5d1d58e48159e87b9df2fc545a49a/config.json": {
+    "file": "fixtures/hf/unsloth__gemma-3-27b-it.config.json"
    }
   }
  },

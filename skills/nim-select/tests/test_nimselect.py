@@ -141,7 +141,7 @@ def kube_tools(tmp_path: Path, nodes: Path | None = None) -> dict[str, str]:
 # --- help -----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("command", [[], ["locate"], ["resolve"], ["inspect"], ["fit"], ["select"]])
+@pytest.mark.parametrize("command", [[], ["locate"], ["resolve"], ["inspect"], ["fit"], ["select"], ["model-free"]])
 def test_every_command_has_help_with_an_example(command: list[str]) -> None:
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / "nimselect.py"), *command, "--help"],

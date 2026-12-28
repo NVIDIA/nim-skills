@@ -1,0 +1,36 @@
+{
+ "canGuestPull": true,
+ "description": "# **SGLang Model-Free NIM**\n\n## **Description:**\n\n**SGLang Model-Free NIM** is a NIM microservice container designed to support a broad range of LLMs. It includes a production-ready inference runtime with optimized inference engines from NVIDIA and the community\u2014such as SGLang. When provided with an",
+ "displayName": "SGLang Model-Free NIM",
+ "isPublic": true,
+ "labels": [
+  "nvaie:container:nvaie_supported"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  },
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 15497319569,
+ "latestTag": "latest",
+ "name": "sglang-model-free-nim",
+ "namespace": "nim/nvidia",
+ "shortDescription": "SGLang Model-Free NIM container.",
+ "tags": [
+  "2.1.7",
+  "2.1.6-muse-spark-open",
+  "2.1.6",
+  "2.1.5",
+  "2.1.4-variant-glm-5.3-flash",
+  "2.1.4",
+  "2.1.2",
+  "2.1.1",
+  "2.1.0",
+  "latest"
+ ]
+}

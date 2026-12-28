@@ -644,6 +644,12 @@ def _available(group: dict[str, Any], env: dict[str, Any], options: FitOptions) 
     return max(min([free, *limits]), 0), max(min([maybe, *limits]), 0)
 
 
+def gpus_available(group: dict[str, Any], env: dict[str, Any], options: FitOptions) -> tuple[int, int]:
+    """(known free GPUs, GPUs that may be free) of one group, as a profile check counts them:
+    on a host the idle ones and those whose use is unknown, within --max-gpus and the quota."""
+    return _available(group, env, options)
+
+
 @dataclass
 class _GroupResult:
     group: dict[str, Any]

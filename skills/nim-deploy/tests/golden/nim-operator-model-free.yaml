@@ -9,8 +9,8 @@ metadata:
     nim-deploy/run-id: golden
 spec:
   image:
-    repository: nvcr.io/nim/nvidia/llm-nim
-    tag: "2.0.0"
+    repository: nvcr.io/nim/nvidia/vllm-model-free-nim
+    tag: "2.1.7"
     pullPolicy: IfNotPresent
     pullSecrets:
     - ngc-secret
@@ -30,6 +30,8 @@ spec:
     service:
       type: ClusterIP
       port: 8000
+  userID: 1000
+  groupID: 0
   env:
   - name: NIM_MODEL_PATH
     value: "hf://Qwen/Qwen3-0.6B"
@@ -43,7 +45,7 @@ spec:
       timeoutSeconds: 1
       periodSeconds: 10
       successThreshold: 1
-      failureThreshold: 120
+      failureThreshold: 360
   readinessProbe:
     enabled: true
     probe:

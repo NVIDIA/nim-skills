@@ -1,0 +1,38 @@
+{
+ "gated": false,
+ "id": "Qwen/Qwen3-32B-AWQ",
+ "safetensors": {
+  "parameters": {
+   "BF16": 1556501504,
+   "I32": 31205621760
+  },
+  "total": 32762123264
+ },
+ "sha": "0499c3ac83fdef8810b907a23894ba91e95eddd8",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 907
+  },
+  {
+   "rfilename": "model-00001-of-00004.safetensors",
+   "size": 4966384688
+  },
+  {
+   "rfilename": "model-00002-of-00004.safetensors",
+   "size": 4998723112
+  },
+  {
+   "rfilename": "model-00003-of-00004.safetensors",
+   "size": 4949671152
+  },
+  {
+   "rfilename": "model-00004-of-00004.safetensors",
+   "size": 4410702792
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 131598
+  }
+ ]
+}

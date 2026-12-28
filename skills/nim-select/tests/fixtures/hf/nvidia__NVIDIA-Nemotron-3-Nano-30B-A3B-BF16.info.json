@@ -1,0 +1,86 @@
+{
+ "gated": false,
+ "id": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+ "safetensors": {
+  "parameters": {
+   "BF16": 31577934400,
+   "F32": 5888
+  },
+  "total": 31577937344
+ },
+ "sha": "bf77c3174f68ad409e1c2aa60daeb46e32d1c606",
+ "siblings": [
+  {
+   "rfilename": "config.json",
+   "size": 1817
+  },
+  {
+   "rfilename": "configuration_nemotron_h.py",
+   "size": 12893
+  },
+  {
+   "rfilename": "model-00001-of-00013.safetensors",
+   "size": 4991205008
+  },
+  {
+   "rfilename": "model-00002-of-00013.safetensors",
+   "size": 4992601472
+  },
+  {
+   "rfilename": "model-00003-of-00013.safetensors",
+   "size": 4992601824
+  },
+  {
+   "rfilename": "model-00004-of-00013.safetensors",
+   "size": 4995693256
+  },
+  {
+   "rfilename": "model-00005-of-00013.safetensors",
+   "size": 4980545984
+  },
+  {
+   "rfilename": "model-00006-of-00013.safetensors",
+   "size": 4999410040
+  },
+  {
+   "rfilename": "model-00007-of-00013.safetensors",
+   "size": 4992601952
+  },
+  {
+   "rfilename": "model-00008-of-00013.safetensors",
+   "size": 4992601976
+  },
+  {
+   "rfilename": "model-00009-of-00013.safetensors",
+   "size": 4995693256
+  },
+  {
+   "rfilename": "model-00010-of-00013.safetensors",
+   "size": 4992601976
+  },
+  {
+   "rfilename": "model-00011-of-00013.safetensors",
+   "size": 4995693256
+  },
+  {
+   "rfilename": "model-00012-of-00013.safetensors",
+   "size": 4995693272
+  },
+  {
+   "rfilename": "model-00013-of-00013.safetensors",
+   "size": 3239751000
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 613296
+  },
+  {
+   "rfilename": "modeling_nemotron_h.py",
+   "size": 83779
+  },
+  {
+   "rfilename": "nano_v3_reasoning_parser.py",
+   "size": 798
+  }
+ ]
+}

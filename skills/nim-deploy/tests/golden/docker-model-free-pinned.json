@@ -1,0 +1,22 @@
+[
+  "#!/usr/bin/env bash\n",
+  "# Rendered by nim-deploy for run golden. Starts one NIM container.\n",
+  "# This run passes no credential.\n",
+  "set -euo pipefail\n",
+  "mkdir -p \"$HOME/.cache/nim\"\n",
+  "docker run -d \\\n",
+  "  --name vllm-qwen-qwen3-8b \\\n",
+  "  --label nim-deploy.run=golden \\\n",
+  "  --gpus '\"device=0,1\"' \\\n",
+  "  --shm-size=16g \\\n",
+  "  -u \"$(id -u):0\" \\\n",
+  "  -e NIM_MODEL_PROFILE=vllm-tp2-pp1 \\\n",
+  "  -e NIM_MODEL_PATH=hf://Qwen/Qwen3-8B \\\n",
+  "  -e NIM_SERVED_MODEL_NAME=Qwen/Qwen3-8B \\\n",
+  "  -v \"$HOME/.cache/nim:/opt/nim/.cache\" \\\n",
+  "  -p 8000:8000 \\\n",
+  "  --restart on-failure:3 \\\n",
+  "  nvcr.io/nim/nvidia/vllm-model-free-nim:2.1.7 \\\n",
+  "  --max-model-len \\\n",
+  "  16384\n"
+]
