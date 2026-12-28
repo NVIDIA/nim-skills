@@ -881,9 +881,11 @@ def test_a_failed_client_stop_does_not_start_the_baseline(
     starts: list[list[str]] = []
 
     def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
-        if argv[6:8] == ["sh", "-c"]:
+        if argv[6:8] == ["aiperf", "profile"]:
             starts.append(argv)
             raise subprocess.TimeoutExpired(argv, timeout)
+        if argv[6:8] == ["rm", "-f"] and argv[-1].endswith("/profile_export_aiperf.json"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
         return subprocess.CompletedProcess(argv, 1, "", "access denied")
 
     monkeypatch.setattr(nb_common, "check_client_pod", lambda *_: (True, []))

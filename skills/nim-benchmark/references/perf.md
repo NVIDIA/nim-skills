@@ -22,6 +22,8 @@ endpoint, with a fixed seed, and reads the export file `profile_export_aiperf.js
 | images | none for a text model; `--images-per-request N` for a VLM |
 
 ## Endpoint checks in Kubernetes
+Before probing, confirm the Kubernetes context, namespace, and literal name of a dedicated
+benchmark pod with the user. Limit Kubernetes access to reading and executing in that pod.
 With `--client kubernetes --namespace NS --pod POD`, endpoint checks run through
 `kubectl exec` in that client pod. Use a URL the pod can reach, such as an in-cluster Service
 name. The host only needs access to the Kubernetes API. The pod needs `python3` and AIPerf.

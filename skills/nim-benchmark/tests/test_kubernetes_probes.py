@@ -269,6 +269,7 @@ def test_kubernetes_commands_require_namespace_and_pod(
 
 @pytest.mark.parametrize("pod", [
     ("--context=other", "client"), ("ns", "--help"), ("", "client"), ("ns", ""),
+    ("n" * 64, "client"), ("ns", ("a" * 63 + ".") * 3 + "a" * 62),
 ])
 def test_pod_probe_rejects_empty_or_option_like_names(
     pod: tuple[str, str], monkeypatch: pytest.MonkeyPatch,
@@ -279,6 +280,24 @@ def test_pod_probe_rejects_empty_or_option_like_names(
     monkeypatch.setattr(nb_common, "run_command", unexpected_exec)
     with pytest.raises(ValueError, match="namespace and pod"):
         nb_common.get_json(ENDPOINT + "/models", pod=pod)
+
+
+def test_pod_names_accept_the_kubernetes_length_limits() -> None:
+    nb_common.validate_pod_names("n" * 63, ("a" * 63 + ".") * 3 + "a" * 61)
+
+
+@pytest.mark.parametrize("pod", ["deployment/bench-client", "--context=other"])
+def test_cli_reports_bad_pod_names_before_exec(
+    pod: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_exec(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("invalid pod arguments must not reach kubectl")
+
+    monkeypatch.setattr(nb_common, "run_command", unexpected_exec)
+    code, result = invoke(["check", "--endpoint", ENDPOINT, "--model", MODEL,
+                           "--client", "kubernetes", "--namespace", "nim", f"--pod={pod}"], capsys)
+    assert code == 2 and result["state"] == "bad_arguments"
+    assert "literal Kubernetes namespace and pod name" in result["errors"][0]["message"]
 
 
 def pod_failure(stdout: str = "", code: int = 0, stderr: str = "") -> Any:

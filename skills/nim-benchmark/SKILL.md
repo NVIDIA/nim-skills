@@ -107,7 +107,8 @@ before including `--allow-host-network` in the dry run. A client pod cannot reac
 `facts.deployment`. `--from` approves no load: the plan still needs the user's yes.
 
 For a Kubernetes performance client, add `--client kubernetes --namespace NS --pod POD`
-to both `check` and `perf`. Endpoint and baseline probes run inside that pod, so in-cluster
+to both `check` and `perf`. Before either command, ask the user to confirm a dedicated benchmark
+pod and namespace in the active Kubernetes context. Endpoint and baseline probes run in that pod, so in-cluster
 Service names work without a host route to the cluster. The pod needs `python3` and AIPerf;
 API key variables must be set in the pod. See `references/perf.md`.
 

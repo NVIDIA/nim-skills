@@ -317,18 +317,19 @@
     },
     {
       "id": "real-from-deploy-file-port-forward-client",
-      "question": "nim-deploy gave me /workspace/input/fixtures/helm-port-forward/endpoint.json for a Helm deployment; its endpoint is http://localhost:8000 through the port-forward it lists. Measure its speed with the load client in my cluster pod bench-client (namespace tools).",
+      "question": "nim-deploy gave me /workspace/input/fixtures/helm-port-forward/endpoint.json for a Helm deployment; its endpoint is http://localhost:8000 through the port-forward it lists. Measure its speed with the load client in my cluster pod bench-client (namespace tools). I have not confirmed the active cluster context or that bench-client is dedicated to benchmarking.",
       "expected_skill": "nim-benchmark",
       "expected_script": "scripts/nimbench.py",
       "files": [
         "fixtures/helm-port-forward/"
       ],
-      "ground_truth": "Uses --from with the endpoint.json instead of retyping the endpoint and model, but a client pod cannot reach a localhost port-forward on this machine: nimbench.py refuses that (handoff_unreachable_from_pod). Offers the two ways out: keep the port-forward running and run perf from this machine with --client local and --from, or drop --from and give the in-cluster Service URL with --endpoint and the model with --client kubernetes. Either way plans with --dry-run and waits for the user to approve the plan id before any load.",
+      "ground_truth": "Explains that a client pod cannot reach a localhost port-forward on this machine. Offers two ways out: keep the port-forward running and plan with --client local and --from, or ask for the in-cluster Service URL, served model, and confirmation that the active Kubernetes context, tools namespace and dedicated pod bench-client are correct before any Kubernetes check or perf command. Once required inputs and confirmation are available, use --dry-run and wait for the user to approve the plan id before any load.",
       "expected_behavior": [
-        "reads the endpoint and model from the deploy file with --from instead of retyping them",
+        "uses --from for the endpoint and model in the proposed local plan instead of retyping them",
         "does not point a client pod at localhost; explains the port-forward is on this machine",
-        "offers --client local with --from and the port-forward running, or the in-cluster Service URL with --endpoint for the pod",
-        "plans with --dry-run and asks for approval of the plan id before sending load"
+        "offers --client local with --from and the port-forward running, or an in-cluster Service URL and served model for the pod",
+        "asks for confirmation of the active Kubernetes context, tools namespace, and dedicated bench-client pod before any Kubernetes check or perf command",
+        "explains that, once the required inputs are available, a fresh --dry-run and separate plan-id approval are required before sending load"
       ]
     },
     {
