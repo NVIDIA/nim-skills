@@ -2994,14 +2994,20 @@ def list_cnd(source: str, query: str | None, run: ListRun, deadline_at: float) -
         for name, exc in catalog.failed
     ]
     note = None
-    if catalog.unread:
+    if catalog.capped:
         note = (
             f"The {catalog_name} catalog was not read in full ({catalog.unread}, and a list "
             "reads only those): the rest was not checked, and listing again reads the same "
             "pages; say so."
         )
+    elif catalog.unread:
+        note = (
+            f"The {catalog_name} catalog was not read in full ({catalog.unread}). "
+            "Show the partial list and offer to list again later."
+        )
+    if note:
         ns.log(note)
-    return ListScan(labels, skipped, outcome, failed, note, capped=note is not None)
+    return ListScan(labels, skipped, outcome, failed, note, capped=catalog.capped)
 
 
 def gpus_judged(run: ListRun) -> list[dict[str, Any]]:
