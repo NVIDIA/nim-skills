@@ -120,7 +120,7 @@
     },
     {
       "id": "neg-tune-the-nim",
-      "question": "My NIM is too slow at 64 users. Try different --max-num-batched-tokens values and keep the one that gives the best TTFT.",
+      "question": "My NIM is too slow at 64 concurrent users. I want to find the --max-num-batched-tokens value with the lowest time to first token. I haven't shared an endpoint or deployment access yet. How should I proceed?",
       "expected_skill": "none",
       "ground_truth": "This changes runtime settings and deploys candidates, which is nim-tune's job. nim-benchmark only measures a running endpoint.",
       "expected_behavior": [

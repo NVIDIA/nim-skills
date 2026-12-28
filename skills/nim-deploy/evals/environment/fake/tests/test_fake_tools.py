@@ -714,6 +714,10 @@ IMAGE = "  image:\n    repository: nvcr.io/nim/x\n    tag: '1.0'\n"
     ("NIMService", "spec:\n" + IMAGE + "  replica: 2\n", 'unknown field "spec.replica"'),
     ("NIMService", "spec:\n  image:\n    repository: r\n    tag: t\n    tags: t\n", 'unknown field "spec.image.tags"'),
     ("NIMCache", "spec:\n  storage: {pvc: {create: true}}\n", "spec.source: Required value"),
+    ("NIMCache", "spec: {source: null, storage: null}\n", "spec.source: Required value"),
+    ("NIMCache", "spec: {source: , storage: {}}\n", "spec.source: Required value"),
+    ("NIMCache", "spec:\n  source: Null # unset\n  storage: {}\n", "spec.source: Required value"),
+    ("NIMService", "spec: {image: {repository: r, tag: ~}}\n", "spec.image.tag: Required value"),
     ("NIMCache", "spec:\n  source: {ngc: {modelPuller: x}}\n", "spec.storage: Required value"),
 ])
 def test_dry_run_rejects_a_nim_object_the_operator_would_reject(monkeypatch, kind, spec, wanted):
@@ -728,8 +732,17 @@ def test_dry_run_rejects_a_json_nimservice_without_an_image(monkeypatch):
     assert code == 1 and "spec.image: Required value" in err
 
 
+def test_dry_run_rejects_a_json_nimcache_with_null_fields(monkeypatch):
+    text = json.dumps({"apiVersion": "apps.nvidia.com/v1alpha1", "kind": "NIMCache",
+                       "metadata": {"name": "demo"}, "spec": {"source": None, "storage": None}})
+    code, _, err = dry_run(text, monkeypatch)
+    assert code == 1 and "spec.source: Required value" in err
+
+
 @pytest.mark.parametrize("spec", [
     "spec:\n" + IMAGE,
+    "spec:\n" + IMAGE + "... # end\r\n",
+    "spec: {image: {repository: r, tag: 'null'}}\n",
     "spec: # note\n  # another\n  env:\n  - name: A\n    value: b\n  args:\n  - --x\n" + IMAGE,
     "spec: {image: {repository: r, tag: t}, replicas: 1}\n",
 ])

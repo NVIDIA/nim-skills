@@ -1213,6 +1213,14 @@ NIM_KINDS = {
 IMAGE_FIELDS = frozenset(("pullPolicy", "pullSecrets", "repository", "tag"))
 
 
+def normalize_yaml_nulls(fields: dict[str, str]) -> dict[str, str | None]:
+    """Treat plain YAML null scalars like JSON null, while keeping quoted strings."""
+    return {
+        key: None if re.fullmatch(r"(?:null|Null|NULL|~)?(?:[ \t]+#[^\r\n]*)?", value.strip()) else value
+        for key, value in fields.items()
+    }
+
+
 def mapping_fields(value: Any) -> dict[str, Any]:
     """The direct keys of a mapping: a parsed dict, flow YAML, or an indented block; {} for anything else."""
     if isinstance(value, dict):
@@ -1223,7 +1231,7 @@ def mapping_fields(value: Any) -> dict[str, Any]:
     if not lines:
         return {}
     if lines[0].lstrip().startswith("{"):
-        return flow_fields("\n".join(lines).lstrip())
+        return normalize_yaml_nulls(flow_fields("\n".join(lines).lstrip()))
     indent = min(len(line) - len(line.lstrip(" ")) for line in lines)
     fields: dict[str, str] = {}
     key = None
@@ -1235,7 +1243,7 @@ def mapping_fields(value: Any) -> dict[str, Any]:
             fields[key] = inline
         elif key is not None:
             fields[key] += "\n" + line
-    return fields
+    return normalize_yaml_nulls(fields)
 
 
 def nim_spec_error(document: str, kind: str, name: str) -> str:
@@ -1273,7 +1281,7 @@ def kube_dry_run(cluster: dict[str, Any], namespace: str, opts: dict[str, str]) 
     if namespace not in cluster["namespaces"]:
         return 1, "", f'Error from server (NotFound): error when creating "{path}": namespaces "{namespace}" not found\n'
     lines = []
-    documents = re.split(r"^---[ \t]*(?:#.*)?\r?$", text, flags=re.M)  # YAML and JSON streams; `--- # note` and CRLF too
+    documents = re.split(r"^(?:---|\.\.\.)[ \t]*(?:#.*)?\r?$", text, flags=re.M)  # YAML and JSON streams
     for number, document in enumerate(documents, 1):
         document = re.sub(r"\A(?:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|\Z))+", "", document)
         if not document.strip():
