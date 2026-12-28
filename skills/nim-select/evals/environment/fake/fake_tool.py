@@ -1213,12 +1213,20 @@ NIM_KINDS = {
 IMAGE_FIELDS = frozenset(("pullPolicy", "pullSecrets", "repository", "tag"))
 
 
+YAML_STRING_TAG = re.compile(r"^(?:!!str|!<tag:yaml\.org,2002:str>)(?=\s|$)")
+
+
 def normalize_yaml_nulls(fields: dict[str, str]) -> dict[str, str | None]:
-    """Treat plain YAML null scalars like JSON null, while keeping quoted strings."""
-    return {
-        key: None if re.fullmatch(r"(?:null|Null|NULL|~)?(?:[ \t]+#[^\r\n]*)?", value.strip()) else value
-        for key, value in fields.items()
-    }
+    """Normalize empty and plain null values without discarding a literal null string."""
+    normalized: dict[str, str | None] = {}
+    for key, value in fields.items():
+        scalar = value.strip()
+        tag = YAML_STRING_TAG.match(scalar)
+        contents = scalar[tag.end():].lstrip() if tag else scalar
+        empty = re.fullmatch(r"""(?:''|"")?(?:[ \t]*#[^\r\n]*)?""", contents)
+        null = not tag and re.fullmatch(r"(?:null|Null|NULL|~)(?:[ \t]+#[^\r\n]*)?", contents)
+        normalized[key] = None if empty or null else value
+    return normalized
 
 
 def mapping_fields(value: Any) -> dict[str, Any]:
@@ -1239,7 +1247,9 @@ def mapping_fields(value: Any) -> dict[str, Any]:
         found = re.match(r"""(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(?:[ \t]+(.*))?$""", line[indent:])
         if found and len(line) - len(line.lstrip(" ")) == indent:
             key = found.group(2)
-            inline = re.sub(r"^(?:[&!]\S*[ \t]*)?(?:#.*)?", "", found.group(3) or "")
+            inline = found.group(3) or ""
+            if not YAML_STRING_TAG.match(inline):
+                inline = re.sub(r"^(?:[&!]\S*[ \t]*)?(?:#.*)?", "", inline)
             fields[key] = inline
         elif key is not None:
             fields[key] += "\n" + line

@@ -718,6 +718,9 @@ IMAGE = "  image:\n    repository: nvcr.io/nim/x\n    tag: '1.0'\n"
     ("NIMCache", "spec: {source: , storage: {}}\n", "spec.source: Required value"),
     ("NIMCache", "spec:\n  source: Null # unset\n  storage: {}\n", "spec.source: Required value"),
     ("NIMService", "spec: {image: {repository: r, tag: ~}}\n", "spec.image.tag: Required value"),
+    ("NIMService", "spec: {image: {repository: r, tag: !!str}}\n", "spec.image.tag: Required value"),
+    ("NIMService", "spec:\n  image:\n    repository: r\n    tag: !!str # empty\n", "spec.image.tag: Required value"),
+    ("NIMService", "spec:\n  image:\n    repository: r\n    tag: !!str ''\n", "spec.image.tag: Required value"),
     ("NIMCache", "spec:\n  source: {ngc: {modelPuller: x}}\n", "spec.storage: Required value"),
 ])
 def test_dry_run_rejects_a_nim_object_the_operator_would_reject(monkeypatch, kind, spec, wanted):
@@ -743,6 +746,8 @@ def test_dry_run_rejects_a_json_nimcache_with_null_fields(monkeypatch):
     "spec:\n" + IMAGE,
     "spec:\n" + IMAGE + "... # end\r\n",
     "spec: {image: {repository: r, tag: 'null'}}\n",
+    "spec:\n  image:\n    repository: r\n    tag: !!str null\n",
+    "spec:\n  image:\n    repository: r\n    tag: !<tag:yaml.org,2002:str> null\n",
     "spec: # note\n  # another\n  env:\n  - name: A\n    value: b\n  args:\n  - --x\n" + IMAGE,
     "spec: {image: {repository: r, tag: t}, replicas: 1}\n",
 ])
