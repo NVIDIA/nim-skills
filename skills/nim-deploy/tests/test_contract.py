@@ -23,7 +23,9 @@ import nd_contract
 import nextstep
 import nimdeploy
 import pytest
-from _testkit import TESTS, DOCKER_VALUES, assert_contract, make_run
+import render_docker
+import validate
+from _testkit import TESTS, DOCKER_VALUES, assert_contract, make_run, with_docs
 from _testkit import runs_home as runs_home
 from runners import docker
 
@@ -67,6 +69,18 @@ def build(paths: list[str], target: str = "docker", user: dict[str, Any] | None 
 
 def values(plan: handoff.Plan) -> dict[str, Any]:
     return {key: entry["value"] for key, entry in plan.values.items()}
+
+
+def call(capsys: pytest.CaptureFixture[str], module: Any, *argv: str) -> tuple[int, dict[str, Any]]:
+    """Run the main() of a script in this process: (exit code, the one JSON object it printed)."""
+    code = 0
+    try:
+        module.main(list(argv))
+    except SystemExit as exit_info:
+        code = int(exit_info.code or 0)
+    payload = json.loads(capsys.readouterr().out)
+    assert_contract(payload)
+    return code, payload
 
 
 # --- the golden files -----------------------------------------------------------------------
@@ -440,6 +454,68 @@ def test_the_model_mount_is_the_real_path(tmp_path: Path) -> None:
     assert entry["host"] == str(real.resolve()) and entry["container"] == str(link)
 
 
+def test_the_summary_shows_the_folder_the_approved_script_mounts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A link in model_path is resolved when the script is rendered. When it points to another
+    folder by the time the summary is made, the summary still shows the mount of the script that
+    the approval token hashes, and says where the link points now."""
+    first, second = tmp_path / "checkpoint-a", tmp_path / "checkpoint-b"
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / "config.json").write_text("{}")
+    link = tmp_path / "current"
+    link.symlink_to(first)
+    make_run(
+        {**FREE_INPUTS, "model_path": str(link), "model_profile": "vllm-tp1-pp1",
+         "model_free": "true", "skip_fit_listing": "yes"},
+        target="docker", state="render",
+    )  # fmt: skip
+    code, payload = call(capsys, render_docker, "--run", "run1")
+    assert code == 0, payload
+    with_docs(nd.load_state("run1"))
+    code, payload = call(capsys, validate, "--run", "run1", "--offline")
+    assert code == 0 and payload["ok"], payload
+    script = (nd.run_dir("run1") / "docker-run.sh").read_text()
+    assert str(first.resolve()) in script and str(second.resolve()) not in script
+
+    def model_mount() -> tuple[dict[str, str], str]:
+        summary = nextstep.approval_summary(nd.load_state("run1"))
+        return next(m for m in summary["mounts"] if m["role"] == "model"), summary["token"]
+
+    mount, token = model_mount()
+    assert mount["host"] == str(first.resolve()) and "resolves" not in mount["note"]
+    link.unlink()
+    link.symlink_to(second)
+    moved, moved_token = model_mount()
+    assert moved_token == token  # the token still binds the script that mounts the first folder
+    assert moved["host"] == str(first.resolve())  # not where the link points now
+    assert (moved["container"], moved["mode"]) == (str(link), "ro")
+    assert f"under {first.resolve()}:" in moved["note"]  # what the container can read: the mounted folder
+    assert f"{link} resolves to {second.resolve()} now" in moved["note"]
+    assert "render and validate again" in moved["note"]
+
+
+@pytest.mark.parametrize("name", ["plain", "with space", "hash#dir", "quo'te", "col:on", "dollar$HOME"])
+def test_the_mount_is_read_back_from_the_script_for_any_folder_name(tmp_path: Path, name: str) -> None:
+    real = tmp_path / name
+    real.mkdir()
+    link = tmp_path / "current"
+    link.symlink_to(real)
+    inputs = {**FREE_INPUTS, "run_id": "r1", "model_path": str(link), "model_profile": "vllm-tp1-pp1"}
+    script = tmp_path / "docker-run.sh"
+    script.write_text(docker.render_text(inputs))
+    state = {"run_id": "r1", "inputs": {"image": {"value": FREE}}, "artifacts": {str(script): "0" * 64}}
+    entry = docker.mounts(inputs)[1]
+    assert nextstep.approved_mount_host(state, entry) == str(real.resolve())
+    assert nextstep.approved_mount_host({**state, "artifacts": {}}, entry) is None  # no script to read
+    other = {**entry, "container": "/data/models/elsewhere"}
+    assert nextstep.approved_mount_host(state, other) is None  # the script names no such mount
+    # what follows the image is for the engine, not for Docker: it is never read as a mount
+    script.write_text(f"docker run -d \\\n  -p 8000:8000 \\\n  {FREE} -v /x:{link}:ro\n")
+    assert nextstep.approved_mount_host(state, entry) is None
+
+
 @pytest.mark.parametrize(
     ("inputs", "expected"),
     [
@@ -632,6 +708,16 @@ def test_model_free_restart_policy() -> None:
     for bad in ("on-failure:0", "on-failure:11", "on-failure:x", "sometimes", "on-failure:3; echo x"):
         with pytest.raises(nd.RenderError):
             docker.render_text({**FREE_INPUTS, "restart": bad})
+
+
+def test_the_render_tests_do_not_read_the_home_folder_of_whoever_runs_them(tmp_path: Path) -> None:
+    """The cases above name no cache_dir, so the render checks ~/.cache/nim under HOME. A model-free
+    run refuses that folder when HOME is a container folder such as /root, so HOME is a folder of
+    the test (set by the runs_home fixture before anything renders)."""
+    home = Path(os.environ["HOME"])
+    assert home.parent == tmp_path and home.is_dir() and not any(home.iterdir())
+    assert modelsource.mount_problem("~/.cache/nim", must_exist=False) is None
+    assert 'mkdir -p "$HOME/.cache/nim"' in docker.render_text(FREE_INPUTS)
 
 
 def test_tuned_args_merge_after_select_engine_args(tmp_path: Path) -> None:

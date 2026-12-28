@@ -158,15 +158,17 @@ def test_a_plain_recheck_of_a_finished_run_that_still_has_its_endpoint_file_runs
     assert nd.load_state("run1")["verify"]["ready"]["ready"] is True
 
 
+@pytest.mark.parametrize("step", ["wait_ready", "verify", "record", "done"])
 def test_a_recheck_that_a_limit_refuses_keeps_the_saved_readiness_result(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], step: str
 ) -> None:
     state = finished_run(NOWHERE)
-    state["attempts"]["verify"] = nd.visit_cap(state, "verify")  # the recheck cannot enter verify again
+    state["attempts"][step] = nd.visit_cap(state, step)  # the recheck cannot enter this state again
     nd.save_state(state)
     saved = nd.load_state("run1")["verify"]
     code, payload = call(capsys, verify, "ready", "--url", NOWHERE, "--run", "run1")
     assert code == nd.EXIT_PRECONDITION and payload["errors"][0]["code"] == "too_many_attempts", payload
+    assert "polls" not in payload["facts"]  # refused before it probed
     after = nd.load_state("run1")
     assert after["state"] == "done" and after["verify"] == saved  # the passing result was not overwritten
 
@@ -178,9 +180,12 @@ def test_a_run_without_a_successful_record_is_told_it_cannot_be_rechecked(
     state["record_outcome"] = {"result": "fail", "reason": "rolled back"}
     state["record_handoff"] = False
     nd.save_state(state)
+    saved = nd.load_state("run1")["verify"]
     code, payload = call(capsys, verify, "ready", "--url", NOWHERE, "--run", "run1")
     assert code == nd.EXIT_PRECONDITION and payload["errors"][0]["code"] == "recheck_unavailable", payload
     assert "budget" not in payload["errors"][0]["message"]
+    after = nd.load_state("run1")
+    assert after["state"] == "done" and after["verify"] == saved  # refused unseen: nothing was overwritten
 
 
 # --- the budget of the recheck --------------------------------------------------------------------

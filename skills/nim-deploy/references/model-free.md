@@ -45,9 +45,12 @@ the script did not print; the name the script prints is fine.
   (`parallel_size_unsupported`).
 - An argument and the env must agree too: `--tensor-parallel-size` in `extra_args` and
   `NIM_TENSOR_PARALLEL_SIZE` (likewise `--pipeline-parallel-size` and `NIM_PIPELINE_PARALLEL_SIZE`)
-  with different values are refused (`parallel_size_mismatch`). Set the size once. On Kubernetes
-  the render writes the pin as env and drops the argument, and it writes the size the summary
-  shows.
+  with different values are refused (`parallel_size_mismatch`). Set the size once. On Kubernetes a
+  run pinned by arguments alone (no `model_profile`) is rendered with the sizes as the env
+  `NIM_TENSOR_PARALLEL_SIZE` and `NIM_PIPELINE_PARALLEL_SIZE`, and the size arguments are removed
+  from `customArgs` or `spec.args`; the size is the one the summary shows. With a `model_profile`
+  the render keeps the arguments and the env as given: the profile is the env `NIM_MODEL_PROFILE`,
+  and a size in `extra_args` stays an argument.
 - No profile and no TP argument (the user built the run alone): exactly one GPU implies TP 1; more
   GPUs are `engine_not_pinned`. Set `model_profile` or `extra_args='--tensor-parallel-size N'`.
 - SGLang: names of its profiles are not verified, so a hand-off pins it by the arguments
@@ -100,6 +103,11 @@ image tag or another model first.
 - The container can read everything under the folder: the summary says how many files and GB.
   `/`, the home folder itself, system folders, a few broad folders (`/var`, `/data`, `/opt`, ...)
   and credential folders (`~/.ssh`, `~/.aws`, `~/.kube`, `~/.cache/huggingface`, ...) are refused.
+- When `model_path` is a link (for example `/data/models/current`), the script mounts the real
+  folder the link pointed to when it was rendered, at the path as written, and the summary shows
+  that mount, read from the approved script. If the link points elsewhere by the time of the
+  summary, the mount stays the one the token approves and the note says where the link points now:
+  render and validate again to mount the new folder.
 - A link that leaves the folder is `local_model_symlink_escape`. A Hugging Face cache `snapshots/`
   folder is the usual case: its files are links into `../../blobs`, which are not there inside the
   container (`Error downloading manifest: No such file or directory`). Copy it with real files
@@ -162,9 +170,24 @@ column is not evidence; readiness is `GET /v1/health/ready` answering 200.
   `facts.then_command` (the same command) again; `verify.py triage` is read-only in between.
 - The budget is `startup_timeout_min` counted from the first `wait_ready` after the last apply. When
   it is spent `verify.py ready` stops and the next step is a question to the user.
-- A container that has exited (a model-free run restarts at most 3 times with `on-failure:3`) ends
-  the wait at once: `facts.container` has the status, exit code and restarts. Run
-  `verify.py triage --docker NAME`; do not retry without a changed input.
+- Every chunk enters `wait_ready` and ends in `diagnose`, so a run with a budget may enter each of
+  them 30 times per apply (one per chunk plus 5 when the budget is above 200 minutes: 35 at 240).
+  The count starts again at every apply, as the budget does: after a failed start, a corrected
+  input (a longer `startup_timeout_min` too) and a new approval, the new start has the whole limit.
+  `render` and `apply` keep their limit of three visits for the whole run, so a run has at most
+  three applies. `facts.attempts` still counts the whole run.
+- A container that has exited ends the wait at once: `facts.container` has the status, exit code
+  and restarts. Run `verify.py triage --docker NAME`; do not retry without a changed input.
+- A container that Docker is restarting (`restarting`) does not end the wait: a retry can come up,
+  for example after a network blip during the download. A model-free run restarts a failed start
+  at most 3 times (`on-failure:3`) and is `exited` once the last one fails. With `restart=always`,
+  `unless-stopped` or `on-failure` without a limit the container is never `exited` by itself: only
+  the `ready` timeout and the startup budget end that wait, and `verify.py triage --docker NAME`
+  (read-only) shows the crash loop in the log.
+- When the health check answers 200, `verify.py ready` reads `GET /v1/models` once: `facts.models`
+  lists the served ids and `facts.max_model_len` is the context length of the first model listed,
+  from the same answer. The length is left out when that entry has none or an invalid one (not an
+  integer from 1 to 67,108,864); an answer with no model entry counts as not ready.
 - On Kubernetes the Operator's startup probe is set from the budget (minutes x 6 probes of 10 s).
   The Helm chart's probes are not changed: a long first start on Helm can be killed by them, so a
   long first start is verified on Docker and the Operator only.

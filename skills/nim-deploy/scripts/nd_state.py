@@ -584,11 +584,15 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
 
 def visit_cap(state: dict[str, Any], to: str) -> int:
     """How often a state may be entered: 3, except `wait_ready` and `diagnose` of a run with a
-    startup budget (a model-free run): max(30, chunks + 5), because every chunk of a long first
-    start ends in diagnose and goes back to wait_ready. A clock, not a counter, ends such a run."""
+    startup budget (a model-free run): max(30, chunks + 5) in each apply, because every chunk of a
+    long first start ends in diagnose and goes back to wait_ready, and the budget clock restarts at
+    an apply. A clock, not a counter, ends such a run. The counts stay for the whole run
+    (`attempts`); the visits of an earlier apply are added to this cap. render and apply keep 3 for
+    the whole run: they bound the number of applies."""
     import nd_contract  # at use time: nd_contract imports modules that import this one
 
-    return nd_contract.visit_cap_for(run_inputs(state), to, MAX_VISITS)
+    earlier = nd_contract.earlier_visits(state, to)
+    return nd_contract.visit_cap_for(run_inputs(state), to, MAX_VISITS, earlier)
 
 
 def withdraw_handoff(run_id: str) -> None:

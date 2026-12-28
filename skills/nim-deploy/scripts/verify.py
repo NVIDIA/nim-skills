@@ -7,8 +7,9 @@
   ready   poll /v1/health/ready (NIM; 503 while loading, 200 when ready) or /health (when the
           first path is 404), then GET /v1/models; a run that pins a profile also reads
           GET /v1/metadata to confirm the active profile (see profile_check); a Docker run whose
-          container has exited ends the wait at once (see container_problem); a run with a startup
-          budget (a model-free run) is waited out in chunks of at most 480 s
+          container has exited ends the wait at once, one that Docker is still restarting does not
+          (see container_problem); a run with a startup budget (a model-free run) is waited out in
+          chunks of at most 480 s
   smoke   one chat completion with max_tokens 1
   triage  match container or pod logs against log-triage.json and print the fixes
 
@@ -148,21 +149,26 @@ def get_json(
         return 0, None, str(exc)[:300]
 
 
-def served_ids(base: str) -> tuple[int, list[str], str]:
+def served_models(base: str) -> tuple[int, list[dict[str, Any]], str]:
+    """(status, the model entries that have an id, error text) of ONE GET /v1/models answer.
+
+    The ids and every other field of a model (`max_model_len`) are read from this one answer: a
+    second request could be answered by another model. An answer of an unexpected shape (`data`
+    missing, null or not a list, entries that are not objects) has no entries and never raises."""
     status, models, detail = get_json(f"{base}/v1/models")
-    items = (models or {}).get("data", []) if isinstance(models, dict) else []
-    return (
-        status,
-        [item["id"] for item in items if isinstance(item, dict) and item.get("id")],
-        detail,
-    )
+    data = models.get("data") if isinstance(models, dict) else None
+    items = data if isinstance(data, list) else []
+    return status, [item for item in items if isinstance(item, dict) and item.get("id")], detail
 
 
-def served_max_len(base: str) -> int | None:
-    """`max_model_len` of the first served model (an integer from 1 to 67,108,864), else None."""
-    _, models, _ = get_json(f"{base}/v1/models")
-    items = (models or {}).get("data", []) if isinstance(models, dict) else []
-    value = items[0].get("max_model_len") if items and isinstance(items[0], dict) else None
+def served_ids(base: str) -> tuple[int, list[str], str]:
+    status, entries, detail = served_models(base)
+    return status, [entry["id"] for entry in entries], detail
+
+
+def model_max_len(entry: dict[str, Any]) -> int | None:
+    """`max_model_len` of one /v1/models entry (an integer from 1 to 67,108,864), else None."""
+    value = entry.get("max_model_len")
     ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 67_108_864
     return value if ok else None
 
@@ -328,12 +334,17 @@ CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 def container_problem(state: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A Docker run whose container is gone: {status, exit_code, restarts}, else None.
+    """A Docker run whose container has ended: {status, exit_code, restarts}, else None.
 
     Read-only (`docker inspect`, 10 s, never printed as a command for the agent). A start of a
     model-free NIM that fails (missing repository, gated repository, tensor parallel above the
     visible GPUs) ends with the container exiting with code 1 after 10 to 20 seconds: waiting on
-    is pointless. Only for the docker runner on a host that has docker."""
+    is pointless once Docker has stopped retrying. Only `exited` and `dead` end the wait. A
+    container that is `restarting` is not over, whatever its exit code and restart count say:
+    Docker starts it again, and a retry may come up. A restart policy with a limit (on-failure:3)
+    ends in `exited` after the last retry fails; `always` and `unless-stopped` never end by
+    themselves, so the `ready` timeout and the startup budget bound that wait, not this check.
+    Only for the docker runner on a host that has docker."""
     if state is None or state["target"] != "docker" or runners.name_of(state) != "docker":
         return None
     if not shutil.which("docker"):
@@ -353,11 +364,10 @@ def container_problem(state: dict[str, Any] | None) -> dict[str, Any] | None:
     if proc.returncode != 0 or len(parts) != 3 or not all(p.lstrip("-").isdigit() for p in parts[1:]):
         return None
     status, exit_code, restarts = parts[0], int(parts[1]), int(parts[2])
-    gone = status in ("exited", "dead") or (status == "restarting" and exit_code != 0)
-    # RestartCount only counts past restarts: a container that is running now has recovered
-    # (readiness decides on its health), so only a container that is not running can be a crash loop
-    if gone or (restarts >= 2 and status != "running"):
-        return {"status": nd.clip(status, 20), "exit_code": exit_code, "restarts": restarts}
+    # RestartCount counts the restarts Docker has begun, so `restarting` with any count means
+    # another start is coming, and a running container has recovered (readiness judges its health)
+    if status in ("exited", "dead"):
+        return {"status": status, "exit_code": exit_code, "restarts": restarts}
     return None
 
 
@@ -423,16 +433,17 @@ def cmd_ready(args: argparse.Namespace) -> None:
             status, _, detail = get_json(f"{base}{health}")
         last = nd.clip(f"{health} -> {status or detail}", 300)  # an untrusted answer
         if status == 200:
-            status, ids, detail = served_ids(base)
-            if status == 200 and ids:
+            status, entries, detail = served_models(base)  # one answer: the ids and the length
+            if status == 200 and entries:
                 facts = {
                     "ready": True,
-                    "models": [nd.clip(item) for item in ids],  # untrusted: control characters, credentials
+                    # untrusted: control characters, credentials
+                    "models": [nd.clip(entry["id"]) for entry in entries],
                     "polls": polls,
                     "url": base,
                     "health_path": health,
                 }
-                length = served_max_len(base)
+                length = model_max_len(entries[0])  # the first model listed, same answer
                 if length is not None:
                     facts["max_model_len"] = length  # /v1/models carries it per model
                 check = profile_check(state, base)
@@ -478,13 +489,9 @@ def container_exited(
     triage reads the log and decides (a missing and a private repository look the same)."""
     facts = {"ready": False, "polls": polls, "url": url, "container": dead}
     remember(state, "ready", facts, "diagnose")
-    code = dead["exit_code"]
-    message = f"the container exited with code {code}; it will not start by itself"
-    if dead["status"] not in ("exited", "dead"):
-        message = (
-            f"the container keeps stopping (exit code {code}, {dead['restarts']} restarts); it "
-            "will not start by itself"
-        )
+    code, restarts = dead["exit_code"], dead["restarts"]
+    after = f" after {restarts} restart{'' if restarts == 1 else 's'}" if restarts else ""
+    message = f"the container exited with code {code}{after}; it will not start by itself"
     name = nextstep.container_name(state) if state is not None else "NAME"
     fix = (
         f"Run verify.py triage --docker {name} (read-only) to read the log, show the matches to "

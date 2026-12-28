@@ -33,12 +33,18 @@ OFFLINE_TOOL = "#!/usr/bin/env bash\necho 'offline test double' >&2\nexit 1\n"
 
 @pytest.fixture
 def runs_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the run store at a temporary folder; hide the real docker and skopeo.
+    """Point the run store and HOME at temporary folders; hide the real docker and skopeo.
 
+    HOME is an empty folder of the test, so that no test reads the home folder of whoever runs it.
+    A render checks the default cache folder (`~/.cache/nim`) against the host mount rules, and a
+    model-free run refuses it when HOME is a container folder such as `/root`.
     Image metadata lookups then fail (no network in tests); tests that need metadata put their
     own fake docker or skopeo first on PATH."""
     home = tmp_path / "nd"
     monkeypatch.setenv("NIM_DEPLOY_HOME", str(home))
+    user_home = tmp_path / "test-home"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
     offline = tmp_path / "offline-bin"
     offline.mkdir()
     for name in ("docker", "skopeo"):
