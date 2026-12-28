@@ -48,7 +48,8 @@ DEFAULT_TEMPERATURE = 0.0
 DEFAULT_MAX_TOKENS = 4096
 DEFAULT_CONCURRENCY = 32
 TRUNCATION_LIMIT = 0.05  # more cut-off answers than this share make a score invalid
-PINNED = re.compile(r"@sha256:[0-9a-f]{64}$")
+REGISTRY_DIGEST = re.compile(r"[A-Za-z0-9\[][A-Za-z0-9_.:/\[\]-]*@sha256:[0-9a-f]{64}")
+LOCAL_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 ROLLOUTS = "rollouts.jsonl"
 AGGREGATE = "rollouts_aggregate_metrics.json"
 # fields that must match for two runs to be compared
@@ -64,8 +65,22 @@ MATCH_FIELDS = (
 
 
 def is_pinned(image: str) -> bool:
-    """An image counts as pinned only with a sha256 digest, never a moving tag."""
-    return bool(PINNED.search(image))
+    """Accept a named registry digest or a full local Docker image ID."""
+    return bool(REGISTRY_DIGEST.fullmatch(image) or LOCAL_IMAGE_ID.fullmatch(image))
+
+
+def local_image_id(image: str) -> str | None:
+    """Resolve a local reference to the full ID reported by Docker's image store."""
+    try:
+        done = nb_common.run_command(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    image_id = done.stdout.strip()
+    if done.returncode == 0 and LOCAL_IMAGE_ID.fullmatch(image_id):
+        return image_id
+    return None
 
 
 def build_plan(
@@ -110,6 +125,8 @@ def build_plan(
 def gym_argv(plan: dict[str, Any], name: str, set_dir: Path, container: str) -> list[str]:
     """The docker command that runs one test set. The key is a reference, never a value."""
     argv = ["docker", "run", "--rm", "--name", container]
+    if LOCAL_IMAGE_ID.fullmatch(plan["gym_image"]):
+        argv += ["--pull=never"]
     argv += ["--network", plan.get("docker_network", "bridge")]
     argv += ["-v", f"{set_dir.resolve()}:/out", "-e", "HF_TOKEN"]
     for variable in (plan["key_env"], plan.get("judge_key_env")):

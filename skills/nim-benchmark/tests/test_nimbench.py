@@ -418,6 +418,111 @@ def test_accuracy_needs_docker(
     assert code == 3 and payload["errors"][0]["code"] == "docker_missing"
 
 
+LOCAL_GYM_IMAGE = "sha256:" + "12" * 32
+GYM_COMMIT = "1f8afc71d45fac14872d86fe300374afa2001e7a"
+IMAGE_INSPECT = ["docker", "image", "inspect", "--format", "{{.Id}}", LOCAL_GYM_IMAGE]
+
+
+@pytest.mark.parametrize("platform", ["linux/amd64", "linux/arm64"])
+def test_gym_build_returns_the_loaded_image_id(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, platform: str,
+) -> None:
+    calls = []
+
+    def docker(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        if argv[:3] == ["docker", "buildx", "build"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, LOCAL_GYM_IMAGE + "\n", "")
+
+    monkeypatch.setattr(nb_common, "run_command", docker)
+    code, payload = run(["gym-build", "--platform", platform], capsys)
+    assert code == 0
+    assert payload["facts"]["gym_image"] == LOCAL_GYM_IMAGE
+    assert payload["facts"]["gym_commit"] == GYM_COMMIT
+    build, inspect_tag, inspect_id = calls
+    assert build[-1] == f"https://github.com/NVIDIA-NeMo/Gym.git#{GYM_COMMIT}"
+    assert build[build.index("--file") + 1] == "docker/Dockerfile"
+    assert build[build.index("--build-context") + 1] == f"nemo-gym={build[-1]}"
+    assert f"GYM_GIT_REF={GYM_COMMIT}" in build
+    assert build[build.index("--platform") + 1] == platform
+    assert "--load" in build and "--push" not in build
+    assert inspect_tag == [*IMAGE_INSPECT[:-1], build[build.index("--tag") + 1]]
+    assert inspect_id == IMAGE_INSPECT
+
+
+@pytest.mark.parametrize(
+    ("problem", "exit_code", "error_code"),
+    [
+        ("docker_missing", 3, "docker_missing"),
+        ("docker_failed", 4, "gym_build_failed"),
+        ("timeout", 4, "gym_build_failed"),
+        ("no_image_id", 4, "gym_build_failed"),
+        ("image_not_loaded", 4, "gym_build_failed"),
+    ],
+)
+def test_gym_build_failures_are_structured(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+    exit_code: int,
+    error_code: str,
+) -> None:
+    def docker(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        if problem == "timeout":
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if problem == "image_not_loaded" and argv[:3] == ["docker", "image", "inspect"]:
+            if argv[-1] != LOCAL_GYM_IMAGE:
+                return subprocess.CompletedProcess(argv, 0, LOCAL_GYM_IMAGE, "")
+        return subprocess.CompletedProcess(argv, int(problem == "docker_failed"), "", "")
+
+    if problem == "docker_missing":
+        monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(nb_common, "run_command", docker)
+    code, payload = run(["gym-build"], capsys)
+    assert code == exit_code and payload["errors"][0]["code"] == error_code
+    assert "gym_image" not in payload["facts"]
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_accuracy_inspects_and_never_pulls_a_local_image_id(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    installed: bool,
+) -> None:
+    gym = FakeGym(lambda _name: items(30))
+    calls = []
+
+    def docker(argv: list[str], timeout: float = 0) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        if argv == IMAGE_INSPECT:
+            return subprocess.CompletedProcess(
+                argv, 0, LOCAL_GYM_IMAGE if installed else "sha256:" + "34" * 32, ""
+            )
+        return gym(argv, timeout)
+
+    monkeypatch.setattr(nb_common, "run_command", docker)
+    secret = token_hex(16)
+    monkeypatch.setenv("NIM_TEST_GYM_KEY", secret)
+    args = acc_args(tmp_path / "run", "--api-key-env", "NIM_TEST_GYM_KEY")
+    args[args.index("--gym-image") + 1] = LOCAL_GYM_IMAGE
+    exit_code, planned = run([*args, "--dry-run"], capsys)
+    assert calls == [IMAGE_INSPECT]
+    if not installed:
+        assert exit_code == 3 and planned["errors"][0]["code"] == "gym_image_missing"
+        return
+    assert exit_code == 0 and planned["facts"]["plan"]["gym_image"] == LOCAL_GYM_IMAGE
+    exit_code, result = run([*args, "--approved", planned["facts"]["plan_id"]], capsys)
+    assert exit_code == 0, result["errors"]
+    assert calls[:2] == [IMAGE_INSPECT, IMAGE_INSPECT]
+    assert len(gym.calls) == 1
+    command = gym.calls[0]
+    assert "--pull=never" in command and LOCAL_GYM_IMAGE in command
+    assert "+policy_api_key=${oc.env:NIM_TEST_GYM_KEY}" in command
+    assert secret not in json.dumps([planned, result, calls])
+
+
 def test_an_unreachable_or_wrong_model_stops_the_dry_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

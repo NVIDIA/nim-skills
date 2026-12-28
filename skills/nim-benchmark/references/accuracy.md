@@ -18,16 +18,56 @@ file, checks them, and scores the set.
 | test sets | `gsm8k`, `ifeval`, `mmlu_pro` (`--sets`) |
 | items | every item; `mmlu_pro` is cut to 2,000. `--limit N` sets all, `--full` removes every cut |
 | sampling | `--temperature 0`, `--max-tokens 4096`, `--repeats 1` answer per item |
-| image | `--gym-image NAME@sha256:...`; a tag is refused (`image_not_pinned`) |
+| image | `--gym-image IMAGE`, using the local ID from `gym-build` or a trusted registry digest |
 
-Gym marks these test sets experimental. Its repository has a Dockerfile (`docker/Dockerfile`), whose
-entrypoint is `gym`: build it once, or take your team's build, record its digest and pin that.
-Docker is required (`docker_missing` otherwise). The endpoint key goes in as
-`+policy_api_key=${oc.env:NAME}`: a reference, never the value.
+Gym marks these test sets experimental.
+
+## Get the Gym image
+
+Install and start Docker with Buildx. From the skill directory, run this setup command once:
+
+```bash
+python3 scripts/nimbench.py gym-build
+```
+
+The command uses the pinned NeMo Gym v0.7.0 release's `docker/Dockerfile` and loads the image
+into the active Docker context. Allow time and disk space for the CUDA base image and its
+dependencies. The builder needs access to GitHub, NGC and the package sources used by the
+Dockerfile. No requests go to the NIM during setup.
+[Pinned NeMo Gym source](https://github.com/NVIDIA-NeMo/Gym/tree/1f8afc71d45fac14872d86fe300374afa2001e7a)
+
+On Apple Silicon, use `gym-build --platform linux/arm64` with Docker Desktop. The upstream
+Dockerfile and its CUDA base support Linux arm64 and amd64. The image runs in Docker's Linux
+environment and sends requests to the NIM endpoint. If the build or its dependencies fail on
+Apple Silicon, use a Linux amd64 host that can reach the endpoint and build with
+`--platform linux/amd64`.
+
+Copy the full value from `facts.gym_image` into the accuracy command. Use the same Docker
+context for setup and measurement:
+
+```bash
+python3 scripts/nimbench.py accuracy --endpoint https://nim.example.com/v1 \
+  --model MODEL --gym-image IMAGE_ID --out runs/example --dry-run
+```
+
+The local value is a Docker image ID of the form `sha256:<64 hex>`. The runner verifies that
+this ID exists in Docker and runs it with pulling disabled. For a shared build, use the
+trusted registry image as `name@sha256:<64 hex>` instead. Moving tags, shortened IDs and bare hex
+values are refused. Use an image you trust with your keys and test data. The endpoint key
+goes in as `+policy_api_key=${oc.env:NAME}`, with the variable name passed on the command line.
+
+## Connect to the endpoint
 
 The container uses Docker bridge networking. The model, baseline and judge endpoints must be
 reachable from that network. For a host-only endpoint, use a reachable URL or ask the user to
 authorize `--allow-host-network` before planning. The dry-run plan records the network mode.
+
+For a localhost port-forward on Docker Desktop 4.34 or later, sign in to Docker Desktop.
+Go to **Settings → Resources → Network**, select **Enable host networking**, and choose
+**Apply and restart**. Keep the port-forward running and include the authorized
+`--allow-host-network` flag in the dry run and the approved run. Where host networking is
+unavailable, give Gym an endpoint reachable from the Docker bridge network.
+[Docker Desktop setup](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
 
 ## Vision-language models
 `--vlm` makes the default test sets the vision ones. Gym 0.7.0 has two that fit a single question
@@ -101,9 +141,11 @@ It is part of the plan, and the approval covers it.
 | `handoff_not_verified` | 3 | the deploy run did not pass its checks; finish nim-deploy's verify step first |
 | `handoff_mismatch` | 3 | `--endpoint` or `--model` disagrees with the `--from` file; ask the user which one they mean |
 | `handoff_endpoint_required` | 2 | `--from` with `--api-key-env` requires the trusted URL for that key in `--endpoint` |
-| `image_not_pinned` | 2 | pin the image: `name@sha256:<64 hex>` |
+| `image_not_pinned` | 2 | use `facts.gym_image` from `gym-build` or a trusted `name@sha256:<64 hex>` |
 | `judge_required`, `self_judging` | 2 | name a judge model that is not a model measured |
 | `docker_missing` | 3 | install Docker |
+| `gym_image_missing` | 3 | check that Docker is running and uses the same context as `gym-build`; if needed, build again and replan with the emitted ID |
+| `gym_build_failed` | 4 | follow `errors[].fix`; check the builder and any Docker error on stderr |
 | `endpoint_unreachable`, `model_not_served` | 3 | check the URL and the served names |
 | `tool_failed` | 4 | follow `errors[].fix`: restore output-folder access after cleanup failure, check the Docker client after startup failure, or read a saved log when named; if a client may still be running, ask the user for approval before stopping it and rerun only after the user confirms it has stopped |
 | `answers_truncated` | 4 | raise `--max-tokens`, then run again |

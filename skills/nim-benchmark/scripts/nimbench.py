@@ -7,6 +7,7 @@
 Commands:
   check     read /v1/models of the endpoint (and the baseline endpoint); send no load.
   perf      plan, then run, a speed benchmark. --dry-run prints the plan and its plan id.
+  gym-build build and load the pinned NeMo Gym release locally.
   accuracy  plan, then run, accuracy test sets. --dry-run prints the plan and its plan id.
   compare   compare a run folder with a baseline run folder and write the verdict.
 
@@ -30,7 +31,8 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from secrets import token_hex
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -51,6 +53,9 @@ from nb_common import (
 
 Errors = list[dict[str, str]]
 DEPLOY_SCHEMA = "nim-deploy/endpoint-v1"  # what nim-deploy record writes for --from
+GYM_REPO = "https://github.com/NVIDIA-NeMo/Gym.git"
+GYM_VERSION = "v0.7.0"
+GYM_COMMIT = "1f8afc71d45fac14872d86fe300374afa2001e7a"  # commit tagged v0.7.0
 
 
 def is_url(text: str) -> bool:
@@ -213,6 +218,19 @@ def precondition_errors(
                 "docker_missing",
                 "docker is not on the PATH",
                 "Install Docker, or run performance mode with --client local",
+            )
+        )
+    elif (
+        need_docker
+        and nb_accuracy.LOCAL_IMAGE_ID.fullmatch(args.gym_image)
+        and nb_accuracy.local_image_id(args.gym_image) != args.gym_image
+    ):
+        errors.append(
+            error(
+                "gym_image_missing",
+                "Docker could not find the exact local NeMo Gym image ID",
+                "Check that Docker is running and use the same Docker context as gym-build, "
+                "or rerun gym-build and plan with the new facts.gym_image",
             )
         )
     if client == "local" and not shutil.which("aiperf"):
@@ -573,6 +591,71 @@ def judge_errors(args: argparse.Namespace, sets: list[str]) -> Errors:
     return []
 
 
+def gym_build_failed(message: str, fix: str) -> NoReturn:
+    emit(
+        False,
+        "build_failed",
+        "fix_errors",
+        errors=[error("gym_build_failed", message, fix)],
+        code=EXIT_EXTERNAL,
+    )
+
+
+def cmd_gym_build(args: argparse.Namespace) -> None:
+    """Build the upstream release in Docker and return the ID verified in its image store."""
+    if not shutil.which("docker"):
+        emit(
+            False,
+            "precondition_failed",
+            "fix_errors",
+            errors=[error("docker_missing", "docker is not on the PATH", "Install Docker with Buildx")],
+            code=EXIT_PRECONDITION,
+        )
+    # A unique local tag lets Docker identify this build without racing another build.
+    # The classic and containerd image stores can report different IDs for the same build.
+    tag = f"nimbench-gym:{GYM_VERSION}-{token_hex(8)}"
+    source = f"{GYM_REPO}#{GYM_COMMIT}"
+    argv = [
+        "docker", "buildx", "build", "--load", "--progress=plain", "--tag", tag,
+        "--file", "docker/Dockerfile",
+        # The documented named source context omits .git. The default source
+        # stage keeps it, which makes Git reject the checkout's owner during uv sync.
+        "--build-context", f"nemo-gym={source}",
+        "--build-arg", f"GYM_GIT_REF={GYM_COMMIT}",
+        "--build-arg", f"NEMO_GYM_COMMIT={GYM_COMMIT}",
+    ]
+    if args.platform:
+        argv += ["--platform", args.platform]
+    argv += [source]
+    try:
+        done = nb_common.run_command(argv, timeout=7200)
+    except OSError:
+        gym_build_failed("Could not start Docker", "Check Docker and Buildx, then rerun gym-build")
+    except subprocess.TimeoutExpired:
+        gym_build_failed(
+            "The NeMo Gym build timed out after two hours",
+            "Check builder connectivity and disk space, then rerun gym-build",
+        )
+    if done.returncode:
+        print(nb_common.SCRUBBER.scrub(done.stderr), file=sys.stderr)
+        gym_build_failed(
+            f"Docker Buildx exited with status {done.returncode}",
+            "Read the build error on stderr. Check Docker, Buildx and registry access",
+        )
+    image = nb_accuracy.local_image_id(tag)
+    if image is None or nb_accuracy.local_image_id(image) != image:
+        gym_build_failed(
+            "Docker could not resolve the loaded NeMo Gym image by its full ID",
+            "Check that the builder loads images into the active Docker context, then rerun gym-build",
+        )
+    emit(
+        True,
+        "built",
+        "plan_accuracy",
+        {"gym_image": image, "gym_version": GYM_VERSION, "gym_commit": GYM_COMMIT},
+    )
+
+
 def cmd_accuracy(args: argparse.Namespace) -> None:
     errors: Errors = []
     default_sets = nb_accuracy.VISION_SETS if args.vlm else nb_accuracy.TEXT_SETS
@@ -590,8 +673,8 @@ def cmd_accuracy(args: argparse.Namespace) -> None:
         errors.append(
             error(
                 "image_not_pinned",
-                "--gym-image must end in @sha256:<64 hex>",
-                "Pin the NeMo Gym image by digest",
+                "--gym-image must be a named registry digest or a full local Docker image ID",
+                "Use a trusted name@sha256:<64 hex> image, or run gym-build and pass facts.gym_image",
             )
         )
     if args.limit is not None and args.limit < 1:
@@ -790,6 +873,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     perf.add_argument("--namespace", help="namespace of the client pod, for --client kubernetes")
     perf.add_argument("--pod", help="client pod that has aiperf installed, for --client kubernetes")
+    gym_build = sub.add_parser("gym-build", help=f"build and load NeMo Gym {GYM_VERSION} locally")
+    gym_build.add_argument(
+        "--platform", choices=("linux/amd64", "linux/arm64"),
+        help="target Linux platform; default is the Docker builder's platform",
+    )
     acc = sub.add_parser("accuracy", help="accuracy test sets with NeMo Gym, in Docker")
     add_endpoint_flags(acc, with_run=True)
     for benchmark in (perf, acc):
@@ -799,7 +887,8 @@ def build_parser() -> argparse.ArgumentParser:
             help="give the Docker client host network access in the approved plan",
         )
     acc.add_argument(
-        "--gym-image", required=True, help="NeMo Gym image pinned by digest, name@sha256:..."
+        "--gym-image", required=True,
+        help="trusted name@sha256:... image or the full local Docker image ID from gym-build",
     )
     acc.add_argument(
         "--sets",
@@ -969,13 +1058,17 @@ def main(argv: list[str] | None = None) -> None:
     errors = input_errors(args, raw)
     if errors:
         emit(False, "bad_arguments", "fix_errors", errors=errors, code=EXIT_INPUT)
-    if args.command != "compare":
+    if args.command in {"check", "perf", "accuracy"}:
         errors, code = deploy_handoff(args)
         if errors:
             emit(False, "bad_arguments", "fix_errors", errors=errors, code=code)
-    {"check": cmd_check, "perf": cmd_perf, "accuracy": cmd_accuracy, "compare": cmd_compare}[
-        args.command
-    ](args)
+    {
+        "check": cmd_check,
+        "perf": cmd_perf,
+        "gym-build": cmd_gym_build,
+        "accuracy": cmd_accuracy,
+        "compare": cmd_compare,
+    }[args.command](args)
 
 
 if __name__ == "__main__":
