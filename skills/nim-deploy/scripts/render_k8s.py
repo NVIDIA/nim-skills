@@ -48,9 +48,12 @@ run inputs read (required: image namespace context name ngc_secret gpus):
   hf_token_secret    Secret with key HF_TOKEN (default: none)
   extra_args         backend args (shell string): helm customArgs, operator spec.args
   env                extra non-secret environment, {NAME: value}
-  cache_size         model cache size (default 50Gi); storage_class (default: cluster default)
+  storage_mode       persistent (default) or ephemeral (test workloads only)
+  cache_size         persistent model cache size (default 50Gi)
+  storage_class      persistent StorageClass (default: cluster default)
 helm only:     helm_chart (default nim/nim-llm), helm_chart_version (default: latest)
-operator only: use_nimcache (default true; false when model_path is set),
+operator only: empty_dir_size_limit (optional, e.g. 80Gi, only with ephemeral storage),
+               use_nimcache (default true; false when model_path is set),
                engine (tensorrt_llm|vllm|sglang), tp (default gpus),
                service_type (ClusterIP|NodePort|LoadBalancer), service_port (8000),
                startup_failure_threshold (default 120 x 10 s = 20 min)
@@ -138,7 +141,7 @@ def _env(extra: Any) -> list[dict[str, str]]:
     return result
 
 
-def _common(inputs: dict[str, Any]) -> dict[str, Any]:
+def _common(inputs: dict[str, Any], *, operator: bool = False) -> dict[str, Any]:
     for label in ("name", "namespace", "ngc_secret", "pull_secret", "hf_token_secret"):
         value = inputs.get(label)
         if (
@@ -157,8 +160,19 @@ def _common(inputs: dict[str, Any]) -> dict[str, Any]:
         )
     if inputs.get("gpus") == "all":
         raise RenderError("gpus must be a GPU count for Kubernetes targets, not 'all'")
+    storage_mode = inputs.get("storage_mode", "persistent")
+    if storage_mode not in ("persistent", "ephemeral"):
+        raise RenderError("storage_mode must be persistent or ephemeral")
+    ephemeral = storage_mode == "ephemeral"
+    if ephemeral and inputs.get("storage_class"):
+        raise RenderError("storage_mode=ephemeral cannot use a storage_class; clear storage_class")
+    size_limit = inputs.get("empty_dir_size_limit")
+    if size_limit and (not operator or not ephemeral):
+        raise RenderError("empty_dir_size_limit requires the NIM Operator and storage_mode=ephemeral")
+    if size_limit and not _QUANTITY.fullmatch(str(size_limit)):
+        raise RenderError("empty_dir_size_limit must look like 80Gi")
     cache_size = str(inputs.get("cache_size", "50Gi"))
-    if not _QUANTITY.fullmatch(cache_size):
+    if not ephemeral and not _QUANTITY.fullmatch(cache_size):
         raise RenderError("cache_size must look like 50Gi")
     context = inputs.get("context")
     if not isinstance(context, str) or not context or any(ord(char) < 33 for char in context):
@@ -170,6 +184,8 @@ def _common(inputs: dict[str, Any]) -> dict[str, Any]:
         "replicas": whole_number(inputs, "replicas", 1),
         "pull_secret": inputs.get("pull_secret"),
         "cache_size": cache_size,
+        "ephemeral": ephemeral,
+        "size_limit": size_limit,
         "env": _env(inputs.get("env")),
         "args": parse_extra_args(inputs.get("extra_args")),
         "node_selector": node_selector(inputs),
@@ -189,9 +205,11 @@ def render_helm(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
     for key, field in (("model_path", "modelPath"), ("hf_token_secret", "hfTokenSecret")):
         if inputs.get(key):
             model[field] = str(inputs[key])
-    persistence: dict[str, Any] = {"enabled": True, "size": common["cache_size"]}
-    if inputs.get("storage_class"):
-        persistence["storageClass"] = str(inputs["storage_class"])
+    persistence: dict[str, Any] = {"enabled": not common["ephemeral"]}
+    if persistence["enabled"]:
+        persistence["size"] = common["cache_size"]
+        if inputs.get("storage_class"):
+            persistence["storageClass"] = str(inputs["storage_class"])
     pull = [{"name": common["pull_secret"]}] if common["pull_secret"] else []
     values: dict[str, Any] = {
         "image": {
@@ -266,7 +284,7 @@ def _probe(path: str, initial_delay: int, failure_threshold: int) -> dict[str, A
 
 
 def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
-    common = _common(inputs)
+    common = _common(inputs, operator=True)
     name, namespace = inputs["name"], inputs["namespace"]
     pinned = common["node_selector"]
     if common["node_hostnames"]:
@@ -282,7 +300,10 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
         "labels": {"app.kubernetes.io/managed-by": "nim-deploy"},
         "annotations": {"nim-deploy/run-id": str(inputs.get("run_id", ""))},
     }
-    use_cache = nd.flag_input(inputs, "use_nimcache", not inputs.get("model_path"))
+    ephemeral = common["ephemeral"]
+    use_cache = nd.flag_input(inputs, "use_nimcache", not ephemeral and not inputs.get("model_path"))
+    if ephemeral and use_cache:
+        raise RenderError("storage_mode=ephemeral cannot use NIMCache; set use_nimcache=false")
     pvc = {
         "create": True,
         "storageClass": str(inputs.get("storage_class", "")),
@@ -290,7 +311,11 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
         "volumeAccessMode": "ReadWriteOnce",
     }
     documents: list[dict[str, Any]] = []
-    if use_cache:
+    if ephemeral:
+        storage: dict[str, Any] = {"emptyDir": {}}
+        if common["size_limit"]:
+            storage["emptyDir"]["sizeLimit"] = str(common["size_limit"])
+    elif use_cache:
         model_filter: dict[str, Any] = {}
         if inputs.get("model_profile"):
             model_filter["profiles"] = [str(inputs["model_profile"])]
@@ -314,7 +339,7 @@ def render_operator(inputs: dict[str, Any]) -> list[dict[str, Any]]:
                 "spec": cache_spec,
             }
         )
-        storage: dict[str, Any] = {
+        storage = {
             "nimCache": {"name": name, "profile": str(inputs.get("model_profile", ""))}
         }
     else:

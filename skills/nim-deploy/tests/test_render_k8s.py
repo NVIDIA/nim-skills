@@ -331,3 +331,25 @@ def test_renderer_returns_json_when_handoff_lock_cannot_be_opened(
     assert exc.value.code == nd.EXIT_PRECONDITION
     assert [error["code"] for error in payload["errors"]] == ["run_update_failed"]
     assert nd.load_state("run1") == before
+
+
+@pytest.mark.parametrize("limit", [{}, {"sizeLimit": "80Gi"}])
+def test_ephemeral_operator_renders_only_a_service_with_empty_dir(limit: dict[str, str]) -> None:
+    inputs = {**BASE, "storage_mode": "ephemeral", "model_profile": "pinned"}
+    if limit:
+        inputs["empty_dir_size_limit"] = limit["sizeLimit"]
+    service, = render_k8s.render_operator(inputs)
+    assert service["kind"] == "NIMService"
+    assert service["spec"]["storage"] == {"emptyDir": limit}
+    assert {"name": "NIM_MODEL_PROFILE", "value": "pinned"} in service["spec"]["env"]
+
+
+def test_ephemeral_helm_disables_persistence_without_pvc_settings() -> None:
+    values, _ = render_k8s.render_helm({**BASE, "storage_mode": "ephemeral"})
+    assert values["persistence"] == {"enabled": False}
+
+
+@pytest.mark.parametrize("extra", [{"storage_class": "longhorn"}, {"use_nimcache": True}])
+def test_ephemeral_operator_rejects_persistent_settings(extra: dict[str, Any]) -> None:
+    with pytest.raises(nd.RenderError, match="ephemeral"):
+        render_k8s.render_operator({**BASE, "storage_mode": "ephemeral", **extra})

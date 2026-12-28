@@ -28,6 +28,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import approvals as ap
 import handoff as ho
+import kube_preflight
 import nd_common as nd
 import nextstep as ne
 import placement
@@ -303,10 +304,11 @@ def cmd_docs_check(args: argparse.Namespace) -> None:
         message = f"run {args.run} is already approved; its docs check is part of the approval"
         refuse(state["state"], "run_approved", message, "Start a new run.", nd.EXIT_REFUSED)
     urls = args.url or []
+    versions = args.doc_version or []
     if args.offline:
-        if urls or not args.reason:
-            fix = "Use --offline --reason TEXT and no --url, only after the user agreed."
-            refuse(state["state"], "bad_docs_check", "--offline needs --reason and no --url", fix)
+        if urls or versions or not args.reason:
+            fix = "Use --offline --reason TEXT without --url or --doc-version, only after the user agreed."
+            refuse(state["state"], "bad_docs_check", "--offline needs --reason and no docs URLs or versions", fix)
         check: dict[str, Any] = {
             "mode": "offline",
             "urls": [],
@@ -316,22 +318,37 @@ def cmd_docs_check(args: argparse.Namespace) -> None:
         }
     else:
         bad = [u for u in urls if not re.fullmatch(r"https?://\S+", u)]
-        if not urls or bad or not args.doc_version or not args.note:
-            fix = "Pass --url URL (repeat), --doc-version V and --note 'port=...; env=...'."
+        if not urls or bad or not versions or not args.note:
+            fix = "Pass --url URL (repeat), --doc-version PRODUCT=V and --note 'port=...; env=...'."
             refuse(
                 state["state"],
                 "bad_docs_check",
                 "an online docs check needs urls, a version and a note",
                 fix,
             )
+        legacy_version = ""
+        by_product = {}
+        for arg in versions:
+            product, sep, version = arg.partition("=")
+            if not sep and len(versions) == 1 and product.strip():
+                legacy_version = product
+            elif product in ne.DOC_PRODUCTS and version.strip() and product not in by_product:
+                by_product[product] = version.strip()
+            else:
+                refuse(
+                    state["state"], "bad_docs_check", "invalid or repeated docs version",
+                    "Pass --doc-version nim=V, operator=V or chart=V once per product, "
+                    "or pass one bare --doc-version V for a legacy check.",
+                )
         check = {
             "mode": "online",
             "urls": urls,
-            "doc_version": args.doc_version,
+            "doc_version": legacy_version,
+            **({"doc_versions": by_product} if by_product else {}),
             "note": args.note,
             "reason": "",
         }
-    texts = [str(check.get("note", "")), str(check.get("reason", ""))]
+    texts = [str(check.get("note", "")), str(check.get("reason", "")), *versions]
     if any(nd.looks_secret("note", text) for text in texts):
         refuse(
             state["state"],
@@ -473,6 +490,21 @@ def cmd_approve(args: argparse.Namespace) -> None:
                 "selector": checked.get("selector"), "token": args.token,
                 "context": nd.input_value(state, "context"),
             }
+        before = state.get("kubernetes_check") or {}
+        cluster, errors = kube_preflight.check(state, checked)
+        if errors:
+            error = errors[0]
+            refuse(state["state"], error["code"], error["message"], error["fix"], nd.EXIT_PRECONDITION)
+        if before.get("live") and any(
+            cluster.get(key) != before.get(key) for key in ("storage", "operator_version", "operator_warning")
+        ):
+            refuse(
+                state["state"], "kubernetes_preflight_changed",
+                "The storage or installed Operator facts changed since validation.",
+                f"Run {ne.script(f'nimdeploy.py advance {args.run} --to render')}, render and "
+                "validate again, and show the user the new summary",
+                nd.EXIT_PRECONDITION,
+            )
         state["placement_check"] = checked
         nd.save_state(state)
     now = nd.utc_now()
@@ -729,7 +761,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     docs.add_argument("run")
     docs.add_argument("--url", action="append", metavar="URL", help="a docs page read (repeat)")
-    docs.add_argument("--doc-version", help="the docs version, e.g. 2.1.4 or 2.1.x")
+    docs.add_argument(
+        "--doc-version", action="append", metavar="PRODUCT=VERSION",
+        help="version read for nim, operator or chart (repeat once per product); accepts one bare version",
+    )
     docs.add_argument(
         "--note", help="the facts taken from the docs, e.g. 'port=8000; env=NGC_API_KEY'"
     )

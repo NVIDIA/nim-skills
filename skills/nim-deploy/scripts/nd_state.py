@@ -543,7 +543,7 @@ def docs_problem(state: dict[str, Any], now: datetime | None = None) -> tuple[st
     check = state.get("docs_check")
     fix = (
         "Fetch the official docs listed for this target in references/docs-sources.md, then run "
-        "nimdeploy.py docs-check RUN --url URL --doc-version V --note TEXT (or, only after the "
+        "nimdeploy.py docs-check RUN --url URL --doc-version PRODUCT=V --note TEXT (or, only after the "
         "user agreed the docs cannot be reached: --offline --reason TEXT)."
     )
     if not check:
