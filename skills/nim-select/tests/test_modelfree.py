@@ -1282,6 +1282,60 @@ def test_a_context_above_the_models_limit_is_not_handed_off() -> None:
     assert mf(f"hf://{QWEN}", hub_routes=routes).handoff is not None
 
 
+UNSIZED = ("unfinished download", "gguf file", "unknown quantization", "gpu memory not known")
+
+
+def unsized_folder(tmp_path: Path, kind: str) -> tuple[Path, str | None]:
+    """A folder whose config.json allows 8192 tokens, and the environment file to judge it on;
+    `kind` says why the model is not sized."""
+    folder = tmp_path / "acme-7b"
+    folder.mkdir()
+    config = {**fixture_json("hf", "Qwen__Qwen3-8B.config.json"), "max_position_embeddings": 8192}
+    if kind == "unknown quantization":
+        config["quantization_config"] = {"quant_method": "bitsandbytes"}
+    (folder / "config.json").write_text(json.dumps(config))
+    weights = {
+        "unfinished download": [(f"model-0000{i}-of-00004.safetensors", 4_000_000_000) for i in (1, 2, 3)],
+        "gguf file": [("model.gguf", 5_000_000_000)],
+    }.get(kind, [("model.safetensors", 16_381_470_720)])
+    for name, size in weights:
+        with open(folder / name, "wb") as handle:
+            handle.truncate(size)
+    if kind == "unfinished download":  # the fourth shard, still being downloaded
+        partial = folder / ".cache" / "huggingface" / "download"
+        partial.mkdir(parents=True)
+        (partial / "model-00004-of-00004.safetensors.0123abcd.incomplete").write_bytes(b"x")
+    env_file = write_env(tmp_path, host_env(memory_mib=None)) if kind == "gpu memory not known" else None
+    return folder, env_file
+
+
+@pytest.mark.parametrize("kind", UNSIZED)
+def test_a_context_above_the_models_limit_is_not_handed_off_when_the_model_is_not_sized(tmp_path: Path, kind: str) -> None:
+    """A folder with an unfinished download, whose config.json allows 8192 tokens, asked for 16384
+    on one GPU: unknown because the folder is incomplete, and the engine rejects 16384 all the
+    same. The estimate returned before the limit was read, so a hand-off was written for it; it
+    is refused as for a complete checkpoint. The same for a model that is not sized for another
+    reason, and for a GPU whose memory is not known."""
+    folder, env_file = unsized_folder(tmp_path, kind)
+    asked = ("--tensor-parallel-size", "1", "--max-model-len")
+    over = mf(str(folder), *asked, "16384", env_file=env_file)
+    estimate = over.facts["estimate"]
+    assert over.code == 0 and over.payload["state"] == "unknown" and over.payload["next"] == "ask_user"
+    assert over.handoff is None and "handoff" not in over.facts
+    assert estimate["max_model_len_limit"] == 8192 and estimate["confidence"] == "none"
+    assert any("above the model's 8192" in w for w in over.facts["warnings"])
+    note = " ".join(over.facts["notes"])
+    assert "--max-model-len 16384 is above the 8192 tokens this model allows" in note and "ask the user" in note
+    assert "how many GPUs" not in note
+    # a length the model allows keeps the hand-off the folder had
+    fine = mf(str(folder), *asked, "8192", env_file=env_file)
+    assert fine.payload["state"] == "unknown" and fine.payload["next"] == "confirm_with_user"
+    assert fine.handoff is not None and fine.handoff["engine_args"][:2] == ["--max-model-len", "8192"]
+    assert "max_model_len_limit" not in fine.facts["estimate"]
+    if kind == "unfinished download":  # it is still the incomplete folder that is reported first
+        assert estimate["reasons"][0].startswith("incomplete checkpoint")
+
+
 def k8s_groups(*groups: tuple[str, str | None, int, float]) -> dict[str, Any]:
     """A Kubernetes environment of mixed architecture (its own `arch` is None) with one GPU group
     per (name, arch, count, GiB)."""

@@ -96,7 +96,10 @@ Numbers are copied from the script's output, never computed.
   `config.json`) keeps the size the user gave.
 - A `--max-model-len` above the model's own (8192 limit, 16384 asked) is never `fits` and has no hand-off:
   the engine rejects it. Say the warning and ask for a length at or below the limit (the note names it)
-  or none; a length at or below the limit keeps its hand-off.
+  or none; a length at or below the limit keeps its hand-off. The limit is read from `config.json` alone
+  (`estimate.max_model_len_limit`, with rope scaling applied), so it holds also for a model that is not
+  sized (an incomplete folder, a GGUF or bitsandbytes checkpoint) and for a GPU of unknown memory; with
+  no readable `config.json`, or one that names no length, there is no limit to state.
 - Always: the revision note and, for a folder, that it was read on this machine and must exist at the
   same path on the GPU host. For a gated repository: the user accepts its terms on Hugging Face and
   exports `HF_TOKEN` where nim-deploy runs; ask for no value.
@@ -175,7 +178,7 @@ no expert or data parallelism, no speculative decoding, no China distributor ima
 
 ## The hand-off
 `facts.handoff` is written for `fits` and `unknown` when a tensor parallel size is chosen; never for
-`does_not_fit`. Fields:
+`does_not_fit`, and never for a `--max-model-len` above the model's own context length. Fields:
 
 | field | meaning |
 |---|---|
