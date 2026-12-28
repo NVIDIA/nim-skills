@@ -310,6 +310,8 @@ def evaluate_group(
                 f"tensor parallel {wanted} cannot split this model: " + "; ".join(bad),
                 *result["reasons"],
             ]
+        # the context limit is the model's, not the GPU's: a length above it is refused here too
+        est.state_context_limit(result, est.config_facts(data), opts.max_model_len)
     else:
         kv_bytes = 1.0 if opts.kv_cache_dtype == "fp8" else 2.0
         tps = (wanted,) if wanted is not None else None

@@ -128,15 +128,28 @@ The cache job uses the same selector to keep node-local storage on the selected 
 type. This does not guarantee service placement on the exact caching node: a local
 PV's node affinity can restrict which matching node the service can use.
 
-The profile chosen in nim-select is the one that runs. It is always pinned: Docker and Helm
+The profile chosen in nim-select is the one that runs. In mode `pinned` (the default: an absent or
+unknown `profile_mode` counts as `pinned`) it is always pinned: Docker and Helm
 `NIM_MODEL_PROFILE`, Operator NIMCache `profiles` and `nimCache.profile`, nim CLI `--profile`.
 The approval summary shows `handoff.profile` (id, a name built from backend, precision, TP and PP,
 "chosen in nim-select", and how it is pinned). A profile the image does not have is never dropped
 to let NIM pick another: stop and ask (triage `profile-not-found`). A blank `model_profile` is
-refused (`profile_not_pinned`, exit 2), and `validate.py` fails a run made from results that has no
-pinned profile, so no approval summary is produced for it. The exceptions are a model-free run and an
-embedding, reranking or BioNeMo NIM that its select file records as `profile_mode` `args` or
-`automatic` (the table above): no profile is pinned for them, and `validate.py` asks for none.
+refused (`profile_not_pinned`, exit 2), and `validate.py` fails a run made from results in mode
+`pinned` that has no pinned profile, so no approval summary is produced for it.
+
+The exceptions are a model-free hand-off and an embedding, reranking or BioNeMo NIM whose
+`profile_mode` is `args` or `automatic` (the table above: such a NIM must be named by its image
+repository; a file that does not qualify is refused if it says so). Such a hand-off needs no
+`model_profile` and `validate.py` asks for none. A model-free run pins by arguments or not at all:
+
+- `args` pins by the engine arguments (SGLang runs this way, because its profile names are not
+  verified): `--tensor-parallel-size N` after the image on Docker, the env
+  `NIM_TENSOR_PARALLEL_SIZE` and `NIM_PIPELINE_PARALLEL_SIZE` on Kubernetes. With more than one
+  GPU, or `gpus=all`, and no such size, `validate.py` stops with `engine_not_pinned`.
+- `automatic` pins nothing: the NIM chooses. An embedding, reranking or BioNeMo NIM that
+  nim-select records as `automatic` (it publishes no profile, or one) is started the same way.
+
+Without a `model_profile`, the summary's `handoff.profile` shows the `mode` and no `id`.
 
 After start, `verify.py ready` reads `GET /v1/metadata`. The public NIM API reference says it
 returns the active profile, model info and license; the exact JSON shape is not verified against

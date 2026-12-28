@@ -101,11 +101,12 @@ Each error has a code, a message and a fix; the exit code is 2 unless noted.
 | code | when |
 |---|---|
 | `model_source_missing`, `model_source_invalid` | no `NIM_MODEL_PATH` in `docker.env` (or the base NIMService's `spec.env`); or it breaks the grammar: `hf://ORG/NAME[:REV]`, `ngc://ORG[/TEAM]/NAME:VERSION`, `s3://` or `gs://`, `modelscope://ORG/NAME[:REV]`, or an absolute folder. A bare `org/name`, a relative path, `file://`, `http://`, a query string, `@`, `%`, a space or a credential is invalid |
+| `model_source_unreadable` | the base NIMService sets `NIM_MODEL_PATH` with `valueFrom` (or without a value): the runner cannot read it, so it can neither check the source nor compare it with `model`. Write the source as a plain `value` in `spec.env` (`valueFrom` is for a secret such as `HF_TOKEN`) and set `model` to the same string. The approved run refuses it too, and `write_recommended.py` refuses a result whose NIMService ran without a readable `NIM_MODEL_PATH` (exit 3: `model_source_unreadable`, or `model_source_missing` when it has none) |
 | `model_source_mismatch` | the campaign's `model` is not the `NIM_MODEL_PATH` of the shared environment (or of the base NIMService's `spec.env`). A result names the model and carries the environment, so both must be the exact same source; `write_recommended.py` refuses the same (exit 3). A campaign with no `model` is not refused here: the writer asks for it (`model_unknown`) |
 | `model_source_positional` | a candidate's `args`, or the base manifest's `spec.args`, starts with the model, has a model after `--`, or holds a `scheme://` value anywhere. Put it in `NIM_MODEL_PATH`: a positional model silently beats the variable, and the launch line shows only a temporary folder, so no setting can be proved |
 | `served_name_mismatch` | `NIM_SERVED_MODEL_NAME` differs from `workload.model` (the smoke test and AIPerf send `workload.model`). Warning `served_name_unset`: set it, so the name does not depend on the NIM version |
 | `parallel_size_mismatch` | the profile NAME parses (`vllm-tp<N>-pp<M>[-feat_lora]`) and N x M differs from a candidate's `gpus`; otherwise the run fails after the pull |
-| `profile_selection_in_candidate` | a candidate sets `--tensor-parallel-size`, `-tp`, `--pipeline-parallel-size`, `-pp`, `--enable-lora`, `NIM_TENSOR_PARALLEL_SIZE`, `NIM_PIPELINE_PARALLEL_SIZE`, or a `NIM_MODEL_PROFILE` that differs from the shared one. A candidate may not set a `NIM_MODEL_PATH` that differs from the shared one either (`model_source_invalid`: the model is the constant of the study). A pin that only one candidate carries, when the shared env has none, stays valid measured evidence, but two candidates pinned to different profiles are refused with this code (a pin must equal the baseline's), and each pin is checked against that candidate's GPUs (`parallel_size_mismatch`) |
+| `profile_selection_in_candidate` | a candidate sets `--tensor-parallel-size`, `-tp`, `--pipeline-parallel-size`, `-pp`, `--enable-lora`, `NIM_TENSOR_PARALLEL_SIZE`, `NIM_PIPELINE_PARALLEL_SIZE`, or a `NIM_MODEL_PROFILE` that differs from the shared one. A candidate may not set a `NIM_MODEL_PATH` that differs from the shared one either (`model_source_invalid`: the model is the constant of the study). A pin that only one candidate carries, when the shared env has none, stays valid measured evidence, but two candidates pinned to different profiles are refused with this code (a pin must equal the baseline's), and each pin is checked against that candidate's GPUs (`parallel_size_mismatch`). A pin whose id does not parse (a 64-hex id) names no layout to check against the GPUs, and another GPU count is another layout: a candidate whose `gpus` differs from the baseline's is refused with this code too, once the profile is pinned (in the shared env, or on the baseline or the candidate). A candidate already refused for its pin or its parallel sizes is not reported again. Without any pin nothing declares a layout: the plan only warns (`model_free_unpinned`) |
 | `model_cache_missing` | a remote source and no `docker.cache_dir`: every candidate would download again. Set `cache_dir` (a host folder mounted at `/opt/nim/.cache`) or `allow_cold_start`. This also stops an older model-free campaign that ran without a cache folder: it now needs `allow_cold_start` |
 | `local_model_not_mounted`, `model_dir_invalid`, `model_dir_extra_mount` (all exit 2, also when the real path of `model_dir` is the cause) | a folder source outside `docker.model_dir`, or no `model_dir`; an unsafe or malformed `model_dir`; a `-v`, `--volume`, `--mount`, `--volumes-from` or `--tmpfs` in `extra_run_args` (the model folder has `model_dir`, the cache has `cache_dir`) |
 | `local_model_missing`, `local_model_no_config`, `local_model_symlink_escape`, `local_model_not_regular`, `local_model_too_large` (dry run, exit 3) | the folder is missing or unreadable; has no `config.json`; holds a link that resolves outside it (a Hugging Face cache `snapshots/` folder mounted alone fails this way; an absolute link that only resolves on the host path is refused too, because the container sees the folder at `docker.model_dir`; tell the user which links to replace with real files, for example with `cp -L` or `huggingface-cli download --local-dir`, let the user do it and repeat the dry run; never change host files yourself); `config.json` is not a regular file; more than 20,000 entries or deeper than 12 levels |
@@ -178,14 +179,17 @@ write the full flag. An abbreviation of `--trust-remote-code` is refused even wi
 - Without `NIM_SERVED_MODEL_NAME` the NIM serves the repository id of an `hf://` source and the
   container path of a local folder; set it, and keep `workload.model` equal to it.
 - A candidate may not move the pin. Layout (TP, PP, LoRA) is profile selection: report it as its
-  own study, never as tuning.
+  own study, never as tuning. A different `gpus` is a layout change too: every candidate keeps the
+  baseline's `gpus` (the untuned NIM's GPUs per replica), whether or not the pinned profile's name
+  parses (`profile_selection_in_candidate`).
 - The NIM Operator: `targets.render` replaces `spec.args` of the base NIMService with the
-  candidate's and keeps `spec.env`, so the pin must be in `spec.env` (the base NIMService that
-  `nim-deploy` makes has it there). Arguments in the base `spec.args` are dropped by every
-  candidate (`base_args_dropped`). A volume the NIMService creates is deleted with it, so every
-  candidate downloads the model again (`model_cache_not_shared`): use an existing claim
-  (`storage.pvc` with `create: false` and a name) or a NIMCache. The token comes from the base
-  manifest's `valueFrom`; the skill never creates a secret.
+  candidate's and keeps `spec.env`, so the model source and the pin must be plain values in
+  `spec.env` (the base NIMService that `nim-deploy` makes has them there; a source set with
+  `valueFrom` is refused, `model_source_unreadable`). Arguments in the base `spec.args` are
+  dropped by every candidate (`base_args_dropped`). A volume the NIMService creates is deleted
+  with it, so every candidate downloads the model again (`model_cache_not_shared`): use an
+  existing claim (`storage.pvc` with `create: false` and a name) or a NIMCache. The token comes
+  from the base manifest's `valueFrom`; the skill never creates a secret.
 - The first start downloads the model: an image pull, the weights and the profile build. It can
   pass the default `--ready-timeout 2700` for a large model. For a remote source the dry run
   advises `--ready-timeout 3600`; use the same value in the dry run and the run (the plan id

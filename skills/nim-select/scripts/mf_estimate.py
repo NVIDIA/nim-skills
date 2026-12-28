@@ -613,6 +613,35 @@ def classify_tp(row: dict[str, Any], conf: str, gpu_gib: float, length: int) -> 
     return "unknown", why
 
 
+def above_limit_note(asked: int, limit: int) -> str:
+    """The note for a `--max-model-len` above the model's own context length."""
+    return f"--max-model-len {asked} is above the model's {limit}; the engine rejects it"
+
+
+def context_limit(f: Facts | None, max_model_len: int | None) -> int | None:
+    """The model's own context length (`default_len`: `max_position_embeddings` with the rope
+    scaling the engine applies) when `max_model_len` is above it, else None; also None when no
+    length is asked or none could be read (`f` is None without a readable config.json, and a
+    length of 0 is no limit). The engine rejects a length above it at start whatever the weights
+    are, so it is judged from config.json alone: a model that is not sized has the limit too."""
+    if f is None or not max_model_len:
+        return None
+    return f.default_len if max_model_len > f.default_len > 0 else None
+
+
+def state_context_limit(result: dict[str, Any], f: Facts | None, max_model_len: int | None) -> dict[str, Any]:
+    """`result` with `max_model_len_limit` and its note (`above_limit_note`) when `max_model_len`
+    is above the model's own context length (`context_limit`), so that no hand-off is made for a
+    length the engine rejects. It holds for a result that sizes nothing (an incomplete folder, a
+    model the estimator does not know) as for one `decide` sizes, which has both already. Left as
+    it is when no limit is read."""
+    limit = context_limit(f, max_model_len)
+    if max_model_len and limit and "max_model_len_limit" not in result:
+        result["max_model_len_limit"] = limit
+        result["notes"] = [*result.get("notes", []), above_limit_note(max_model_len, limit)]
+    return result
+
+
 def decide(
     f: Facts, file_bytes: int | None, param_dtype: str | None, weights_from: str, has_config: bool,
     gpus: int, gpu_gib: float, max_model_len: int | None = None, gmu: float = DEFAULT_GMU,
@@ -632,10 +661,11 @@ def decide(
         return out
     length = max_model_len or f.default_len or 4096
     too_long = ""
-    if max_model_len and max_model_len > f.default_len > 0:
-        too_long = f"--max-model-len {max_model_len} is above the model's {f.default_len}; the engine rejects it"
+    limit = context_limit(f, max_model_len)
+    if max_model_len and limit:
+        too_long = above_limit_note(max_model_len, limit)
         f.notes.append(too_long)
-        out["max_model_len_limit"] = f.default_len
+        out["max_model_len_limit"] = limit
     assumed = not max_model_len and not f.default_len
     if assumed:
         f.caps.append("config.json names no context length; 4096 tokens are assumed")
@@ -828,14 +858,21 @@ def weight_size(data: ModelData) -> tuple[dict[str, Any], int | None, str]:
     return picked, nbytes, origin
 
 
+def config_facts(data: ModelData) -> Facts | None:
+    """The Facts of the model's config.json, None when it could not be read."""
+    if data.config is None:
+        return None
+    return facts_from_config(data.config, dominant_dtype(data.parameters))
+
+
 def split_problems(data: ModelData, tp: int) -> list[str]:
     """Why the model's layers and heads cannot be split `tp` ways, from its config.json alone (the
     reasons of `tp_ok`); empty when it can, and also when the config is missing or does not size
     the model, so nothing is claimed about a source that cannot be read. For a caller that cannot
     estimate memory (a GPU of unknown memory) and still must refuse a size that cannot work."""
-    if data.config is None:
+    f = config_facts(data)
+    if f is None:
         return []
-    f = facts_from_config(data.config, dominant_dtype(data.parameters))
     return [] if f.unknown else tp_ok(f, tp)
 
 
@@ -848,11 +885,14 @@ def estimate_model(
     sizes, with the weights read as `weight_size` says. The result carries `weights` (format,
     bytes, origin, notes), `confidence` capped at `low` when the weights are not from file sizes
     (and never `fits` then), and `facts` (a few checked figures of the model). A local folder that
-    is not one whole checkpoint is `unknown` and sized from nothing (`incomplete_checkpoint`). An
-    exception inside is the caller's `estimator_failed`."""
+    is not one whole checkpoint is `unknown` and sized from nothing (`incomplete_checkpoint`). A
+    `max_model_len` above the model's own context length is stated as `max_model_len_limit` (with a
+    note) in every result for a model whose config.json is read and names one, also when the model
+    is not sized (`state_context_limit`). An exception inside is the caller's `estimator_failed`."""
+    f = config_facts(data)  # None when config.json could not be read: no context length to state
     stopped = incomplete_checkpoint(data)
     if stopped:
-        return stopped
+        return state_context_limit(stopped, f, max_model_len)
     picked, nbytes, origin = weight_size(data)
     result: dict[str, Any] = {
         "weights": {"format": picked["format"], "bytes": nbytes, "from": origin if nbytes else None, "notes": list(picked["notes"])}
@@ -860,23 +900,23 @@ def estimate_model(
     if picked["format"] == "gguf":
         result.update(basis="estimate", label=LABEL, confirmed=False, verdict="unknown", confidence="none",
                       reasons=["gguf checkpoint: not sized by this estimator"], candidates=[], best_tp=None)  # fmt: skip
-        return result
+        return state_context_limit(result, f, max_model_len)
     if picked["format"] == "pytorch_bin":
         result["weights"]["notes"].append("pytorch .bin only: the precision of the stored tensors is unknown")
     if nbytes is None:
         result.update(basis="estimate", label=LABEL, confirmed=False, verdict="unknown", confidence="none",
                       reasons=["no weight file sizes"], candidates=[], best_tp=None)  # fmt: skip
-        return result
+        return state_context_limit(result, f, max_model_len)
     names = {str(s.get("rfilename")) for s in data.siblings}
-    if data.config is None and "adapter_config.json" in names and "config.json" not in names:
+    if f is None and "adapter_config.json" in names and "config.json" not in names:
         result.update(basis="estimate", label=LABEL, confirmed=False, verdict="unknown", confidence="none",
                       reasons=["adapter-only repository: it holds no base model config"], candidates=[], best_tp=None)  # fmt: skip
         return result
-    if data.config is None:
+    if f is None:
         result.update(estimate_from_weights_only(nbytes, gpus, gpu_gib, data.config_problem or "", tps, dominant_dtype(data.parameters)))
         return result
-    f = facts_from_config(data.config, dominant_dtype(data.parameters))
     result.update(decide(f, nbytes, dominant_dtype(data.parameters), origin, True, gpus, gpu_gib, max_model_len, gmu, kv_bytes, tps, extra_caps))
+    state_context_limit(result, f, max_model_len)  # `decide` states it for a model it sizes, not for one it does not know
     result["facts"] = {
         "model_type": shown_name(f.model_type),
         "layers": f.layers,

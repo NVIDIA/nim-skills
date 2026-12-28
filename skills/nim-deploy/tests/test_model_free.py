@@ -730,10 +730,13 @@ def fake_inspect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, c
     [
         ("exited 1 0", True),
         ("exited 0 0", True),
+        ("exited 1 3", True),  # on-failure:3 has used up its retries: Docker gave up
         ("dead 137 0", True),
-        ("restarting 1 1", True),
+        ("restarting 1 1", False),  # Docker starts it again: a retry may come up
         ("restarting 0 0", False),
-        ("restarting 0 2", True),
+        ("restarting 0 2", False),
+        ("restarting 1 3", False),  # the last retry of on-failure:3 is still to come
+        ("paused 0 5", False),  # paused by hand: not a crash
         ("running 0 2", False),  # restarted twice and running now: not a failure, health decides
         ("running 0 3", False),
         ("running 0 1", False),

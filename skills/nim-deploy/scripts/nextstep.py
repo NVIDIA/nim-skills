@@ -495,9 +495,31 @@ FAMILY_SOURCES = (
 )  # fmt: skip
 
 
+def approved_mount_host(state: dict[str, Any], entry: dict[str, str]) -> str | None:
+    """The host folder the approved script mounts for a `model` entry, read from the recorded
+    script itself (the file the approval token hashes), or None when no script names that mount.
+
+    A link in the model path is resolved when the script is rendered. It may point elsewhere when
+    the summary is made, and the summary must show what the script mounts."""
+    tail = f":{entry['container']}:{entry['mode']}"
+    image = str(nd.input_value(state, "image") or "")
+    for key in sorted(state.get("artifacts", {})):
+        try:
+            words = shlex.split(artifact_path(state, key).read_text(), comments=True)
+        except (OSError, ValueError):
+            continue
+        if image and image in words:  # what follows the image is for the engine, not for Docker
+            words = words[: words.index(image)]
+        for flag, spec in zip(words, words[1:]):
+            if flag == "-v" and spec.endswith(tail) and spec != tail:
+                return spec[: -len(tail)]
+    return None
+
+
 def mounts_summary(state: dict[str, Any]) -> list[dict[str, Any]]:
     """The host folders the container mounts (Docker), with the expanded cache path and, for a
-    model folder, what the container can read there."""
+    model folder, what the container can read there. The model folder is the one the approved
+    script mounts; when its path now resolves to another folder, the note says so."""
     make = getattr(runners.runner_of(state), "mounts", None) if state["target"] == "docker" else None
     if make is None:
         return []
@@ -507,7 +529,14 @@ def mounts_summary(state: dict[str, Any]) -> list[dict[str, Any]]:
         if entry["role"] == "cache":
             item["host_path"] = str(Path(entry["host"]).expanduser())
         elif entry["role"] == "model":
-            item["note"] = modelsource.folder_note(entry["host"])
+            mounted = approved_mount_host(state, entry) or entry["host"]
+            item["host"] = mounted
+            item["note"] = modelsource.folder_note(mounted)
+            if mounted != entry["host"]:
+                item["note"] += (
+                    f"; {entry['container']} resolves to {entry['host']} now, but the approved "
+                    f"script mounts {mounted}: render and validate again to mount the new folder"
+                )
         elif entry["role"] == "weights":
             item["note"] = "the NIM reads its model files here"
         shown.append(item)

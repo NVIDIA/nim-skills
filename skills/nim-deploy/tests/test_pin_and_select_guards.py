@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import engineargs as ea
 import handoff
+import modelsource
 import nd_common as nd
 import nd_contract
 import nimdeploy
@@ -136,6 +138,22 @@ def test_the_kubernetes_render_of_one_source_is_unchanged(kind: str) -> None:
     assert env["NIM_TENSOR_PARALLEL_SIZE"] == "2" and args == ["--max-num-seqs", "8"]
 
 
+@pytest.mark.parametrize("kind", ["helm", "operator"])
+def test_the_kubernetes_render_keeps_the_arguments_and_env_of_a_run_with_a_profile(kind: str) -> None:
+    """Only a run pinned by arguments alone gets its sizes as env and loses the size arguments (the
+    cases above). With a model_profile the profile is the pin, the env NIM_MODEL_PROFILE, and the
+    arguments and the env are rendered as given (references/model-free.md)."""
+    named = {**K8S, "gpus": 2, "model_profile": "vllm-tp2-pp1", "env": {},
+             "extra_args": "--tensor-parallel-size 2 --max-num-seqs 8"}  # fmt: skip
+    env, args = rendered(kind, named)
+    assert env["NIM_MODEL_PROFILE"] == "vllm-tp2-pp1" and "NIM_TENSOR_PARALLEL_SIZE" not in env
+    assert args == ["--tensor-parallel-size", "2", "--max-num-seqs", "8"]
+    sized = {**named, "extra_args": "--max-num-seqs 8", "env": ENV_TP2}
+    env, args = rendered(kind, sized)
+    assert env["NIM_TENSOR_PARALLEL_SIZE"] == "2" and "NIM_PIPELINE_PARALLEL_SIZE" not in env
+    assert args == ["--max-num-seqs", "8"]
+
+
 @pytest.mark.parametrize("target", ["docker", "helm", "nim-operator"])
 def test_validate_refuses_an_env_and_an_argument_that_disagree(
     capsys: pytest.CaptureFixture[str], target: str
@@ -162,6 +180,15 @@ def test_validate_accepts_the_same_size_in_both_places(
     with_docs(nd.load_state("run1"))
     code, payload = call(capsys, validate, "--run", "run1", "--offline")
     assert code == 0 and payload["ok"], payload
+
+
+def test_the_docker_cases_do_not_read_the_home_folder_of_whoever_runs_them(tmp_path: Path) -> None:
+    """The Docker cases name no cache_dir, so the render checks ~/.cache/nim under HOME. A model-free
+    run refuses that folder when HOME is a container folder such as /root, so HOME is a folder of
+    the test (set by the runs_home fixture before anything renders)."""
+    home = Path(os.environ["HOME"])
+    assert home.parent == tmp_path and home.is_dir() and not any(home.iterdir())
+    assert modelsource.mount_problem("~/.cache/nim", must_exist=False) is None
 
 
 # --- a select file that is not model-free pins its profile --------------------------------------

@@ -842,3 +842,104 @@ def test_a_scaled_context_out_of_range_is_unknown_and_a_rope_type_is_never_echoe
     assert "unrecognized rope scaling x4: default context 16384" in odd["notes"]
     named = run_scaled(vicuna_16k(rope_scaling={"type": "my-rope_1.0", "factor": 4.0}))
     assert "my-rope_1.0 rope scaling x4: default context 16384" in named["notes"]
+
+
+# the ways a model is not sized, each of which returns before the cache is sized
+NOT_SIZED = (
+    "unfinished download", "missing shard", "git-lfs pointer", "short of the index", "gguf file",
+    "no weight sizes", "unknown quantization", "unknown architecture",
+)  # fmt: skip
+
+
+def not_sized_data(way: str, config: dict[str, Any]) -> est.ModelData:
+    """A model with this config.json that is not sized, in one of the NOT_SIZED ways."""
+    gib = est.GIB
+    names = shard_names()
+    shards = [{"rfilename": n, "size": 4 * gib} for n in names]
+    single = [{"rfilename": "model.safetensors", "size": 16 * gib}]
+    return {
+        "unfinished download": est.ModelData(
+            [*shards[:3], {"rfilename": names[3] + ".incomplete", "size": 2 * gib}], None, None, config, None, local=True
+        ),
+        "missing shard": est.ModelData(shards[:3], None, 16 * gib, config, None, local=True, index_shards=names),
+        "git-lfs pointer": est.ModelData([{"rfilename": "model.safetensors", "size": 135}], None, None, config, None, local=True),
+        "short of the index": est.ModelData([*shards[:2], {**shards[2], "size": gib}, shards[3]], None, 16 * gib, config, None, local=True),
+        "gguf file": est.ModelData([{"rfilename": "model.gguf", "size": 5 * gib}], None, None, config, None),
+        "no weight sizes": est.ModelData([{"rfilename": "model.safetensors"}], None, None, config, None),
+        "unknown quantization": est.ModelData(single, None, None, {**config, "quantization_config": {"quant_method": "bitsandbytes"}}, None),
+        "unknown architecture": est.ModelData(single, None, None, {**config, "model_type": "mamba"}, None),
+    }[way]  # fmt: skip
+
+
+@pytest.mark.parametrize("way", NOT_SIZED)
+def test_a_model_that_is_not_sized_still_states_the_context_limit(way: str) -> None:
+    """The context a model allows is in its config.json, whatever its weights are: 16384 asked of a
+    model of 8192 is rejected by the engine. Only the result for a model `decide` sized said so, so
+    an unfinished download (or a GGUF file, or an unknown quantization) with --max-model-len 16384
+    on one GPU was handed off for a length the model cannot use."""
+    config = small_config(max_position_embeddings=8192)
+    data = not_sized_data(way, config)
+    plain = est.estimate_model(data, 1, 80.0, tps=(1,))
+    assert plain["verdict"] == "unknown" and plain["confidence"] == "none" and plain["candidates"] == [], way
+    assert "max_model_len_limit" not in plain, way
+    over = est.estimate_model(data, 1, 80.0, max_model_len=16384, tps=(1,))
+    assert over["max_model_len_limit"] == 8192, way
+    assert over["notes"] == ["--max-model-len 16384 is above the model's 8192; the engine rejects it"], way
+    assert (over["verdict"], over["confidence"], over["reasons"]) == (plain["verdict"], plain["confidence"], plain["reasons"]), way
+    for asked in (8192, 4096):  # a length the model allows: nothing to state
+        within = est.estimate_model(data, 1, 80.0, max_model_len=asked, tps=(1,))
+        assert "max_model_len_limit" not in within and not any(n.startswith("--max-model-len") for n in within.get("notes", [])), (way, asked)
+    # a complete checkpoint of the same model states the same limit and note
+    whole = est.ModelData([{"rfilename": "model.safetensors", "size": 16 * est.GIB}], None, None, config, None)
+    sized = est.estimate_model(whole, 1, 80.0, max_model_len=16384, tps=(1,))
+    assert sized["max_model_len_limit"] == over["max_model_len_limit"] and over["notes"][0] in sized["notes"]
+
+
+def test_the_limit_of_a_model_that_is_not_sized_counts_the_rope_scaling() -> None:
+    """The limit is the default context of the facts, as for a complete checkpoint: 4096 positions
+    with linear rope scaling by 4 are served at 16384, so 8192 is not above it and 16385 is."""
+    config = vicuna_16k()
+    pointer = est.ModelData([{"rfilename": "model.safetensors", "size": 135}], None, None, config, None, local=True)
+    results = {n: est.estimate_model(pointer, 1, 23.0, max_model_len=n) for n in (4096, 8192, 16384, 16385)}
+    assert {n: r.get("max_model_len_limit") for n, r in results.items()} == {4096: None, 8192: None, 16384: None, 16385: 16384}
+    assert not_sized(results[16385]) and "git-lfs" in results[16385]["reasons"][0]
+    assert run_scaled(config, max_model_len=16385)["max_model_len_limit"] == 16384  # the limit of a sized model
+
+
+def test_no_limit_is_stated_when_config_json_gives_none() -> None:
+    """With no readable config.json, a config that names no context length or one out of range,
+    there is no limit to state: the result is what it was."""
+    pointer = [{"rfilename": "model.safetensors", "size": 135}]
+    context_keys = ("max_position_embeddings", "max_sequence_length", "seq_length", "n_positions")
+    configs = {
+        "no config.json": None,
+        "no context length": {k: v for k, v in small_config().items() if k not in context_keys},
+        "context out of range": small_config(max_position_embeddings=2**27),
+    }
+    for name, config in configs.items():
+        data = est.ModelData(pointer, None, None, config, None if config else "missing", local=True)
+        result = est.estimate_model(data, 1, 80.0, max_model_len=16384)
+        assert not_sized(result) and "max_model_len_limit" not in result, name
+        assert not any(n.startswith("--max-model-len") for n in result.get("notes", [])), name
+
+
+def test_a_hostile_config_does_not_break_a_model_that_is_not_sized() -> None:
+    """The facts of config.json are read for a result that sizes nothing too, to state the limit:
+    a value out of range is `unknown` there as it is for a sized model, never an exception."""
+    good = small_config(max_position_embeddings=8192)
+    for change in (
+        {"num_hidden_layers": 5_000_000_000}, {"hidden_size": 2**21}, {"num_key_value_heads": [8, 8]},
+        {"rope_scaling": {"rope_type": "yarn", "factor": 1e308}}, {"text_config": 5},
+        {"quantization_config": {"quant_method": "awq", "group_size": 10**30}},
+        {"layer_types": ["full_attention"] * 5}, {"full_attention_interval": 10**9},
+    ):  # fmt: skip
+        for way in ("unfinished download", "gguf file", "no weight sizes"):
+            result = est.estimate_model(not_sized_data(way, {**good, **change}), 1, 80.0, max_model_len=16384)
+            assert result["verdict"] == "unknown" and result["confidence"] == "none", (way, change)
+
+
+def test_context_limit_is_a_length_above_the_default_context_that_was_read() -> None:
+    f = est.facts_from_config(vicuna_16k())
+    assert [est.context_limit(f, n) for n in (None, 0, 1, 16384, 16385, 2**26)] == [None, None, None, None, 16384, 16384]
+    assert est.context_limit(None, 16385) is None  # config.json was not read
+    assert est.context_limit(est.Facts(), 16385) is None  # it names no length: nothing is a limit

@@ -35,7 +35,8 @@ and the log line. Show them to the user, then ask which fix to take. Change an i
 - Readiness stays 503 for a long time: large models load slowly. Docker: wait and read the log.
   Operator: raise `startup_failure_threshold` (default 120 x 10 s = 20 minutes; a model-free run
   derives it from `startup_timeout_min`). A model-free first start is waited out in chunks
-  (`references/model-free.md`); a container that has exited ends the wait at once.
+  (`references/model-free.md`); a container that has exited ends the wait at once, one that Docker
+  is still restarting does not.
 - `profile` mismatch on SGLang vs vLLM images: the profile name starts with the engine
   (`vllm-...`, `sglang-...`).
 - Smoke test returns 404 for the model: use the id from `GET /v1/models` (`--model ID`).
@@ -43,4 +44,6 @@ and the log line. Show them to the user, then ask which fix to take. Change an i
 ## Rules
 Look at the triage output and this page before a retry. Three visits to a state is the limit for failure retries; after
 that stop and show the user every error so far. Readiness polling is not a retry: while
-`startup_budget_left_min` is above 0, keep running `verify.py ready` (a BioNeMo or model-free start).
+`startup_budget_left_min` is above 0, keep running `verify.py ready` (a BioNeMo or model-free start). A run with a
+startup budget waits in chunks, so `wait_ready` and `diagnose` have a higher limit there that starts again at each
+apply (`references/model-free.md`).

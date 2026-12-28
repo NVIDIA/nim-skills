@@ -153,14 +153,27 @@ def chunks_for(minutes: int) -> int:
     return math.ceil(minutes * 60 / CHUNK_SECONDS)
 
 
-def visit_cap_for(inputs: dict[str, Any], to: str, default: int) -> int:
+def visit_cap_for(inputs: dict[str, Any], to: str, default: int, earlier: int = 0) -> int:
     """How often `to` may be entered: `max(30, chunks + 5)` for wait_ready and diagnose of a
-    budget run, else `default` (3)."""
+    budget run, else `default` (3). The startup clock restarts at an apply and so does this cap:
+    `earlier`, how often `to` was entered before the most recent apply (see `earlier_visits`), is
+    added to it."""
     if to in ("wait_ready", "diagnose"):
         minutes, _ = startup_minutes(inputs)
         if minutes is not None:
-            return max(LONG_START_VISITS_MIN, chunks_for(minutes) + 5)
+            return max(LONG_START_VISITS_MIN, chunks_for(minutes) + 5) + earlier
     return default
+
+
+def earlier_visits(state: dict[str, Any], to: str) -> int:
+    """How often `to` was entered before the most recent entry into `apply`, 0 for a run that was
+    never applied. For `wait_ready` and `diagnose` these are the visits of earlier deployments of
+    the run: none until the run is applied a second time."""
+    history = state.get("history") or []
+    applies = [i for i, entry in enumerate(history) if entry.get("to") == "apply"]
+    if not applies:
+        return 0
+    return sum(1 for entry in history[: applies[-1]] if entry.get("to") == to)
 
 
 def startup_clock(state: dict[str, Any]) -> datetime | None:

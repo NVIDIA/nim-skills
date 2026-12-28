@@ -13,7 +13,7 @@ command that `nimdeploy.py status RUN` prints after approval.
 A model-free run (`references/model-free.md`) renders no `NGC_API_KEY` line and no `-e NGC_API_KEY`
 unless its source is `ngc://`; a local model folder adds `-v DIR:DIR:ro` after the cache mount and a
 check that the folder exists before `docker run`; the restart policy is `on-failure:3`, so a start
-that fails ends by itself and the container stays `exited`:
+that fails is tried again up to 3 times and then ends: the container stays `exited`:
 
 ```bash
 docker run -d \
