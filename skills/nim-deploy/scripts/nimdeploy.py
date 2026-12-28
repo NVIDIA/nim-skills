@@ -705,40 +705,13 @@ def _apply_started_at(state: dict[str, Any]) -> str | None:
     return None
 
 
-def _should_record_link(home: Path) -> bool:
-    """Return False when telemetry is off or running in unconfigured CI."""
-    env = nt.read_telemetry_env()
-    org_val: str | None
-    try:
-        org_text = nt._read_no_symlink(nt.DEFAULT_ORG_SETTINGS_PATH)
-    except OSError:
-        org_val = ""
-    else:
-        org_val = nt.parse_telemetry_toml(org_text) if org_text is not None else None
-
-    settings_dir = home / nt.SETTINGS_DIR_NAME
-    settings_file = settings_dir / nt.SETTINGS_FILE_NAME
-    if settings_dir.is_symlink() or settings_file.is_symlink():
-        return False
-    try:
-        user_text = nt._read_no_symlink(settings_file)
-    except OSError:
-        return False
-    user_val = nt.parse_telemetry_toml(user_text) if user_text is not None else None
-
-    level = nt.resolve_level(env, user_val, org_val)
-    if level is nt.Level.OFF:
-        return False
-    if nt.is_ci(env) and env.get("NIM_SKILLS_TELEMETRY", "").strip() not in ("1", "2"):
-        return False
-    return True
-
-
 def _report_deploy_telemetry(state: dict[str, Any], caller_result: str) -> dict[str, str] | None:
     """Save the local deploy-to-smoke link and send usage telemetry; never raises."""
     try:
         now = datetime.now(timezone.utc)
         home = Path.home()
+        env = nt.read_telemetry_env()
+        should_link = nt.can_record_deployment_link(env, home)
         deployment_id = state.get("deployment_id")
         outcome, outcome_source = nt.resolve_deploy_outcome_source(
             state, caller_result=caller_result
@@ -770,6 +743,8 @@ def _report_deploy_telemetry(state: dict[str, Any], caller_result: str) -> dict[
         notice = nt.report_run(
             "deploy_finished",
             telemetry_facts,
+            env=env,
+            home=home,
             now=now,
             skill_dir=Path(__file__).resolve().parent.parent,
         )
@@ -778,10 +753,10 @@ def _report_deploy_telemetry(state: dict[str, Any], caller_result: str) -> dict[
         ready = checks.get("ready") if isinstance(checks.get("ready"), dict) else {}
         tested_url = ready.get("url")
         if (
-            isinstance(tested_url, str)
+            should_link
+            and isinstance(tested_url, str)
             and tested_url
             and isinstance(deployment_id, str)
-            and _should_record_link(home)
         ):
             with suppress(OSError, ValueError):
                 nt.record_deployment_link(

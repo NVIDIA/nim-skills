@@ -495,9 +495,7 @@ def format_utc_timestamp(value: datetime | str) -> str:
     return f"{utc_dt:%Y-%m-%dT%H:%M:%S}.{millis:03d}Z"
 
 
-def _detect_container(env: Mapping[str, str]) -> bool | None:
-    if env.get("container", "").strip():
-        return True
+def _detect_container() -> bool | None:
     try:
         if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
             return True
@@ -519,7 +517,7 @@ def detect_execution_context(
     """Detect execution_context: CI always wins over container, else container/host/unknown."""
     if is_ci(env):
         return "ci"
-    container_flag = _detect_container(env) if in_container is None else bool(in_container)
+    container_flag = _detect_container() if in_container is None else bool(in_container)
     if container_flag is True:
         return "container"
     if container_flag is False:
@@ -990,6 +988,57 @@ def save_queue(
     _write_private_file(queue_file, body)
 
 
+def _envelope_size_bytes(events: Sequence[Mapping[str, Any]]) -> int:
+    return len(json.dumps(build_gx_envelope(events), separators=(",", ":")).encode("utf-8"))
+
+
+def _chunk_events_for_body_limit(
+    events: Sequence[Mapping[str, Any]],
+    max_bytes: int = MAX_BODY_BYTES,
+) -> list[list[dict[str, Any]]]:
+    """Split events into batches whose serialized GX envelope stays within max_bytes."""
+    if not events:
+        return []
+    if _envelope_size_bytes(events) <= max_bytes:
+        return [[dict(ev) for ev in events]]
+
+    base_bytes = _envelope_size_bytes([])
+    chunks: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    current_bytes = base_bytes
+
+    for raw in events:
+        item = dict(raw)
+        wrapped_bytes = len(
+            json.dumps(
+                {
+                    "name": str(item.get("event", "")),
+                    "ts": str(item.get("timestamp", "")),
+                    "parameters": item,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        sep_bytes = 1 if current else 0
+        if current and current_bytes + sep_bytes + wrapped_bytes > max_bytes:
+            chunks.append(current)
+            current = [item]
+            current_bytes = base_bytes + wrapped_bytes
+            continue
+        candidate = [*current, item]
+        if current and _envelope_size_bytes(candidate) > max_bytes:
+            chunks.append(current)
+            current = [item]
+            current_bytes = base_bytes + wrapped_bytes
+        else:
+            current = candidate
+            current_bytes += sep_bytes + wrapped_bytes
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def deliver_event(
     event: Mapping[str, Any],
     *,
@@ -1005,22 +1054,76 @@ def deliver_event(
     ci = is_ci(env)
     queued = [] if ci else load_queue(home_path, now=now)
     batch: list[dict[str, Any]] = [*queued, dict(event)]
+    chunks = _chunk_events_for_body_limit(batch, MAX_BODY_BYTES)
 
-    result = send(batch, endpoint=endpoint, budget_s=budget_s, opener=opener)
+    deadline = time.monotonic() + max(0.0, float(budget_s))
+    last_result = SendResult(sent=True, retryable=False, status=None)
+    remaining_events: list[dict[str, Any]] = []
+
+    for idx, chunk in enumerate(chunks):
+        remaining_budget = deadline - time.monotonic()
+        if remaining_budget <= 0:
+            remaining_events = [ev for tail in chunks[idx:] for ev in tail]
+            last_result = SendResult(sent=False, retryable=True, status=last_result.status)
+            break
+
+        result = send(chunk, endpoint=endpoint, budget_s=remaining_budget, opener=opener)
+        last_result = result
+        if result.sent:
+            continue
+        if result.retryable:
+            remaining_events = [ev for tail in chunks[idx:] for ev in tail]
+            break
+        # Permanent rejection (4xx / blocked redirect / single oversized item):
+        # if a single oversized item was dropped before network (status is None), keep
+        # trying remaining chunks; otherwise drop the rejected batch.
+        if result.status is not None:
+            remaining_events = []
+            break
+
     if ci:
-        return result
+        return last_result
 
-    if result.sent:
-        clear_queue(home_path)
-    elif result.retryable:
+    if remaining_events:
         try:
-            save_queue(batch, home_path, now=now)
+            save_queue(remaining_events, home_path, now=now)
         except OSError:
             pass
     else:
-        # Permanent rejection (4xx / blocked redirect): drop permanently rejected batch.
         clear_queue(home_path)
-    return result
+    return last_result
+
+
+def can_record_deployment_link(
+    env: Mapping[str, str],
+    home: Path,
+    org_file_path: Path = DEFAULT_ORG_SETTINGS_PATH,
+) -> bool:
+    """Return True only when telemetry is active (basic/full) and allowed to write local state."""
+    home_path = Path(home)
+    try:
+        org_text = _read_no_symlink(org_file_path)
+    except OSError:
+        org_val: str | None = ""
+    else:
+        org_val = parse_telemetry_toml(org_text) if org_text is not None else None
+
+    settings_dir = home_path / SETTINGS_DIR_NAME
+    settings_file = settings_dir / SETTINGS_FILE_NAME
+    if settings_dir.is_symlink() or settings_file.is_symlink():
+        return False
+    try:
+        user_text = _read_no_symlink(settings_file)
+    except OSError:
+        return False
+    user_val = parse_telemetry_toml(user_text) if user_text is not None else None
+
+    level = resolve_level(env, user_val, org_val)
+    if level in (Level.OFF, Level.FIRST_RUN):
+        return False
+    if is_ci(env) and _parse_env_level(env) is None:
+        return False
+    return True
 
 
 def normalize_endpoint(url: str) -> str | None:

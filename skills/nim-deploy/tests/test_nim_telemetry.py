@@ -1435,3 +1435,169 @@ def test_nimdeploy_record_ci_and_off_write_no_files(
     capsys.readouterr()
     assert not (home_dnt / ".nim-skills").exists()
 
+
+def _full_smoke_event(now: datetime, idx: int) -> dict[str, Any]:
+    return nt.build_event(
+        "smoke_check_finished",
+        nt.Level.FULL,
+        {
+            "skill_version": "0.1.0",
+            "build_id": "nim-smoke-check-0.1.0-abcdef123456",
+            "installation_id": str(uuid.uuid4()),
+            "execution_context": "container",
+            "agent": "claude-code",
+            "access_method": "kubernetes_port_forward",
+            "outcome": "interrupted",
+            "deployment_id": str(uuid.uuid4()),
+            "duration_ms": 1000 + idx,
+            "inference_verified": True,
+            "inference_backend": "sglang",
+            "backend_source": "model_metadata",
+        },
+        now=now + timedelta(seconds=idx),
+    )
+
+
+def test_deliver_event_chunks_101_full_events_within_64kib_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    t0 = datetime(2026, 12, 23, 5, 0, 0, tzinfo=timezone.utc)
+    queued = [_full_smoke_event(t0, i) for i in range(nt.QUEUE_MAX_ITEMS)]
+    current = _full_smoke_event(t0, nt.QUEUE_MAX_ITEMS)
+    nt.save_queue(queued, tmp_path, now=t0 + timedelta(seconds=nt.QUEUE_MAX_ITEMS))
+
+    # Confirm the combined 101-event envelope genuinely exceeds MAX_BODY_BYTES.
+    combined_bytes = len(
+        json.dumps(nt.build_gx_envelope([*queued, current]), separators=(",", ":")).encode("utf-8")
+    )
+    assert combined_bytes > nt.MAX_BODY_BYTES
+
+    sent_bodies: list[bytes] = []
+    sent_ids: list[str] = []
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def read(self, n: int = -1) -> bytes:
+            return b"{}"
+
+    def ok_opener(req: urllib.request.Request, timeout: float = 3.0) -> FakeResp:
+        assert req.data is not None
+        raw = bytes(req.data)
+        assert len(raw) <= nt.MAX_BODY_BYTES
+        sent_bodies.append(raw)
+        payload = json.loads(raw.decode("utf-8"))
+        sent_ids.extend(item["parameters"]["event_id"] for item in payload["events"])
+        return FakeResp()
+
+    res = nt.deliver_event(
+        current,
+        env={},
+        home=tmp_path,
+        endpoint="http://127.0.0.1:9/v1.1/events/json",
+        budget_s=2.0,
+        opener=ok_opener,
+        now=t0 + timedelta(seconds=nt.QUEUE_MAX_ITEMS + 1),
+    )
+    assert res.sent is True
+    assert len(sent_bodies) >= 2
+    expected_ids = [ev["event_id"] for ev in [*queued, current]]
+    assert sent_ids == expected_ids
+    assert nt.load_queue(tmp_path, now=t0 + timedelta(seconds=nt.QUEUE_MAX_ITEMS + 1)) == []
+
+
+def test_deliver_event_preserves_remaining_chunks_on_partial_503(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    t0 = datetime(2026, 12, 23, 5, 0, 0, tzinfo=timezone.utc)
+    queued = [_full_smoke_event(t0, i) for i in range(nt.QUEUE_MAX_ITEMS)]
+    current = _full_smoke_event(t0, nt.QUEUE_MAX_ITEMS)
+    now = t0 + timedelta(seconds=nt.QUEUE_MAX_ITEMS + 1)
+    nt.save_queue(queued, tmp_path, now=now)
+
+    delivered_ids: list[str] = []
+    calls = 0
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def read(self, n: int = -1) -> bytes:
+            return b"{}"
+
+    def first_ok_then_503(req: urllib.request.Request, timeout: float = 3.0) -> FakeResp:
+        nonlocal calls
+        calls += 1
+        assert req.data is not None
+        if calls == 1:
+            payload = json.loads(bytes(req.data).decode("utf-8"))
+            delivered_ids.extend(item["parameters"]["event_id"] for item in payload["events"])
+            return FakeResp()
+        raise urllib.error.HTTPError("http://127.0.0.1", 503, "Unavailable", {}, None)
+
+    res = nt.deliver_event(
+        current,
+        env={},
+        home=tmp_path,
+        endpoint="http://127.0.0.1:9/v1.1/events/json",
+        budget_s=2.0,
+        opener=first_ok_then_503,
+        now=now,
+    )
+    assert res.sent is False
+    assert res.retryable is True
+    remaining = nt.load_queue(tmp_path, now=now)
+    remaining_ids = [ev["event_id"] for ev in remaining]
+    all_ids = [ev["event_id"] for ev in [*queued, current]]
+    assert len(delivered_ids) > 0
+    assert len(remaining_ids) > 0
+    assert delivered_ids + remaining_ids == all_ids
+
+
+def test_nimdeploy_first_run_does_not_write_deployments_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "fresh-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("NIM_SKILLS_TELEMETRY", raising=False)
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+
+    # First run: writes telemetry.toml (basic) and emits notice, but must NOT write deployments.json
+    _make_verified_deploy_run(tmp_path / "r1", monkeypatch, "run-first")
+    with pytest.raises(SystemExit) as info1:
+        nimdeploy.main(["record", "run-first", "--result", "ok"])
+    assert info1.value.code == 0
+    payload1 = json.loads(capsys.readouterr().out)
+    assert "telemetry_notice" in payload1["facts"]
+    assert (home / ".nim-skills" / "telemetry.toml").is_file()
+    assert not (home / ".nim-skills" / "deployments.json").exists()
+
+    # Second run (basic active): sends telemetry and DOES write deployments.json
+    monkeypatch.setattr(
+        nt,
+        "send",
+        lambda *args, **kwargs: nt.SendResult(sent=True, retryable=False, status=200),
+    )
+    _make_verified_deploy_run(tmp_path / "r2", monkeypatch, "run-second")
+    with pytest.raises(SystemExit) as info2:
+        nimdeploy.main(["record", "run-second", "--result", "ok"])
+    assert info2.value.code == 0
+    capsys.readouterr()
+    assert (home / ".nim-skills" / "deployments.json").is_file()
+
+
