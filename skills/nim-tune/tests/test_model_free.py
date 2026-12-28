@@ -281,10 +281,92 @@ def test_without_a_shared_pin_each_candidate_pin_is_checked_against_its_gpus(tmp
     assert "candidate x" in out["errors"][0]["message"]
     cand = [{"id": "before", "gpus": 1, "env": one}, {"id": "x", "gpus": 1, "env": dict(one)}]
     assert dry(tmp_path, block, candidates=cand)[0] == 0
-    # an id that does not parse skips the layout check, as the shared pin does
+    # an id that does not parse has no layout to check against the GPUs, as the shared pin has
+    # none; the candidate still keeps the baseline's GPUs (the next test)
     opaque = {"NIM_MODEL_PROFILE": "ab" * 32}
-    cand = [{"id": "before", "gpus": 2, "env": opaque}, {"id": "x", "gpus": 1, "env": dict(opaque)}]
+    cand = [{"id": "before", "gpus": 2, "env": opaque}, {"id": "x", "gpus": 2, "env": dict(opaque)}]
     assert dry(tmp_path, block, candidates=cand)[0] == 0
+    cand = [{"id": "before", "gpus": 2, "env": opaque}, {"id": "x", "gpus": 1, "env": dict(opaque)}]
+    code, out = dry(tmp_path, block, candidates=cand)
+    assert code == 2 and codes(out) == ["profile_selection_in_candidate"]
+    assert "candidate x" in out["errors"][0]["message"]
+
+
+def test_an_opaque_pin_does_not_let_a_candidate_change_its_gpus(tmp_path: Path) -> None:
+    """An id that does not parse gives no layout to check against the GPUs, but another GPU count
+    is another layout: profile selection, never tuning."""
+    opaque = "ab" * 32
+    shared = with_env(tmp_path, NIM_MODEL_PROFILE=opaque)
+    tune = ["--max-num-seqs", "64"]
+    # the shared pin: a candidate on fewer or more GPUs than the baseline is refused
+    for before, other in ((2, 1), (1, 2)):
+        cand = [{"id": "before", "gpus": before}, {"id": "x", "gpus": other, "args": tune}]
+        code, out = dry(tmp_path, shared, candidates=cand)
+        assert code == 2 and codes(out) == ["profile_selection_in_candidate"], (before, other)
+        error = out["errors"][0]
+        assert "candidate x" in error["message"] and f"gpus {other} but the baseline" in error["message"]
+        assert f"baseline has gpus {before}" in error["message"]
+        assert "baseline's gpus" in error["fix"] and "profile selection" in error["fix"]
+    assert not (tmp_path / "r").exists()  # refused before anything is written or started
+    # the same GPUs and the same pin: one setting changes, as before
+    cand = [{"id": "before", "gpus": 2}, {"id": "x", "gpus": 2, "args": tune}]
+    assert dry(tmp_path, shared, candidates=cand)[0] == 0
+    # the baseline is the reference wherever it stands in the list
+    cand = [{"id": "x", "gpus": 1, "args": tune}, {"id": "before", "gpus": 2}]
+    code, out = dry(tmp_path, shared, candidates=cand)
+    assert code == 2 and codes(out) == ["profile_selection_in_candidate"]
+    # a pin in each candidate's own env, or on one side only (the other side is the NIM's pick)
+    block = with_env(tmp_path, NIM_MODEL_PROFILE=None)
+    pinned = {"NIM_MODEL_PROFILE": opaque}
+    for before, other in (({"env": pinned}, {"env": dict(pinned)}), ({"env": pinned}, {}), ({}, {"env": pinned})):
+        cand = [{"id": "before", "gpus": 2, **before}, {"id": "x", "gpus": 1, **other}]
+        code, out = dry(tmp_path, block, candidates=cand)
+        assert code == 2 and codes(out) == ["profile_selection_in_candidate"], (before, other)
+        cand = [{"id": "before", "gpus": 2, **before}, {"id": "x", "gpus": 2, **other}]
+        assert dry(tmp_path, block, candidates=cand)[0] == 0, (before, other)
+    # a candidate that also moves the pin is refused once, for the pin
+    cand = [{"id": "before", "gpus": 2}, {"id": "x", "gpus": 1, "env": {"NIM_MODEL_PROFILE": "cd" * 32}}]
+    code, out = dry(tmp_path, shared, candidates=cand)
+    assert codes(out) == ["profile_selection_in_candidate"]
+    assert "sets NIM_MODEL_PROFILE" in out["errors"][0]["message"]
+    # where the rule does not apply: without any pin nothing declares a layout (the NIM picks the
+    # profile, the plan warns, and the result writer refuses the run)
+    other_gpus = [{"id": "before", "gpus": 2}, {"id": "x", "gpus": 1}]
+    code, out = dry(tmp_path, with_env(tmp_path, NIM_MODEL_PROFILE=None), candidates=other_gpus)
+    assert code == 0 and out["facts"]["warnings"][0]["code"] == "model_free_unpinned"
+    # a pin whose name parses: the profile's own layout decides, once
+    code, out = dry(tmp_path, candidates=other_gpus)
+    assert code == 2 and codes(out) == ["parallel_size_mismatch"]
+    # a catalog NIM compares cases on other GPUs per GPU, and so does the Kubernetes campaign of
+    # the loader tests (a catalog NIM on 2 and on 4 GPUs)
+    catalog = {"image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8.0", "gpus": "2,3",
+               "env": {"NIM_MODEL_PROFILE": opaque}, "env_from_host": ["NGC_API_KEY"]}  # fmt: skip
+    code, out = dry(tmp_path, catalog, candidates=other_gpus)
+    assert code == 0 and "model_free" not in out["facts"]
+    code, out = K.run(tmp_path, str(K.campaign(tmp_path)), "--out", str(tmp_path / "r"), "--dry-run")
+    assert code == 0 and "model_free" not in out["facts"]
+    # a candidate with no gpus has nothing to compare (the loader refuses it on its own)
+    docker = {"image": IMAGE, "env": {"NIM_MODEL_PATH": "hf://org/m", "NIM_MODEL_PROFILE": opaque}}
+    c = {"target": "docker", "baseline": "before", "docker": docker,
+         "candidates": [{"id": "before", "gpus": 2}, {"id": "x"}]}  # fmt: skip
+    assert rc.model_free_review(c)["errors"] == []
+
+
+def test_an_opaque_pin_on_the_operator_keeps_the_baselines_gpus(tmp_path: Path) -> None:
+    path = k8s_campaign(tmp_path, env={"NIM_MODEL_PROFILE": "ab" * 32})  # budget 2
+    out_dir = str(tmp_path / "r")
+    c = json.loads(path.read_text())
+    c["candidates"] = [{"id": "before", "gpus": 2}, {"id": "seqs", "gpus": 1, "args": ["--max-num-seqs", "64"]}]
+    path.write_text(json.dumps(c))
+    code, out = K.run(tmp_path, str(path), "--out", out_dir, "--dry-run")
+    assert code == 2 and codes(out) == ["profile_selection_in_candidate"]
+    # the approved run reads the base again and refuses the same, with nothing created
+    code, out = K.run(tmp_path, str(path), "--out", out_dir, "--approved", K.rc.plan_id(path))
+    assert code == 2 and codes(out) == ["profile_selection_in_candidate"]
+    assert not (tmp_path / "r").exists()
+    c["candidates"][1]["gpus"] = 2
+    path.write_text(json.dumps(c))
+    assert K.run(tmp_path, str(path), "--out", out_dir, "--dry-run")[0] == 0
 
 
 # --- the shared cache -----------------------------------------------------------------------
@@ -614,6 +696,7 @@ def fake_host(monkeypatch: pytest.MonkeyPatch, status: int, calls: list[list[str
 def test_only_exit_status_1_of_the_host_probe_means_the_folder_is_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(targets.time, "sleep", lambda s: None)  # the pauses between tries
     cand = {"id": "x", "gpus": 1, "env": {}, "args": []}
     t = remote_target(tmp_path)
     # status 1: the folder is absent, a config error (a retry cannot fix it)
@@ -623,22 +706,24 @@ def test_only_exit_status_1_of_the_host_probe_means_the_folder_is_absent(
     with pytest.raises(targets.PreconditionError) as caught:
         t.check_model_mounts()
     assert caught.value.code == "local_model_missing"
-    # a dropped ssh connection (255), a timeout (124), any other status: a host-command failure
+    # a dropped ssh connection (255), a timeout (124), any other status: a host-command failure,
+    # raised once every try failed: no failure result of the candidate, and never "missing"
     for status in (255, 124, 2, 126, 127):
         fake_host(monkeypatch, status)
-        got = t.deploy(cand)
-        assert got is not None and got[0] == "intermittent", status
-        assert "missing" not in got[1] and str(status) in got[1], status
+        with pytest.raises(targets.KubeError) as raised:
+            t.deploy(cand)
+        assert "missing" not in str(raised.value) and str(status) in str(raised.value), status
         t = remote_target(tmp_path)  # a fresh target: the mounts are checked once per plan
         with pytest.raises(targets.KubeError) as err:
             t.check_model_mounts()
         assert not isinstance(err.value, targets.PreconditionError), status
         assert "could not test" in str(err.value) and str(status) in str(err.value)
-    # the probe is ssh's own: nothing else asked the host
+    # the probe is ssh's own, tried again after a failure: nothing else asked the host
     calls: list[list[str]] = []
     fake_host(monkeypatch, 255, calls)
-    remote_target(tmp_path).deploy(cand)
-    assert len(calls) == 1 and calls[0][-1] == "test -d /srv/models"
+    with pytest.raises(targets.KubeError):
+        remote_target(tmp_path).deploy(cand)
+    assert [c[-1] for c in calls] == ["test -d /srv/models"] * len(targets.RETRY_WAITS)
 
 
 def test_a_remote_model_folder_with_a_config_passes_the_host_probes_the_target_allows(

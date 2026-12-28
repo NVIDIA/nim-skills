@@ -563,8 +563,9 @@ def model_conflict(model: object, source: object) -> dict[str, str] | None:
 
     A recommendation names `model` and carries the environment of the measured NIM, so for a
     model-free NIM both must be the same source. A campaign with no `model` only measures (the
-    result writer asks for it), and a NIM with no known source has nothing to compare. Neither
-    value is echoed: a source can look like a credential.
+    result writer asks for it). A NIM with no known source has nothing to compare here: the plan
+    and the result writer ask `model_source_problem` first, which refuses a source that is missing
+    or cannot be read. Neither value is echoed: a source can look like a credential.
     """
     if source is None or not isinstance(model, str) or model == str(source):
         return None
@@ -575,6 +576,37 @@ def model_conflict(model: object, source: object) -> dict[str, str] | None:
         "Set model to the exact NIM_MODEL_PATH (the hand-off's model_source). Another model is a "
         "separate study (references/model-free.md).",
     )
+
+
+def model_source_problem(env: dict[str, str | None] | None) -> dict[str, str] | None:
+    """The contract error when the NIM_MODEL_PATH of a model-free NIM is not a value read here.
+
+    ENV maps each variable of the shared environment to its value, or to None when only a
+    reference to it is known (a `valueFrom` of the base NIMService). The source checks and the
+    comparison of the campaign's `model` with what the NIM runs all start from the string, so a
+    source that is missing or cannot be read would let a result name a model that was never shown
+    to be the one the NIM ran. None for a plain value, and while the base manifest has not been
+    read (ENV is None).
+    """
+    if env is None:
+        return None
+    if "NIM_MODEL_PATH" not in env:
+        return err(
+            "model_source_missing",
+            "the shared environment has no NIM_MODEL_PATH, so the NIM would not know the model",
+            "Set NIM_MODEL_PATH to hf://ORG/NAME or an absolute folder (references/model-free.md).",
+        )
+    if env["NIM_MODEL_PATH"] is None:
+        return err(
+            "model_source_unreadable",
+            "NIM_MODEL_PATH has no value the runner can read (set by valueFrom, or taken from the "
+            "host), so the model source can neither be checked nor compared with the campaign's "
+            "model",
+            "Write the source as a plain value: NIM_MODEL_PATH in docker.env, or a literal value "
+            "in spec.env of the base NIMService (valueFrom is for secrets such as HF_TOKEN), and "
+            "set model to the same string (references/model-free.md).",
+        )
+    return None
 
 
 def shared_env(c: dict[str, Any], base: Any = None) -> dict[str, str | None] | None:
@@ -603,9 +635,10 @@ def model_free_review(
     """What the contract of a model-free campaign says about this file.
 
     Returns {"errors", "warnings", "facts"}; `facts` is None unless `planning` and model-free.
-    The file alone decides the errors (the source and the campaign's `model`, the pin, the served
-    name, the arguments and variables, the model folder); `base` (the Kubernetes base NIMService)
-    adds what only it shows. With `planning` the checks of a plan are added: the shared model
+    The file alone decides the errors (the source and the campaign's `model`, the pin and the GPUs
+    it fixes, the served name, the arguments and variables, the model folder); `base` (the
+    Kubernetes base NIMService) adds what only it shows, among them whether the source can be
+    read at all. With `planning` the checks of a plan are added: the shared model
     cache and the warnings. A campaign that is not model-free, and sets no docker.model_dir, is
     not looked at, so old campaigns run unchanged. `"model_free": false` on a model-free image is
     an error (`bad_input`) and every check still runs.
@@ -657,12 +690,9 @@ def model_free_review(
     # -- the source: one string in the shared env, valid, and mounted when it is a folder
     source = env.get("NIM_MODEL_PATH") if env is not None else None
     kind = None
-    if env is not None and "NIM_MODEL_PATH" not in env:
-        bad(
-            "model_source_missing",
-            "the shared environment has no NIM_MODEL_PATH, so the NIM would not know the model",
-            "Set NIM_MODEL_PATH to hf://ORG/NAME or an absolute folder (references/model-free.md).",
-        )
+    no_source = model_source_problem(env)  # missing, or set by a reference the runner cannot read
+    if no_source:
+        errors.append(no_source)
     places = [("the shared environment", source)] + [
         (f"candidate {x.get('id')}", (x.get("env") or {}).get("NIM_MODEL_PATH")) for x in cands
     ]
@@ -826,9 +856,11 @@ def model_free_review(
         cenv = x.get("env") if isinstance(x.get("env"), dict) else {}
         return str(cenv["NIM_MODEL_PROFILE"]) if cenv.get("NIM_MODEL_PROFILE") else None
 
+    base_pin = own_pin(base_cand) if base_cand is not None else None
     for x in cands:
         who = f"candidate {x.get('id')}"
         cenv = x.get("env") if isinstance(x.get("env"), dict) else {}
+        refused = len(errors)
         # the profile this candidate runs on: the shared pin, else the one in its own env
         effective = pin or own_pin(x)
         cand_layout = layout if pin else ts.profile_layout(effective)
@@ -876,6 +908,25 @@ def model_free_review(
                 f"{cand_layout[0] * cand_layout[1]} (tp {cand_layout[0]} x pp {cand_layout[1]})",
                 "Set the candidate's gpus to TP x PP of the pinned profile, or pin another "
                 "profile and measure it as a separate study.",
+            )
+        if (
+            len(errors) == refused  # an error above already names this candidate's layout
+            and cand_layout is None  # a layout that the name gives was checked against the GPUs
+            and (pin or own_pin(x) or base_pin)  # without a pin nothing declares a layout
+            and base_cand is not None
+            and x is not base_cand
+            and positive_int(x.get("gpus"))
+            and positive_int(base_cand.get("gpus"))
+            and x["gpus"] != base_cand["gpus"]
+        ):
+            # a pin whose name has no layout (an id that does not parse) still fixes one: a
+            # candidate keeps the GPUs per replica of the untuned NIM, as it keeps the pin
+            bad(
+                "profile_selection_in_candidate",
+                f"{who} has gpus {x['gpus']} but the baseline has gpus {base_cand['gpus']}: a "
+                "different GPU count is a different layout",
+                "Give every candidate the baseline's gpus. Changing the GPU count, TP or PP is "
+                "profile selection, a separate study, never tuning.",
             )
 
     # -- the served name: the smoke test and AIPerf send workload.model

@@ -1269,24 +1269,42 @@ class DockerTarget:
             return None
         return f"candidate id {cand['id']!r} names container {name}, the benchmark client"
 
+    def model_folder_present(self, folder: str) -> bool:
+        """Whether the model folder exists on the Docker host, read the way `inspect` reads.
+
+        A probe that got no answer is tried again after the pauses of RETRY_WAITS, and one that
+        never answers raises KubeError. Only a probe that ran to its answer says the folder is
+        absent, so a host that cannot be reached never fails a candidate on its configuration.
+        """
+        last = ""
+        for wait in RETRY_WAITS:
+            time.sleep(wait)
+            try:
+                return self.host_test("-d", folder)
+            except KubeError as exc:
+                last = str(exc)
+        raise KubeError(last)
+
     def deploy(self, cand: dict[str, Any]) -> tuple[str, str] | None:
-        """Start the candidate's container; None if started or already running as configured."""
+        """Start the candidate's container; None if started or already running as configured.
+
+        A host that does not answer the model folder check raises KubeError instead of returning
+        a failure: nothing was read or started, so there is no failed deploy for the caller to
+        clean up. A failure result would be marked for removal with no container identity, and the
+        container of this campaign that an interrupted run left under the name would then be
+        refused as someone else's, which blocks every rerun.
+        """
         self.deployed = ""
         clash = self.name_clash(cand)
         if clash:  # never recreate the client as a NIM: refused before any docker command
             return ("config", clash)
         folder = self.d.get("model_dir")
-        if folder:
-            try:
-                present = self.host_test("-d", folder)
-            except KubeError as exc:  # the host did not answer: a retry can fix it
-                return ("intermittent", str(exc))
-            if not present:
-                # docker would create a missing bind source as an empty folder owned by root
-                return (
-                    "config",
-                    f"docker.model_dir {ts.clip(folder)} is missing on the Docker host",
-                )
+        if folder and not self.model_folder_present(folder):
+            # docker would create a missing bind source as an empty folder owned by root
+            return (
+                "config",
+                f"docker.model_dir {ts.clip(folder)} is missing on the Docker host",
+            )
         spec = self.describe(cand)
         # a log read before this deploy binds no later spec(): it read another instance
         self._log_from.pop(spec["name"], None)

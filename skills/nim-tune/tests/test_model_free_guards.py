@@ -4,8 +4,9 @@
 """Two guards of a model-free campaign.
 
 Its `model` is the NIM_MODEL_PATH it runs, so a result never names one model and carries the
-environment of another. And `"model_free": false` never switches the model-free checks off for an
-image the image rule recognises: the flag only adds checks, for an image the rule does not know."""
+environment of another (and a NIM_MODEL_PATH the runner cannot read is refused, as nothing could
+be compared). And `"model_free": false` never switches the model-free checks off for an image the
+image rule recognises: the flag only adds checks, for an image the rule does not know."""
 
 from __future__ import annotations
 
@@ -143,6 +144,79 @@ def test_a_catalog_nim_keeps_a_model_that_is_not_its_nim_model_path(tmp_path: Pa
     assert code == 0 and "model_free" not in out["facts"]
 
 
+# --- a source the runner cannot read ----------------------------------------------------------
+
+REFERENCE = {"configMapKeyRef": {"name": "model-source", "key": "NIM_MODEL_PATH"}}
+
+
+def source_by_reference(tmp: Path, **fields: Any) -> Path:
+    """A Kubernetes campaign whose base NIMService sets NIM_MODEL_PATH with valueFrom."""
+    path = MF.k8s_campaign(tmp)
+    base = MF.nimservice()
+    base["spec"]["env"] = [
+        {"name": e["name"], "valueFrom": REFERENCE} if e["name"] == "NIM_MODEL_PATH" else e
+        for e in base["spec"]["env"]
+    ]
+    (tmp / "base.json").write_text(json.dumps(base))
+    edit(path, **fields)
+    return path
+
+
+def test_the_model_source_problem_rule() -> None:
+    assert rc.model_source_problem({"NIM_MODEL_PATH": "hf://org/m"}) is None
+    # a token by reference is how a secret reaches the NIM: no problem
+    assert rc.model_source_problem({"NIM_MODEL_PATH": "hf://org/m", "HF_TOKEN": None}) is None
+    assert rc.model_source_problem(None) is None  # the base manifest has not been read yet
+    missing = rc.model_source_problem({"HF_TOKEN": None})
+    assert missing and missing["code"] == "model_source_missing"
+    unreadable = rc.model_source_problem({"NIM_MODEL_PATH": None})
+    assert unreadable and unreadable["code"] == "model_source_unreadable"
+    assert "valueFrom" in unreadable["message"] and "plain value" in unreadable["fix"]
+    # shared_env reads a valueFrom as None: the case the problem is for
+    base = MF.nimservice()
+    assert rc.shared_env({"target": "nim-operator"}, base)["NIM_MODEL_PATH"] == "hf://Qwen/Qwen3-0.6B"
+    base["spec"]["env"][0] = {"name": "NIM_MODEL_PATH", "valueFrom": REFERENCE}
+    assert rc.shared_env({"target": "nim-operator"}, base)["NIM_MODEL_PATH"] is None
+    # an entry with neither a value nor a reference is no readable source either
+    base["spec"]["env"][0] = {"name": "NIM_MODEL_PATH"}
+    assert rc.shared_env({"target": "nim-operator"}, base)["NIM_MODEL_PATH"] is None
+
+
+def test_the_plan_refuses_a_model_source_the_runner_cannot_read(tmp_path: Path) -> None:
+    """A source set by valueFrom is not readable here: the source checks and the comparison with
+    `model` would be skipped, and a result could name a model nobody showed the NIM ran."""
+    out_dir = tmp_path / "r"
+    # whatever `model` says: the right value, another one, or none
+    for fields in ({}, {"model": "hf://Qwen/Qwen3-0.6B"}, {"model": OTHER}):
+        path = source_by_reference(tmp_path, **fields)
+        code, out = K.run(tmp_path, str(path), "--out", str(out_dir), "--dry-run")
+        assert code == 2 and out["state"] == "error", fields
+        assert codes(out) == ["model_source_unreadable"], fields
+    error = out["errors"][0]
+    assert "NIM_MODEL_PATH" in error["message"] and "valueFrom" in error["message"]
+    assert "plain value" in error["fix"] and "spec.env" in error["fix"]
+    assert not out_dir.exists()  # nothing was written and nothing was created
+    # the same base with the source written out (the token stays a reference) plans as before
+    path = MF.k8s_campaign(tmp_path)
+    assert K.run(tmp_path, str(path), "--out", str(out_dir), "--dry-run")[0] == 0
+    # only a model-free NIM names its model in NIM_MODEL_PATH: another base is not looked at
+    path = source_by_reference(tmp_path)
+    base = json.loads((tmp_path / "base.json").read_text())
+    base["spec"]["image"] = {"repository": "nvcr.io/nim/meta/llama-3.1-8b-instruct", "tag": "1.8.0"}
+    (tmp_path / "base.json").write_text(json.dumps(base))
+    code, out = K.run(tmp_path, str(path), "--out", str(out_dir), "--dry-run")
+    assert code == 0 and "model_free" not in out["facts"]
+
+
+def test_the_approved_run_refuses_a_model_source_the_runner_cannot_read(tmp_path: Path) -> None:
+    """The dry run is only a rule of the agent: the approved run refuses the same."""
+    out_dir = tmp_path / "r"
+    path = source_by_reference(tmp_path, model="hf://Qwen/Qwen3-0.6B")
+    code, out = K.run(tmp_path, str(path), "--out", str(out_dir), "--approved", K.rc.plan_id(path))
+    assert code == 2 and codes(out) == ["model_source_unreadable"]
+    assert not out_dir.exists()  # nothing was written and nothing was created in the cluster
+
+
 # --- the result writer ------------------------------------------------------------------------
 
 
@@ -209,6 +283,51 @@ def test_the_writer_leaves_a_catalog_nim_alone(tmp_path: Path) -> None:
     code, out = WR.write(run_dir, "--allow-unpinned-image")
     assert code == 0, WR.codes(out)
     assert WR.written(run_dir)["model"] == "meta/llama-3.1-8b-instruct"
+
+
+def save_env(run_dir: Path, *source: dict[str, Any]) -> None:
+    """Write the NIMService the runner saved for each case: the environment of the guards, with
+    SOURCE as the NIM_MODEL_PATH entry (none leaves it out)."""
+    env = [{"name": "NIM_SERVED_MODEL_NAME", "value": "m"},
+           {"name": "NIM_MODEL_PROFILE", "value": MF.PIN}, *source]  # fmt: skip
+    for cid in ("before", "mnt4096"):
+        saved = run_dir / "r" / cid / "deploy.json"
+        deployed = json.loads(saved.read_text())
+        deployed["spec"]["env"] = env
+        saved.write_text(json.dumps(deployed))
+
+
+def test_the_writer_refuses_a_source_the_measured_nim_took_from_a_reference(
+    run_dir: Path, tmp_path: Path
+) -> None:
+    """The NIMService that ran set NIM_MODEL_PATH with valueFrom: its value was never read, so
+    `model` was never compared with it and the result would name a model nobody showed it ran."""
+    WR.operator_run(run_dir, f"nvcr.io/nim/nvidia/vllm-model-free-nim@{WR.DIGEST}")
+    save_env(run_dir, {"name": "NIM_MODEL_PATH", "value": "hf://org/m"})
+    code, out = WR.write(run_dir)
+    assert code == 0, WR.codes(out)  # a plain source that is the campaign's model is written
+    assert WR.written(run_dir)["env"]["NIM_MODEL_PATH"] == "hf://org/m"
+    save_env(run_dir, {"name": "NIM_MODEL_PATH", "valueFrom": REFERENCE})
+    for model in ("hf://org/m", OTHER):  # a `model` that happens to be right cannot be proved
+        WR.edit_campaign(run_dir, model=model)
+        code, out = WR.write(run_dir)
+        assert code == 3 and WR.codes(out) == ["model_source_unreadable"], model
+        assert "plain value" in out["errors"][0]["fix"]
+        # the earlier result is gone too: nim-deploy --from never reads it as current
+        assert not (run_dir / "r/final/recommended_config.json").exists()
+    # no NIM_MODEL_PATH at all in what ran: nothing to compare either
+    save_env(run_dir)
+    code, out = WR.write(run_dir)
+    assert code == 3 and WR.codes(out) == ["model_source_missing"]
+    assert not (run_dir / "r/final/recommended_config.json").exists()
+    # a catalog NIM needs no NIM_MODEL_PATH: only a model-free result names its source
+    block = {"image": "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.8.0", "gpus": "2,3",
+             "env": {"NIM_MODEL_PROFILE": WR.PROFILE}, "env_from_host": ["NGC_API_KEY"]}  # fmt: skip
+    (tmp_path / "catalog").mkdir()
+    catalog = WR.measure(tmp_path / "catalog", docker=block, model="meta/llama-3.1-8b-instruct")
+    code, out = WR.write(catalog, "--allow-unpinned-image")
+    assert code == 0, WR.codes(out)
+    assert "NIM_MODEL_PATH" not in WR.written(catalog)["env"]
 
 
 # --- "model_free": false -----------------------------------------------------------------------

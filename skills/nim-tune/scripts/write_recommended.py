@@ -11,7 +11,9 @@ Nothing is guessed: a missing model, profile or image digest is an error with th
 comes only from the measured replicas; campaign image_digest can only confirm it, and every
 measured case must have run one recorded image (`image_changed` otherwise). The
 profile must be pinned in the measured NIM's env (NIM_MODEL_PROFILE); a campaign model_profile
-label alone is refused (`profile_not_pinned`). A
+label alone is refused (`profile_not_pinned`). A model-free NIM must have run with NIM_MODEL_PATH
+as a plain value equal to `model`: a missing one, one set by valueFrom (never read), or another
+model is refused (`model_source_missing`, `model_source_unreadable`, `model_source_mismatch`). A
 docker.env_file is refused (`env_file_unrecorded`) because its contents are never read; the flag
 --env-file-secrets-only accepts a file that holds only secrets and adds a warning.
 
@@ -708,12 +710,14 @@ def main(argv: list[str] | None = None) -> None:
             'Add "model": "<name as nim-select gives it>" to campaign.json (nim-select '
             "facts.handoff.model), then run this again.",
         )
-    # A model-free result names the source the NIM ran: `model` and the recorded NIM_MODEL_PATH
-    # are one value, whatever `model_free` says (the runner checked it at the plan; the file may
+    # A model-free result names the source the NIM ran: the recorded NIM_MODEL_PATH must be a value
+    # this writer can read (a variable set by valueFrom is not in `env`), and `model` and it are
+    # one value, whatever `model_free` says (the runner checked both at the plan; the file may
     # have been edited since).
     docker_block = c.get("docker") if isinstance(c.get("docker"), dict) else {}
     if ts.is_model_free_campaign(image, c.get("model_free")) or docker_block.get("model_dir"):
-        conflict = rc.model_conflict(model, env.get("NIM_MODEL_PATH"))
+        no_source = rc.model_source_problem({**dict.fromkeys(secret_names), **env})
+        conflict = no_source or rc.model_conflict(model, env.get("NIM_MODEL_PATH"))
         if conflict:
             fail(conflict["code"], conflict["message"], conflict["fix"])
     # The profile counts only when the measured NIM was pinned to it: model_profile is a label the
