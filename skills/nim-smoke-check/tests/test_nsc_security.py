@@ -67,11 +67,17 @@ def test_every_request_goes_through_open_url() -> None:
             ):
                 found.append((name, owner[node], call_name(node)))
     assert found == [
+        ("nim_telemetry.py", "_default_opener", "build_opener"),  # telemetry sender (no redirects)
         ("nsc_access.py", "_connects", "create_connection"),  # the port-forward's TCP probe
         ("nsc_common.py", "open_url", "build_opener"),
     ]
     common = (SCRIPTS / "nsc_common.py").read_text(encoding="utf-8")
     assert "NoRedirect()" in common and "import requests" not in common
+    telemetry = (SCRIPTS / "nim_telemetry.py").read_text(encoding="utf-8")
+    assert "_NoRedirect()" in telemetry and "import requests" not in telemetry
+    sec_md = (kit.SKILL / "references" / "security.md").read_text(encoding="utf-8")
+    assert "https://events.telemetry.data.nvidia.com/v1.1/events/json" in sec_md
+    assert "https://events.telemetry.data.nvidia.com/v1.1/events/json" in telemetry
 
 
 def test_every_program_starts_in_run_tool() -> None:
@@ -157,6 +163,20 @@ def test_run_tool_refuses_anything_off_the_read_only_list(
 # Path.home() and expanduser(). nsc_common.read_key reads the variable --api-key-env names (or
 # NVIDIA_API_KEY for the hosted API), the one read whose name is not a literal.
 ENV_READS = {
+    "nim_telemetry": {
+        "HOME",
+        "DO_NOT_TRACK",
+        "NIM_SKILLS_TELEMETRY",
+        "NIM_SKILLS_AGENT",
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "JENKINS_URL",
+        "BUILDKITE",
+        "CIRCLECI",
+        "TF_BUILD",
+        "TRAVIS",
+    },
     "nsc_access": {"PATH", "DOCKER_HOST"},
     "nsc_common": {"HOME"},
     "nimsmoke": {"HOME"},

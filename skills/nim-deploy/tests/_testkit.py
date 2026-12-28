@@ -39,6 +39,10 @@ def runs_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     own fake docker or skopeo first on PATH."""
     home = tmp_path / "nd"
     monkeypatch.setenv("NIM_DEPLOY_HOME", str(home))
+    user_home = tmp_path / "user-home"
+    user_home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY", "0")
     offline = tmp_path / "offline-bin"
     offline.mkdir()
     for name in ("docker", "skopeo"):

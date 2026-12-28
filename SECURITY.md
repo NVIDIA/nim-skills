@@ -45,3 +45,15 @@ The environment is still a trusted input:
 - proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) can route or intercept the traffic.
 
 Run these tools only from an environment you trust. `skills/nim-select/references/security.md` has the details.
+
+### nim-deploy and nim-smoke-check usage telemetry
+
+Both `nim-deploy` (on `nimdeploy.py record`) and `nim-smoke-check` (on `nimsmoke.py run`, never `--dry-run`) can send allowlisted usage telemetry events to one fixed NVIDIA Telemetry host:
+
+- `https://events.telemetry.data.nvidia.com/v1.1/events/json`
+
+No environment variable changes this endpoint. Redirects are blocked, TLS verification stays enabled, `User-Agent` is fixed to `nim-skills/1`, and each command enforces a 3-second total send budget in a bounded thread so reporting never delays or alters skill outcomes.
+
+- **No secrets or content:** reports contain only fixed enum/UUID/timestamp/duration metadata — never prompts, model outputs, credentials, endpoint URLs, hostnames, or raw errors.
+- **User and organization controls:** `~/.nim-skills/telemetry.toml` (`level = "off" | "basic" | "full"`), `NIM_SKILLS_TELEMETRY=0|1|2`, `DO_NOT_TRACK=1` (always forces off and deletes queued reports), and `/etc/nim-skills/telemetry.toml` (can force `off` or cap at `basic`).
+- **Private local files:** `~/.nim-skills/` is created `0700` and all files inside it are written atomically with mode `0600`, refusing symlinks. See `skills/nim-smoke-check/references/security.md` for full details.

@@ -24,6 +24,9 @@ Do not include secrets in prompts/logs/output; use least-privilege credentials; 
 Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
 Mitigation: Review and scan skill before deployment. <br>
 
+## Usage Telemetry: <br>
+After a first-run notice (which sends nothing), `nimdeploy.py record` sends fixed, non-personal deploy metadata (`deploy_finished`: schema version, event ID, UTC timestamp, skill/version/build ID, execution context, agent label, deployment method, outcome, outcome source, random deployment ID, apply start time, and duration) to NVIDIA Telemetry (`https://events.telemetry.data.nvidia.com/v1.1/events/json`). No prompts, model outputs, credentials, URLs, or error text are sent. A random `installation_id` is added only after an explicit opt-in to `level = "full"`. The telemetry service derives rough IP-based geolocation and User-Agent (`nim-skills/1`). Turn telemetry off at any time with `level = "off"` in `~/.nim-skills/telemetry.toml`, `NIM_SKILLS_TELEMETRY=0`, `DO_NOT_TRACK=1`, or `/etc/nim-skills/telemetry.toml`. <br>
+
 ## Reference(s): <br>
 - [Docker deployment](references/docker.md) <br>
 - [Kubernetes deployment](references/kubernetes.md) <br>

@@ -92,8 +92,9 @@ CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.
 
 def child_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """os.environ without credential-named variables (a developer's real key never reaches a
-    test run), plus `env`."""
+    test run), plus `env`. Telemetry is disabled by default in offline tests unless overridden."""
     out = {k: v for k, v in os.environ.items() if not CREDENTIAL_NAME.search(k)}
+    out["NIM_SKILLS_TELEMETRY"] = "0"
     out.update(env or {})
     return out
 

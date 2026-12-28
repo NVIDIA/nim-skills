@@ -71,3 +71,9 @@ def private_basetemp(tmp_path_factory: pytest.TempPathFactory) -> None:
     problem = private_temp_problem(tmp_path_factory.getbasetemp())
     if problem:
         pytest.exit(problem, returncode=pytest.ExitCode.TESTS_FAILED)
+
+
+@pytest.fixture(autouse=True)
+def _disable_telemetry_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep offline tests from touching real $HOME or sending telemetry unless explicitly enabled."""
+    monkeypatch.setenv("NIM_SKILLS_TELEMETRY", "0")
