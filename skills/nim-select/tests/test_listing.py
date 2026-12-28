@@ -2253,6 +2253,21 @@ def test_one_cnd_repository_that_fails_is_retried_then_not_checked(tmp_path: Pat
     assert "io.chancloud.com/cnd/qwen3.6-35b-a3b-spark" in by_model(payload)
 
 
+@pytest.mark.parametrize("page", [1, 2])
+def test_an_early_empty_tgc_page_leaves_a_retryable_partial_list(tmp_path: Path, page: int) -> None:
+    routes = tgc_routes()
+    if page == 2:
+        first = [item for item in fx("tgc-list.json")["data"]["items"] if item["id"] == 100339]
+        routes[f"{TGC}?page=1&size=100"] = (200, {"data": {"items": first, "total": 2}})
+    routes[f"{TGC}?page={page}&size=100"] = (200, {"data": {"items": [], "total": page}})
+    code, payload, _ = run_list(tmp_path, routes, "--source", "tgcr")
+    assert (code, payload["state"], payload["facts"]["partial"]) == (0, "partial", True)
+    expected = ["tgcr-gz.turing-agi.com/public/qwen/qwen3.6-27b-fp8"] if page == 2 else []
+    assert list(by_model(payload)) == expected
+    [note] = [n for n in payload["facts"]["notes"] if "not read in full" in n]
+    assert "list again" in note and "same pages" not in note
+
+
 def test_a_catalog_detail_that_fails_is_not_checked_never_no_image(tmp_path: Path) -> None:
     routes = tgc_routes()
     routes[f"{TGC}/100335"] = (503, {"code": 503, "msg": "busy"})

@@ -1152,14 +1152,20 @@ def test_tgc_pages_are_read_while_the_total_says_more(catalogs: dict[str, Any]) 
     assert cnd.search("tgcr", "qwen 3.6 27b").found[0].name == "Qwen3.6-27B"
 
 
+@pytest.mark.parametrize("page", [1, 2])
 def test_an_empty_tgc_page_with_items_outstanding_cannot_rule_out_a_name(
-    catalogs: dict[str, Any],
+    catalogs: dict[str, Any], page: int
 ) -> None:
-    catalogs[TGC_SEARCH] = (200, {"data": {"items": [], "total": 1}})
+    key = f"{TGC_SEARCH}?page={{}}&size=100&search=qwen"
+    if page == 2:
+        first = [{"name": "Qwen", "id": 100341}]
+        catalogs[key.format(1)] = (200, {"data": {"items": first, "total": 2}})
+    catalogs[key.format(page)] = (200, {"data": {"items": [], "total": page}})
     with pytest.raises(ns.ScriptError) as caught:
         cnd.search("tgcr", "qwen")
     assert (caught.value.code, caught.value.exit_code) == ("cnd_unreachable", ns.EXIT_EXTERNAL)
-    assert len(requests_of(catalogs)) == 1
+    assert "run the command again once" in caught.value.fix
+    assert len(requests_of(catalogs)) == page
 
 
 def test_an_empty_tgc_page_after_a_match_leaves_the_list_partial(
@@ -1171,7 +1177,7 @@ def test_an_empty_tgc_page_after_a_match_leaves_the_list_partial(
     catalogs[f"{TGC_SEARCH}?page=2&size=100"] = (200, {"data": {"items": [], "total": 2}})
     catalog = cnd.reader("tgcr").list_all()
     assert [item.name for item in catalog.found] == ["Qwen3.6-27B"]
-    assert catalog.unread and not catalog.failed
+    assert catalog.unread and not catalog.capped and not catalog.failed
 
 
 def test_a_tgc_search_past_its_pages_asks_for_the_full_image(catalogs: dict[str, Any]) -> None:
@@ -1227,7 +1233,8 @@ def test_a_tgc_catalog_longer_than_its_pages_is_listed_in_part(
     # the catalog counts 301 items: the last one is not checked, so the list is partial; it is
     # no item that could not be read (Catalog.failed), which would make the list exit 4
     catalog = listed(301)
-    assert catalog.unread == "it lists more than the 300 items read in up to 3 pages of 100"
+    assert catalog.capped
+    assert catalog.unread == "it lists more than the 300 items of its first 3 pages of 100"
     assert catalog.failed == []
     assert len(requests_of(catalogs)) == cnd.TGC_PAGES
     # 300 items: the pages hold them all

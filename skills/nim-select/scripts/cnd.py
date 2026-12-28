@@ -37,7 +37,7 @@ import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar, Literal, TypeVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ns_common as ns
@@ -430,14 +430,15 @@ class Catalog:
     """A CND's whole catalog, for the list command: one Found per image the catalog names, the
     wanted items whose detail names no image, the items not wanted, as (name, model_type), the
     wanted items whose detail could not be read, with why (they were not checked), and `unread`:
-    None, or why the catalog was read only in part (it lists more than the pages a list reads, and
-    the items past them are not checked; listing again reads the same pages)."""
+    None, or why the catalog was read only in part. Only a page limit (`capped`) means that
+    listing again cannot read the rest."""
 
     found: list[Found]
     no_image: list[str]
     left_out: list[tuple[str, str | None]] = field(default_factory=list)
     failed: list[tuple[str, ns.ScriptError]] = field(default_factory=list)
     unread: str | None = None
+    capped: bool = False
 
 
 def _wanted(
@@ -712,11 +713,14 @@ class TgcReader(HarborReader):
     answers 401 without a login, so an image's tags and NGC reference come from the catalog."""
 
     source, catalog, catalog_host = "tgcr", "TGC", "tgc.turing-agi.com"
+    _empty_page = "a page was empty but the catalog reports more items"
 
-    def items(self, base: str, word: str | None) -> tuple[list[dict[str, Any]], bool]:
+    def items(
+        self, base: str, word: str | None
+    ) -> tuple[list[dict[str, Any]], Literal["empty_page", "page_limit"] | None]:
         """The catalog items whose name has `word` (TGC searches names only), or every item for
-        None, and whether the catalog lists more than were read: pages of 100, read on while the
-        catalog's total says more, at most TGC_PAGES."""
+        None, and why the read stopped early, if it did. An empty page with items outstanding
+        may succeed on a retry, unlike the fixed limit of TGC_PAGES pages."""
         items: list[dict[str, Any]] = []
         for page in range(1, TGC_PAGES + 1):
             query = urllib.parse.urlencode(
@@ -729,27 +733,27 @@ class TgcReader(HarborReader):
             items.extend(found)
             total = _total(body)
             more = len(items) < total if total is not None else len(found) >= 100
-            if not found or not more:
-                return items, more
+            if not more:
+                return items, None
+            if not found:
+                return items, "empty_page"
         ns.log(f"the TGC catalog lists more than its first {len(items)} items: the rest are unread")
-        return items, True
+        return items, "page_limit"
 
     def search(self, words: list[str], in_part: bool = False) -> tuple[list[Found], int]:
-        """Reader.search. When more items have the first word than TGC_PAGES pages hold, an item
-        past them may be the one asked for, or have the name of one read: cnd_unreachable, with no
+        """Reader.search. When a page is empty too soon or the search hits TGC_PAGES, an unread
+        item may be the one asked for, or have the name of one read: cnd_unreachable, with no
         detail asked for. `in_part` takes the items read instead: catalog_tags finds an image by
         its repository, not its name, and reads the catalog's first TGC_PAGES pages when those
         lack it (an image past them stays unknown)."""
         base = TGC_BASE
-        items, more = self.items(base, words[0])
+        items, stop = self.items(base, words[0])
+        if stop == "empty_page" and not in_part:
+            raise self.unreachable(self._empty_page)
         # Names only: a catalog `model_name` can name another model (seen on TGC).
         hits = [item for item in items if matches(words, (_text(item.get("name")),))]
         hits = exact_first(words, hits, lambda item: _text(item.get("name")))
-        if more and not in_part:
-            if not items:
-                raise self.unreachable(
-                    "the first page was empty but the catalog reports more items"
-                )
+        if stop == "page_limit" and not in_part:
             names = [_text(item.get("name")) for item in hits]
             raise self.not_searched_in_full(
                 words,
@@ -766,15 +770,18 @@ class TgcReader(HarborReader):
 
     def list_all(self, wanted: Wanted | None = None) -> Catalog:
         """Every catalog item (pages of 100, at most TGC_PAGES) with its image tags: one detail
-        request for each item `wanted` keeps, at most PARALLEL at a time. When the catalog lists
-        more, the items past those pages are not checked (Catalog.unread): the list is partial."""
+        request for each item `wanted` keeps, at most PARALLEL at a time. An early empty page
+        and the page limit both leave a partial list, but only the latter sets Catalog.capped."""
         base = TGC_BASE
-        listed, more = self.items(base, None)
+        listed, stop = self.items(base, None)
         items, left_out = _wanted(listed, wanted)
         catalog = self.catalog_of(items, left_out, lambda item: self.detail(base, item))
-        if more:
+        if stop == "empty_page":
+            catalog.unread = self._empty_page
+        elif stop == "page_limit":
+            catalog.capped = True
             catalog.unread = (
-                f"it lists more than the {len(listed)} items read in up to {TGC_PAGES} pages of 100"
+                f"it lists more than the {len(listed)} items of its first {TGC_PAGES} pages of 100"
             )
         return catalog
 
@@ -865,7 +872,7 @@ class TgcReader(HarborReader):
                 ns.log(f"no TGC item named like {leaf!r} lists it: reading every catalog item")
             done = {item.item_id for item in named}  # their details are read already
             try:
-                listed, more = self.items(base, None)  # more: past its first TGC_PAGES pages
+                listed, stop = self.items(base, None)
                 items = [item for item in listed if str(item.get("id")) not in done]
                 lookups = [lambda item=item: self.detail(base, item) for item in items]
                 results = self.detail_results(lookups)  # raises when every detail fails
@@ -880,7 +887,7 @@ class TgcReader(HarborReader):
             tags = of_repository(named) + of_repository(others)
             failed = any(isinstance(result, ns.ScriptError) for result in results)
             # an item past the pages read, or one whose detail failed, may list it
-            if not lists(tags) and (more or failed):
+            if not lists(tags) and (stop or failed):
                 return unread(tags, "the TGC catalog", NOT_ALL_READ)
             return tags, "the TGC catalog"
 
@@ -1065,6 +1072,7 @@ class LichanReader(HarborReader):
                 left_out.append((path, None))
         catalog = Catalog(found, [], left_out)
         if problem:  # only the first REPO_PAGES pages were read: the project may list more
+            catalog.capped = True
             catalog.unread = (
                 f"it may list more than the {rl.REPO_PAGES * 100} repositories of its first "
                 f"{rl.REPO_PAGES} pages of 100"
