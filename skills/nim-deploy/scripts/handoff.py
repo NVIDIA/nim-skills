@@ -213,6 +213,24 @@ def require(path: str, problems: list[str], fix: str) -> None:
         raise HandoffError("handoff_invalid", message[:600], fix)
 
 
+# NIMs that start an engine of their own: nim-select records `automatic` (no pin) for them when
+# their image publishes no profile, or exactly one
+NO_PIN_FAMILIES = ("embedding", "reranking", "bionemo")
+
+
+def may_skip_pin(handoff: dict[str, Any]) -> bool:
+    """Whether a select hand-off may say `args` or `automatic` (no pinned profile): a model-free
+    run, or an embedding, reranking or BioNeMo NIM. The family is only a claim of the file, which
+    is hostile input, so the repository of the image must name the same family: a file cannot
+    unpin a chat image by calling it an embedding NIM."""
+    if handoff.get("model_free") is True:
+        return True
+    family = handoff.get("family")
+    if family not in NO_PIN_FAMILIES:
+        return False
+    return families.family_from_name(families.repository_path(handoff.get("image"))) == family
+
+
 def check_select(path: str, data: dict[str, Any]) -> None:
     """Fields deploy reads; a select that found nothing to run is a refusal (exit 3)."""
     verdict = data.get("verdict")
@@ -233,11 +251,13 @@ def check_select(path: str, data: dict[str, Any]) -> None:
     if not isinstance(environment, dict) or environment.get("target") not in ("host", "k8s"):
         problems.append("environment_summary.target must be host or k8s")
     require(path, problems, SELECT_FIX)
-    # `args` and `automatic` mean that no profile is pinned, and only a model-free hand-off may say
-    # so. Any other file is hostile input: its mode decides whether validate keeps asking for the
-    # model_profile (`pin_required`), so it must hold a profile and stay `pinned`.
+    # `args` and `automatic` mean that no profile is pinned, and only a model-free hand-off, or one
+    # of an embedding, reranking or BioNeMo NIM (`may_skip_pin`), may say so. Any other file is
+    # hostile input: its mode decides whether validate keeps asking for the model_profile
+    # (`pin_required`), so it must hold a profile and stay `pinned`.
     model_free = isinstance(handoff, dict) and handoff.get("model_free") is True
-    mode = nd_contract.normalize_mode(handoff.get("profile_mode")) if model_free else None
+    unpinned = isinstance(handoff, dict) and may_skip_pin(handoff)
+    mode = nd_contract.normalize_mode(handoff.get("profile_mode")) if unpinned else None
     if not isinstance(handoff, dict) or not (
         handoff.get("model_profile") or mode in ("args", "automatic")
     ):
@@ -247,10 +267,11 @@ def check_select(path: str, data: dict[str, Any]) -> None:
             "Stop and ask the user: finish nim-select (the user confirms a profile) first",
             nd.EXIT_PRECONDITION,
         )
-    if not model_free and nd_contract.normalize_mode(handoff.get("profile_mode")) != "pinned":
+    if not unpinned and nd_contract.normalize_mode(handoff.get("profile_mode")) != "pinned":
         problems.append(
             f"handoff.profile_mode {handoff.get('profile_mode')!r} is only for a model-free "
-            "hand-off: this one pins its profile by handoff.model_profile"
+            "hand-off, or for an embedding, reranking or BioNeMo NIM that its image names: this "
+            "one pins its profile by handoff.model_profile"
         )
     keys = [("image", str), ("gpu_count", int)]
     if handoff.get("model_profile") or mode == "pinned":

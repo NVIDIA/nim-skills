@@ -151,7 +151,7 @@ def test_profile_not_supported_stops_new_from_a_hand_off_that_pins_a_native_retr
 
 
 def test_unknown_family_value_becomes_other_with_a_warning(tmp_path: Path) -> None:
-    data = golden("select-embedding-native.json")
+    data = golden("select-embedding-1x.json")  # pinned: a family nobody knows has no pin-free hand-off
     data["handoff"]["family"] = "quantum"
     plan = build(write(tmp_path, data))
     assert values(plan)["family"] == "other"

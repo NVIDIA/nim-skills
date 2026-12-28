@@ -47,8 +47,8 @@ disagreement rules: `references/model-free.md`.
 | select only | summary `tuning`: "not tuned" |
 | tune result without select | used; Docker asks for GPU device ids (`facts.questions`); Kubernetes asks for the usual inputs |
 | select with `gpu_ids: null` (nim-select could not tell which GPUs are idle), Docker or nim CLI | `facts.questions` asks for the GPU ids; never the runner default of all GPUs. Answer with `set RUN gpus=...` |
-| select `does_not_fit`, or no `handoff.model_profile` (unless the hand-off is model-free and its `profile_mode` is `args` or `automatic`) | refused, exit 3, ask the user |
-| a select that is not model-free, holds `handoff.model_profile` and says `profile_mode` `args` or `automatic` | refused, exit 2 (`handoff_invalid`): it must stay pinned, so validate keeps asking for `model_profile`. Without `model_profile` it is the row above (exit 3) |
+| select `does_not_fit`, or no `handoff.model_profile` (unless its `profile_mode` is `args` or `automatic` and the hand-off is model-free, or names an embedding, reranking or BioNeMo NIM whose image repository says so too) | refused, exit 3, ask the user |
+| a select of any other NIM (an LLM or VLM, or a family that its image repository does not name) that holds `handoff.model_profile` and says `profile_mode` `args` or `automatic` | refused, exit 2 (`handoff_invalid`): it must stay pinned, so validate keeps asking for `model_profile`. Without `model_profile` it is the row above (exit 3) |
 | tune `baseline_won` | no tuned change: deployed without tuned arguments (`args` must be `[]`); `env` is still the base env the baseline was measured with (for example `NIM_MAX_MODEL_LEN`) and is applied as `env.NAME` like any tuned env; the summary says so |
 | files disagree on model, image, profile, GPU count or GPU model (`handoff.gpu_name` against the tune result's `gpu_name`; case, spacing and the NVIDIA prefix are ignored) | refused, exit 3, both values in the message |
 | the tune result has `gpu_name: null` (the campaign did not record it) | warning and the `confirm_handoff` question: its settings were not checked against this hardware |
@@ -134,7 +134,9 @@ The approval summary shows `handoff.profile` (id, a name built from backend, pre
 "chosen in nim-select", and how it is pinned). A profile the image does not have is never dropped
 to let NIM pick another: stop and ask (triage `profile-not-found`). A blank `model_profile` is
 refused (`profile_not_pinned`, exit 2), and `validate.py` fails a run made from results that has no
-pinned profile, so no approval summary is produced for it.
+pinned profile, so no approval summary is produced for it. The exceptions are a model-free run and an
+embedding, reranking or BioNeMo NIM that its select file records as `profile_mode` `args` or
+`automatic` (the table above): no profile is pinned for them, and `validate.py` asks for none.
 
 After start, `verify.py ready` reads `GET /v1/metadata`. The public NIM API reference says it
 returns the active profile, model info and license; the exact JSON shape is not verified against

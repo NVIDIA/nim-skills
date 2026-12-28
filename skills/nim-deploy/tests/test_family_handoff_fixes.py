@@ -66,9 +66,10 @@ def run_names() -> list[str]:
 
 
 def select_file(tmp_path: Path, **change: Any) -> str:
-    """The native-retriever select file, with an image that has no marker in its name and the family
-    facts changed."""
-    data = json.loads((FIXTURES / "select-embedding-native.json").read_text())
+    """A select file of a NIM whose image has no marker in its name, with the family facts changed.
+    Its profile is pinned: nim-select writes no pin-free hand-off for a family it could only default
+    (`check_select` takes that mode from an embedding, reranking or BioNeMo NIM that its image names)."""
+    data = json.loads((FIXTURES / "select-host.json").read_text())
     data["handoff"].update(image=UNKNOWN_IMAGE, model="acme/textvec", nim_name="acme/textvec", **change)
     path = tmp_path / "select.json"
     path.write_text(json.dumps(data))
