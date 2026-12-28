@@ -27,6 +27,7 @@ Other agents: run the same script from their hook configuration, or in CI over t
 | rule | denied | fix |
 |---|---|---|
 | direct tool | `aiperf`, `genai-perf`, `gym`, `ng`, `python -m aiperf`, also behind `sudo`, `env`, `xargs`, `uvx`, `uv run`, `pipx run` or `ssh` (its options parsed), inside `sh -c`, `eval`, `$(...)` or backticks, and a shell fed a line naming a tool on stdin (`echo aiperf \| sh`, `bash <<<'aiperf'`); `command -v aiperf`, `which` and `type` pass | run `scripts/nimbench.py` with the approved plan id |
+| load module | `python3 scripts/nb_loadgen.py`, `python3 -c "import nb_native"`, `python -m nb_loadgen`, also behind a wrapper, `sh -c`, `ssh` or stdin: these two modules send the BioNeMo load and the native quality requests, and their functions refuse a plan that does not hash to the approved id; `cat`, `grep` and `pytest` on them pass | the same |
 | container start | `docker`, `podman` or `kubectl` commands that start one of those tools | the same |
 | credential | a token shape, a key flag with a value, or `NAME_KEY=value` | pass the name of a variable, never the value |
 

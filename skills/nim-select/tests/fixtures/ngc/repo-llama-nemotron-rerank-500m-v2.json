@@ -1,0 +1,38 @@
+{
+ "canGuestPull": true,
+ "description": "**End of Support** \u2014 \"This artifact is no longer supported. NVIDIA strongly recommends artifacts that are up to date and supported\"",
+ "displayName": "Llama Nemotron Rerank 500M v2",
+ "isPublic": true,
+ "labels": [
+  "Experimental"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  },
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "unknown",
+   "os": "unknown"
+  },
+  {
+   "architecture": "unknown",
+   "os": "unknown"
+  }
+ ],
+ "latestImageSize": 2583239693,
+ "latestTag": "1.1",
+ "name": "llama-nemotron-rerank-500m-v2",
+ "namespace": "nim/nvidia",
+ "shortDescription": "Reranking NIM optimized for providing a logit score that represents how relevant a document(s) is to a given query, fine-tuned for multilingual and...",
+ "tags": [
+  "1",
+  "1.1",
+  "latest",
+  "1.10.0"
+ ]
+}

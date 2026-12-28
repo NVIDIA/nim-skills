@@ -1,0 +1,18 @@
+{
+  "family": "bionemo",
+  "family_source": "name",
+  "profile_mode": "automatic",
+  "verified": true,
+  "gpus": 1,
+  "api": "bionemo-rest",
+  "request_path": "/biology/openfold/openfold2/predict-structure-from-msa-and-template",
+  "health_path": "/v1/health/ready",
+  "smoke_level": "request",
+  "smoke_checks": {
+    "predict": "pass"
+  },
+  "startup_seconds": 1200,
+  "nim_name": "openfold/openfold2",
+  "modalities": null,
+  "runtime_env": {}
+}

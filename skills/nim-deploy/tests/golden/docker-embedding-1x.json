@@ -1,0 +1,20 @@
+[
+  "#!/usr/bin/env bash\n",
+  "# Rendered by nim-deploy for run golden. Starts one NIM container.\n",
+  "# NGC_API_KEY is read from your environment; its value is never written to this file.\n",
+  "set -euo pipefail\n",
+  ": \"${NGC_API_KEY:?export NGC_API_KEY before running this script}\"\n",
+  "mkdir -p \"$HOME/.cache/nim\"\n",
+  "docker run -d \\\n",
+  "  --name nim-test \\\n",
+  "  --label nim-deploy.run=golden \\\n",
+  "  --gpus '\"device=3\"' \\\n",
+  "  --shm-size=16g \\\n",
+  "  -u \"$(id -u):0\" \\\n",
+  "  -e NGC_API_KEY \\\n",
+  "  -e NIM_MODEL_PROFILE=789c4f4841658860f276d310c6b405d5b11371df795aa8f2adbcf6050fe692a0 \\\n",
+  "  -v \"$HOME/.cache/nim:/opt/nim/.cache\" \\\n",
+  "  -p 127.0.0.1:18090:8000 \\\n",
+  "  --restart on-failure:3 \\\n",
+  "  nvcr.io/nim/nvidia/llama-nemotron-embed-300m-v2:1.13.0\n"
+]

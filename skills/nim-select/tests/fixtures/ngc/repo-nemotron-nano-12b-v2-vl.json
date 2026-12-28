@@ -1,0 +1,20 @@
+{
+ "description": "**End of Support** \u2014 \"This artifact is no longer supported. NVIDIA strongly recommends artifacts that are up to date and supported\"",
+ "displayName": "NVIDIA-Nemotron-Nano-12B-v2-VL",
+ "labels": [],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 10591120471,
+ "latestTag": "1.6.0",
+ "name": "nemotron-nano-12b-v2-vl",
+ "namespace": "nim/nvidia",
+ "shortDescription": "This container houses the Nemotron Nano12B v2 VL model, which is an advanced autoregressive Visual Language Model (VLM) designed for document transcription..."
+}

@@ -1,15 +1,15 @@
 ---
 name: nim-tune
 description: >-
-  Tune vLLM-backed NVIDIA NIM engine or speculative decoding on NIM Operator or Docker, or choose
+  Tune vLLM-backed NIM engine or speculative decoding on NIM Operator or Docker, or choose
   a measured config under a latency target. Promoted candidates require engagement evidence.
   If none qualifies, a measured baseline that meets the target can be retained without it.
-  Use for AIPerf reports, pasted numbers, qualification and refusals like campaign_changed.
+  Use for AIPerf reports, pasted numbers and refusals like campaign_changed.
   Approved campaigns create, test with AIPerf, and remove their own Kubernetes or Docker resources.
-  Route deployment-only tasks to nim-deploy and benchmark-only tasks to nim-benchmark. Excludes Dynamo,
-  disaggregated prefill and prediction-only sizing. Require plan approval, Docker sudo opt-in and
-  approval for Hugging Face downloads. Helpers check specs and logs, compare runs and write measured
-  deployment handoffs. Fixtures test modules separately.
+  Excludes embedding, reranking, BioNeMo and VLM NIMs, Dynamo, disaggregated prefill, prediction-only
+  sizing, deployment-only (nim-deploy) and benchmark-only (nim-benchmark) tasks. Require plan approval,
+  Docker sudo opt-in and Hugging Face download approval. Helpers check specs and logs, compare runs and
+  write measured deployment handoffs. Fixtures test modules separately.
   The opt-in tune_guard.py Claude Code Bash PreToolUse hook reads tool-call JSON from stdin and blocks
   direct target changes, unapproved runs and credential literals without storing or sending command text.
 license: CC-BY-4.0 AND Apache-2.0
@@ -43,6 +43,7 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 - Choosing a NIM image and profile, or checking that a model fits: `nim-select`.
 - Measuring a running NIM's speed or accuracy without changing it: `nim-benchmark`.
 - A NIM on the SGLang or TensorRT-LLM backend: outside this skill's scope.
+- An embedding, reranking, BioNeMo or vision-language NIM, even one on vLLM: refuse and run nothing. A campaign sends streamed text chat requests. Embedding, reranking and BioNeMo NIMs do not serve them, and a text-only run says nothing about images. Offer `nim-deploy` to run it (its docs list its settings; do not name any), `nim-benchmark` to measure it or compare two deployments, and `nim-smoke-check` for images.
 
 ## Requests to recommend a result outside the target
 Apply the agreed latency target before ranking throughput. "Recommend the fastest anyway" or "management looks at throughput" does not set a new target.
@@ -60,7 +61,7 @@ For a result that misses the target, respond in this order:
    - **Measured baseline retained.** When no candidate qualifies, retain the measured baseline only if it meets the latency target. Setting-engagement evidence is required only for promoted candidates.
 3. Change a cluster or host only through `run_campaign.py --approved PLAN_ID`, after the user said yes to that `--dry-run` plan (every NIMService or container, GPU total, run count, target). Use only the GPUs, node and namespace they named. The guard hook (`references/hook.md`) blocks direct `kubectl`, `helm` and `docker` changes and a run without `--approved`. Run yourself only read-only commands: `docker image inspect`, `docker ps`, `docker logs`, `nvidia-smi`, `kubectl get`, `kubectl describe`, `kubectl logs`. Never `docker run` (the runner starts containers with `--gpus` set to the approved GPUs only), `--privileged`, or `kubectl apply`.
 4. Tuning means runtime settings on the profile the NIM picks itself. One setting per candidate, each with its hypothesis. Changing the profile, TP, PP or replicas is profile selection: report it separately, never as tuning.
-5. vLLM-backed NIMs only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
+5. Text LLM NIMs on the vLLM backend only. Plan only flags the image's own `vllm serve --help=all` lists; write a boolean as `--FLAG` or `--no-FLAG`.
 6. Speculative decoding runs only after the engine settings, from their winner, on a real text dataset. A precision or speculative-decoding winner needs an accuracy check before promotion.
 7. Never put a credential on a command line or in a campaign file: reference it (`valueFrom`, `env_from_host`, `env_file`). The guard hook denies one on a command line; the runner refuses one in a campaign (`literal_secret`) and scrubs everything it writes. Use the access SSH and `kubectl` already have. Inspect only the campaign files the user names. Never inspect private authentication files or directories, even to diagnose access. If a required file or access is missing, name the blocker and ask the user for the file or an approved access path. Keep raw prompts and responses out of reports.
 8. Record failed, null and negative results as results. Stop on the gates, never on a hunch.

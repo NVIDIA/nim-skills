@@ -303,16 +303,19 @@ def open_checks(item: dict[str, Any]) -> list[str]:
     return [str(code) for code in item.get("reasons") or () if code not in NOTE_CODES]
 
 
-def pick(considered: Sequence[dict[str, Any]]) -> int | None:
+def pick(considered: Sequence[dict[str, Any]], *, prefer_newest: bool = False) -> int | None:
     """Index of the image to report: the first `fits`; else the first `unknown`, unless a later
     `unknown` whose best profile was built for or tested on this GPU (`tier`) leaves no check open
-    that the first one leaves closed, so it confirms more; else the first evaluated."""
+    that the first one leaves closed, so it confirms more; else the first evaluated. With
+    `prefer_newest` (a family that publishes one GPU-agnostic profile, where an older image's
+    per-GPU profile says nothing about the newer build) the first image of the best verdict is
+    taken, never a later one."""
     for verdict in VERDICT_ORDER:
         found = [index for index, item in enumerate(considered) if item.get("verdict") == verdict]
         if not found:
             continue
         first = considered[found[0]]
-        if verdict == "unknown" and first.get("tier") not in MATCHED_TIERS:
+        if verdict == "unknown" and not prefer_newest and first.get("tier") not in MATCHED_TIERS:
             for index in found[1:]:
                 item = considered[index]
                 if item.get("tier") in MATCHED_TIERS and set(open_checks(item)) <= set(

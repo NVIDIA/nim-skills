@@ -15,7 +15,9 @@ module refuses them before the plan, so the run does not fail later inside the c
     there: tokenizer_not_found. The local client runs in the run folder and the shell does not
     expand a quoted ~, so only an absolute path means the same place to this check and to AIPerf.
 A Hugging Face id is not looked up: no network call, no guess. Nothing is rewritten silently.
-Stdlib only.
+`builtin` is not an id: it names the tokenizer AIPerf carries inside (no download, no Hugging Face
+account), which counts tokens approximately for any other model, so the report says so.
+A BioNeMo run has no tokenizer: for that family nothing is checked. Stdlib only.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ Errors = list[dict[str, str]]
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 HF_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 PATH_PREFIXES = ("/", "./", "../", "~")
+BUILTIN = "builtin"
 PLAIN_ID_FIX = "Give the Hugging Face id (org/model) of the model's tokenizer, without a scheme"
 
 
@@ -59,8 +62,18 @@ def uri_fix(value: str) -> str:
     return f"{PLAIN_ID_FIX}; the plan shows what runs, so nothing is rewritten silently"
 
 
-def tokenizer_errors(tokenizer: str, client: str) -> Errors:
-    """Return the errors for a tokenizer value and the load client that will use it."""
+def is_builtin(tokenizer: str | None) -> bool:
+    """Whether the value is the built-in tokenizer, whose token counts are approximate."""
+    return tokenizer == BUILTIN
+
+
+def tokenizer_errors(tokenizer: str, client: str, family: str = "llm") -> Errors:
+    """Return the errors for a tokenizer value and the load client that will use it.
+
+    `family` is the NIM family of the run: a BioNeMo run has no tokenizer, so none is checked.
+    """
+    if family == "bionemo" or is_builtin(tokenizer):
+        return []
     if not tokenizer or tokenizer.startswith("-"):
         return [
             error(

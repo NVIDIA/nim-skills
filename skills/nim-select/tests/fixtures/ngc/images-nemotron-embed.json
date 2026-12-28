@@ -1,0 +1,109 @@
+{
+ "images": [
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:082d272d0e692f875af85a8e9ae79db52b31d8ebc95f34a78f222508c7fca586",
+   "size": 1320982177,
+   "tag": "latest"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:082d272d0e692f875af85a8e9ae79db52b31d8ebc95f34a78f222508c7fca586",
+   "size": 1320982177,
+   "tag": "2.5.0"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:082d272d0e692f875af85a8e9ae79db52b31d8ebc95f34a78f222508c7fca586",
+   "size": 1320982177,
+   "tag": "2.5"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    },
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:082d272d0e692f875af85a8e9ae79db52b31d8ebc95f34a78f222508c7fca586",
+   "size": 1320982177,
+   "tag": "2"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:924cd23fc843808ceccd0ff1323a33a102d8927d430c764eb9f7b1d48bce492b",
+   "size": 1133389252,
+   "tag": "2.4"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:924cd23fc843808ceccd0ff1323a33a102d8927d430c764eb9f7b1d48bce492b",
+   "size": 1133389252,
+   "tag": "2.4.1"
+  },
+  {
+   "architectureVariants": [
+    {
+     "architecture": "amd64",
+     "os": "linux"
+    },
+    {
+     "architecture": "arm64",
+     "os": "linux"
+    }
+   ],
+   "digest": "sha256:66fb624366799ee24f3f0bb70aa734119b7b4a87d45d1d29c7545d190f5c63b6",
+   "size": 1125798478,
+   "tag": "2.4.0"
+  }
+ ]
+}

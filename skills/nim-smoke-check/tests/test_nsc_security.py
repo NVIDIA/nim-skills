@@ -23,8 +23,13 @@ import pytest
 
 SCRIPTS = kit.SCRIPTS
 LLAMA = "meta/llama-3.1-8b-instruct"
+BIO_ROUTES = {"/biology/openfold/openfold2/predict-structure-from-msa-and-template",
+              "/biology/mit/boltz2/predict", "/generate"}
+# every route a run sends: the GETs, then the POST routes of the chat NIMs, of the NeMo Retriever
+# NIMs and of the BioNeMo records (references/security.md)
+POST_ROUTES = {"/v1/chat/completions", "/v1/embeddings", "/v1/ranking", *BIO_ROUTES}
 NIM_ROUTES = {"/v1/health/live", "/v1/health/ready", "/health", "/v1/models", "/v1/version",
-              "/v1/metadata", "/v1/chat/completions"}
+              "/v1/metadata", "/openapi.json", *POST_ROUTES}
 
 
 def sources() -> dict[str, ast.Module]:
@@ -936,6 +941,66 @@ def test_a_run_sends_only_get_and_post_to_the_nim_routes(tmp_path: Path) -> None
     assert {method for method, _ in seen} == {"GET", "POST"}
     assert {path for _, path in seen} <= NIM_ROUTES
     assert {path for method, path in seen if method == "POST"} == {"/v1/chat/completions"}
+
+
+def test_post_routes_are_exactly_the_pinned_set(tmp_path: Path) -> None:
+    """Every POST route any kind of run sends is one of POST_ROUTES, and each kind sends only its
+    own; the routes of the family table are the BioNeMo ones pinned here, and a check of the
+    shipped table that named another route would be refused when the table loads."""
+    import nsc_features as nf
+    table = nf.load_family_table()
+    assert {r["path"] for r in table["records"] if r["kind"] == "bionemo"} == BIO_ROUTES
+    assert {r["path"] for r in table["records"] if r["kind"] != "bionemo" and "path" in r} == {
+        "/v1/embeddings", "/v1/ranking"}
+    seen_posts: set[str] = set()
+    runs = (
+        ({"model": LLAMA}, ()),
+        ({"model": "nvidia/Nemotron-3.5-Embed-1B-BF16", "kind": "embedding", "embed_dim": 2048}, ()),
+        ({"model": "nvidia/Nemotron-3.5-Rerank-1B-BF16", "kind": "reranking"}, ()),
+        ({"model": "OpenFold2", "kind": "bionemo"},
+         ("--image", "nvcr.io/nim/openfold/openfold2:2.7.0")),
+        ({"model": "Boltz2", "kind": "bionemo", "bio_nim": "boltz2"},
+         ("--image", "nvcr.io/nim/mit/boltz2:1.10.0")),
+        ({"model": "GenMol-2.0.0", "kind": "bionemo", "bio_nim": "genmol"},
+         ("--image", "nvcr.io/nim/nvidia/genmol:2.0.0")),
+    )
+    for number, (knobs, extra) in enumerate(runs):
+        model = knobs.pop("model")
+        with kit.FakeNim(model, **knobs) as nim:
+            code, payload, _ = kit.run_cli("nimsmoke.py", "run", "--url", nim.url, "--out",
+                                           str(tmp_path / f"out{number}"), *extra)
+            posts = {s.path for s in nim.posts()}
+            everything = {(s.method, s.path) for s in nim.requests}
+        assert code == 0, payload
+        assert {path for _, path in everything} <= NIM_ROUTES
+        assert {method for method, _ in everything} <= {"GET", "POST"}
+        assert posts and len(posts) == 1, posts  # a kind sends to one route only
+        seen_posts |= posts
+    assert seen_posts == POST_ROUTES
+
+
+def test_the_openapi_probe_is_one_get_and_only_for_a_nim_of_unknown_kind(tmp_path: Path) -> None:
+    with kit.FakeNim("acme/foo-v2", openapi="kind") as nim:
+        kit.run_cli("nimsmoke.py", "run", "--url", nim.url, "--out", str(tmp_path / "a"),
+                    "--checks", "health,models")
+        assert [(s.method, s.path) for s in nim.requests if "openapi" in s.path] == [
+            ("GET", "/openapi.json")]
+    with kit.FakeNim(LLAMA) as nim:
+        kit.run_cli("nimsmoke.py", "run", "--url", nim.url, "--out", str(tmp_path / "b"),
+                    "--checks", "health,models")
+        assert nim.gets("/openapi.json") == []
+
+
+def test_no_family_request_carries_a_key_to_another_host_or_into_a_file(tmp_path: Path) -> None:
+    key = kit.fake_key()
+    with kit.FakeNim("nvidia/Nemotron-3.5-Embed-1B-BF16", kind="embedding", embed_dim=2048,
+                     require_key=key) as nim:
+        code, payload, _ = kit.run_cli("nimsmoke.py", "run", "--url", nim.url, "--out",
+                                       str(tmp_path / "out"), "--api-key-env", "NSC_FAMILY_KEY",
+                                       env={"NSC_FAMILY_KEY": key})
+        assert {s.headers.get("authorization") for s in nim.posts()} == {f"Bearer {key}"}
+    assert code == 0, payload
+    assert kit.files_containing(tmp_path / "out", key) == [] and key not in json.dumps(payload)
 
 
 def test_security_md_names_only_what_results_json_holds(tmp_path: Path) -> None:

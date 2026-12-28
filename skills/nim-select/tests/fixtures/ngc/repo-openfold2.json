@@ -1,0 +1,48 @@
+{
+ "canGuestPull": true,
+ "description": "OpenFold2 is a protein structure prediction model from the [OpenFold Consortium](https://openfold.io/) and the [Alquraishi Laboratory](https://www.aqlab.io/).",
+ "displayName": "OpenFold2",
+ "isPublic": true,
+ "labels": [],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  }
+ ],
+ "latestImageSize": 12088217226,
+ "latestTag": "2.7.0",
+ "name": "openfold2",
+ "namespace": "nim/openfold",
+ "shortDescription": "OpenFold2 is a protein structure prediction model from the OpenFold Consortium and the Alquraishi Laboratory.",
+ "tags": [
+  "2.7.0",
+  "2.7",
+  "2.6",
+  "2.6.0",
+  "2.5",
+  "2.5.0",
+  "2.4",
+  "2.4.0",
+  "2.3.0",
+  "2.2",
+  "2.2.0",
+  "2.1",
+  "2.1.0",
+  "2",
+  "2.0",
+  "2.0.0",
+  "1.2",
+  "1.2.0",
+  "1.1.0",
+  "1.1",
+  "1",
+  "1.0.0",
+  "latest",
+  "1.0"
+ ]
+}

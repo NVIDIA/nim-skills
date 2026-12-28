@@ -1,0 +1,20 @@
+{
+  "ExposedPorts": {
+    "8000/tcp": {}
+  },
+  "Env": [
+    "NIM_HTTP_API_PORT=8000"
+  ],
+  "User": "1000",
+  "Healthcheck": {
+    "Test": [
+      "CMD-SHELL",
+      "true"
+    ]
+  },
+  "Labels": {
+    "com.nvidia.nim.type": "bionemo",
+    "com.nvidia.nim.version": "2.7.0",
+    "com.nvidia.nim.name": "openfold2"
+  }
+}

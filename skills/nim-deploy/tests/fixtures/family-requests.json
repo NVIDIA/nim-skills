@@ -1,0 +1,142 @@
+{
+  "bionemo": {
+    "boltz2": {
+      "api": "bionemo-rest",
+      "body": {
+        "diffusion_samples": 1,
+        "output_format": "mmcif",
+        "polymers": [
+          {
+            "id": "A",
+            "molecule_type": "protein",
+            "sequence": "MKEELLKRAEELLKKAEELIKKAEELLRKAEELAKKAEELLKRAEELLKKAEELLKKASR"
+          }
+        ],
+        "recycling_steps": 1,
+        "sampling_steps": 10,
+        "step_scale": 1.638
+      },
+      "method": "POST",
+      "path": "/biology/mit/boltz2/predict",
+      "source": "https://docs.nvidia.com/nim/bionemo/boltz2/1.10.0/get-started/getting-started.md",
+      "success": "200; structures has one item with a structure text; confidence_scores has one finite number",
+      "timeout_s": 420
+    },
+    "genmol": {
+      "api": "bionemo-rest",
+      "body": {
+        "noise": 1.0,
+        "num_molecules": 10,
+        "scoring": "QED",
+        "smiles": "CC(=O)Nc1ccccc1.[*{12-12}]",
+        "temperature": 1.0
+      },
+      "method": "POST",
+      "path": "/generate",
+      "source": "https://docs.nvidia.com/nim/bionemo/genmol/2.0.0/endpoints.md",
+      "success": "200; status is success; molecules has at least one item with a smiles text",
+      "timeout_s": 120
+    },
+    "openfold2": {
+      "api": "bionemo-rest",
+      "body": {
+        "selected_models": [
+          1
+        ],
+        "sequence": "MKEELLKRAEELLKKAEELIKKAEELLRKAEELAKKAEELLKRAEELLKKAEELLKKASR"
+      },
+      "method": "POST",
+      "path": "/biology/openfold/openfold2/predict-structure-from-msa-and-template",
+      "source": "https://docs.nvidia.com/nim/bionemo/openfold2/2.7.0/example-requests.md",
+      "success": "200; of2_nim_handled_error_message is no-handled-error; structures_in_ranked_order is not empty and its first item has a structure text",
+      "timeout_s": 300
+    }
+  },
+  "embedding": {
+    "api": "openai-embeddings",
+    "body": {
+      "input": [
+        "hello world",
+        "a second passage"
+      ],
+      "input_type": "query",
+      "model": "MODEL",
+      "truncate": "END"
+    },
+    "method": "POST",
+    "path": "/v1/embeddings",
+    "source": "https://docs.nvidia.com/nim/nemo-retriever/embedding/latest/use-the-api-openai.html",
+    "success": "200; data has one item per input; each item has a non-empty list of finite numbers under embedding; all lists have the same length",
+    "timeout_s": 30
+  },
+  "note": "Minimal documented request per family. MODEL is the served id read from /v1/models. Bodies are canonical (sorted keys). Authored sequence: designed for this repository.",
+  "reranking": {
+    "api": "ranking",
+    "body": {
+      "model": "MODEL",
+      "passages": [
+        {
+          "text": "The moon orbits the Earth."
+        },
+        {
+          "text": "A dog barks at strangers."
+        },
+        {
+          "text": "Bananas are yellow."
+        }
+      ],
+      "query": {
+        "text": "Which animal barks?"
+      },
+      "truncate": "END"
+    },
+    "method": "POST",
+    "path": "/v1/ranking",
+    "source": "https://docs.nvidia.com/nim/nemo-retriever/reranking/latest/use-the-api-openai.html",
+    "success": "200; rankings has one item per passage; every index 0..n-1 appears once; every logit is a finite number",
+    "timeout_s": 30
+  },
+  "schema": "family-requests/v1",
+  "vlm": {
+    "api": "openai-chat",
+    "image": {
+      "content_order": [
+        "text",
+        "image_url"
+      ],
+      "image": {
+        "kind": "solid_png",
+        "rgb": [
+          255,
+          0,
+          0
+        ],
+        "size": 64
+      },
+      "max_tokens": 32,
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "prompt": "What is the main color of this image? Answer with one word."
+    },
+    "success": "200 for the three requests; choices is not empty; usage.prompt_tokens of the image request is larger than that of the twin",
+    "text": {
+      "body": {
+        "max_tokens": 1,
+        "messages": [
+          {
+            "content": "Reply with OK.",
+            "role": "user"
+          }
+        ],
+        "model": "MODEL"
+      },
+      "method": "POST",
+      "path": "/v1/chat/completions"
+    },
+    "timeout_s": 120,
+    "twin": {
+      "max_tokens": 1,
+      "prompt": "What is the main color of this image? Answer with one word."
+    }
+  }
+}

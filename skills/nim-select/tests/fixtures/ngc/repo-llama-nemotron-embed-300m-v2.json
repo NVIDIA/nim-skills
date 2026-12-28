@@ -1,0 +1,38 @@
+{
+ "canGuestPull": true,
+ "description": "**End of Support** \u2014 \"This artifact is no longer supported. NVIDIA strongly recommends artifacts that are up to date and supported\"",
+ "displayName": "Llama Nemotron Embed 300M v2",
+ "isPublic": true,
+ "labels": [
+  "Experimental"
+ ],
+ "latestArchitectureVariants": [
+  {
+   "architecture": "arm64",
+   "os": "linux"
+  },
+  {
+   "architecture": "amd64",
+   "os": "linux"
+  },
+  {
+   "architecture": "unknown",
+   "os": "unknown"
+  },
+  {
+   "architecture": "unknown",
+   "os": "unknown"
+  }
+ ],
+ "latestImageSize": 2600688540,
+ "latestTag": "1.13.0",
+ "name": "llama-nemotron-embed-300m-v2",
+ "namespace": "nim/nvidia",
+ "shortDescription": "World-class multilingual and cross-lingual question-answering retrieval embedding NIM.",
+ "tags": [
+  "latest",
+  "1.13",
+  "1.13.0",
+  "1"
+ ]
+}

@@ -23,7 +23,7 @@ is refused with `model_free_end_of_support`. Docs: `deployment/model-free-nim.ht
 | `startup_timeout_min` | 1 to 240: the budget for the first start (default 60 remote, 20 local) |
 | `skip_fit_listing` | `yes` only after the user declined the listing check |
 | `confirm_remote_code` | `yes` only with the user's explicit yes (below) |
-| `family` | `llm` or `vlm`, from the hand-off; shown in the summary with where it came from |
+| `family` | `llm` or `vlm`, from the hand-off (a `family_source` of `default` is not taken: the run reads as `llm` anyway); shown in the summary with where it came from |
 
 A revision with no commit pinned (`main`) moves: the summary says "not pinned (main)".
 

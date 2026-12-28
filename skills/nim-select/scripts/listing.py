@@ -59,6 +59,9 @@ SKIPPED = ("production_branch", "model_free", "non_llm", "not_public", "not_a_ni
 # written by reading every name in the NGC NIM catalog (310 NIMs in org nim) and the TGC (91),
 # TuringCM (76) and Lichan (49) catalogs on 2026-11-11, and checked against the inference_backend of
 # each NGC NIM's newest metadata: none of the 135 NIMs with an LLM backend matches NON_LLM.
+# NON_LLM stays one pinned tuple (what a list skips). The family tuples below it say which family
+# a NIM belongs to (`family`): they cover embedding, reranking, BioNeMo and vision-language names,
+# and OTHER_REST is every NON_LLM name the others do not claim.
 
 # NIMs that serve no LLM or VLM.
 NON_LLM = (
@@ -80,6 +83,29 @@ NON_LLM = (
     "diffdock", "msa-search", "genmol", "molmim", "alchemi", "fourcastnet", "corrdiff",
     "domino", "kumo", "cuopt", "mace", "genos", "rdt",
 )  # fmt: skip
+# The family of a NIM, from its names. The groups are tested in this order and the first hit wins
+# (a text-embedding NIM that holds `vl` is an embedding NIM; `nvclip` is no text embedding).
+FAMILIES = ("llm", "vlm", "embedding", "reranking", "bionemo", "other")
+OTHER_FIRST = ("nvclip", "cosmos-embed")
+RERANKING = ("rerank", "rerankqa", "reranker")
+EMBEDDING = ("embed", "embedqa", "embedding", "bge")
+BIONEMO = (
+    "evo", "alphafold", "openfold", "proteinmpnn", "proteina", "rfdiffusion", "rfd4", "boltz",
+    "diffdock", "msa-search", "genmol", "molmim", "esm",
+)  # fmt: skip
+VLM = ("vl", "vision", "cosmos-reason", "omni", "multimodal")
+_CLAIMED = frozenset({*OTHER_FIRST, *RERANKING, *EMBEDDING, *BIONEMO})
+# The rest of NON_LLM: speech, vision and documents, generation, weather, physics and planning.
+# Nemotron Parse and the content-safety classifiers are served by a chat engine and stay `llm`.
+OTHER_REST = tuple(marker for marker in NON_LLM if marker not in _CLAIMED)
+FAMILY_GROUPS = (
+    (OTHER_FIRST, "other"),
+    (RERANKING, "reranking"),
+    (EMBEDDING, "embedding"),
+    (BIONEMO, "bionemo"),
+    (VLM, "vlm"),
+    (OTHER_REST, "other"),
+)
 # Containers that load a model given at run time: no model of their own to list.
 MODEL_FREE = ("model-free", "basecontainer", "base-container")
 MODEL_FREE_NAMES = frozenset({"llm-nim"})
@@ -154,9 +180,8 @@ def is_production_branch(name: str) -> bool:
     return PRODUCTION_BRANCH.search((name or "").lower()) is not None
 
 
-def backend_kind(documents: Iterable[dict[str, Any] | None]) -> str | None:
-    """`llm` when a profile of the documents names an LLM backend, `non_llm` when profiles name
-    only other backends (trt, onnx, pytorch), None when no profile names one."""
+def backend_names(documents: Iterable[dict[str, Any] | None]) -> set[str]:
+    """The inference_backend of every profile of the documents, lower case, `-` read as `_`."""
     named = {
         str(profile["inference_backend"]).strip().lower().replace("-", "_")
         for document in documents
@@ -165,9 +190,40 @@ def backend_kind(documents: Iterable[dict[str, Any] | None]) -> str | None:
         if isinstance(profile, dict) and isinstance(profile.get("inference_backend"), str)
     }
     named.discard("")
+    return named
+
+
+def backend_kind(documents: Iterable[dict[str, Any] | None]) -> str | None:
+    """`llm` when a profile of the documents names an LLM backend, `non_llm` when profiles name
+    only other backends (trt, onnx, pytorch), None when no profile names one."""
+    named = backend_names(documents)
     if named & LLM_BACKENDS:
         return "llm"
     return "non_llm" if named else None
+
+
+def family_of_name(text: str) -> str | None:
+    """The family one name holds a marker of (see FAMILY_GROUPS), or None."""
+    for markers, found in FAMILY_GROUPS:
+        if marker_in(text, markers):
+            return found
+    return None
+
+
+def family(texts: Sequence[str], backends: Iterable[str] | None = None) -> tuple[str, str]:
+    """(family, source) of a NIM from its names (the repository path without `nim/`, the display
+    name): the first name that holds a marker decides, source `name`. A name with no marker is
+    `llm` with source `default`, unless `backends` (the inference_backend of its profiles) are
+    all outside the LLM backends: then `other`, source `backend` (a safety net for a name the
+    lists do not know)."""
+    for text in texts:
+        found = family_of_name(text) if text else None
+        if found:
+            return found, "name"
+    named = {str(b).strip().lower().replace("-", "_") for b in backends or () if str(b).strip()}
+    if named and not named & LLM_BACKENDS:
+        return "other", "backend"
+    return "llm", "default"
 
 
 def query_terms(query: str | None) -> list[str]:
@@ -702,13 +758,13 @@ def sort_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 SHOWN = ("fits", "unknown")  # the verdicts whose rows the agent shows
 # The fields of a row the list prints (brief): these, and the marks that say something.
-BRIEF_FIELDS = ("model", "image", "verdict", "reasons", "gpus_min", "gpu_type")
+BRIEF_FIELDS = ("model", "family", "image", "verdict", "reasons", "gpus_min", "gpu_type")
 FITS_FIELDS = ("precision", "backend")
 
 
 def brief(row: dict[str, Any]) -> dict[str, Any]:
-    """A row as the list prints it: model, image, verdict, reasons, gpus_min and gpu_type (fits:
-    also precision and backend), and only the marks that say something: needs_ngc_key,
+    """A row as the list prints it: model, family, image, verdict, reasons, gpus_min and gpu_type
+    (fits: also precision and backend), and only the marks that say something: needs_ngc_key,
     needs_busy_gpus, region_excluded and records_unread when true; kind when it is not newest;
     variant_of; pinned when false; geography when it is not Global; on a CND, ngc_image and
     registry_gpus. The --out file has every field."""

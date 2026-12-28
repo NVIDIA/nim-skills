@@ -1,0 +1,20 @@
+[
+  "#!/usr/bin/env bash\n",
+  "# Rendered by nim-deploy for run golden. Starts one NIM container.\n",
+  "# This run passes no credential.\n",
+  "set -euo pipefail\n",
+  "mkdir -p \"$HOME/.cache/nim\"\n",
+  "[ -d /data/nim-weights ] || { echo 'weights folder missing: /data/nim-weights' >&2; exit 1; }\n",
+  "docker run -d \\\n",
+  "  --name nim-test \\\n",
+  "  --label nim-deploy.run=golden \\\n",
+  "  --gpus '\"device=3\"' \\\n",
+  "  --shm-size=16g \\\n",
+  "  -u \"$(id -u)\" \\\n",
+  "  -e NIM_ENGINE_MODEL_NAME=nvidia/Nemotron-3.5-Rerank-1B-BF16 \\\n",
+  "  -v \"$HOME/.cache/nim:/opt/cache\" \\\n",
+  "  -v /data/nim-weights:/model:ro \\\n",
+  "  -p 127.0.0.1:18090:8000 \\\n",
+  "  --restart on-failure:3 \\\n",
+  "  nvcr.io/nim/nvidia/nemotron-rerank:2.5\n"
+]

@@ -363,6 +363,87 @@ def lightning_routes(*published: str, catalog: Route | None = None) -> dict[str,
     return routes
 
 
+# --- NIMs that are not LLMs: NeMo Retriever, BioNeMo and vision-language ---------------------------
+
+FORBIDDEN = (403, {"requestStatus": {"statusCode": "FORBIDDEN", "requestId": "test-403"}})
+
+
+def family_routes(*nims: tuple[str, str, tuple[str, ...]]) -> dict[str, Any]:
+    """NGC's answers for NIMs of the families, each `(ORG/NAME, repository fixture name, the tags
+    whose metadata is published)`: the repository record (fixtures/ngc/repo-NAME.json), its image
+    list (images-NAME.json; a 403 when the fixture is absent, as for a repository NGC shows only
+    to a login), the metadata of each tag listed (metadata-NAME-TAG.json; every other tag is a
+    404, as NGC answers for a NIM with no published metadata), and a search that finds the NIM
+    alone. Reduced from the answers recorded on 2026-12-07 to the fields the scripts read."""
+    routes: dict[str, Any] = {}
+    hits = []
+    for name, key, tags in nims:
+        rid = f"nim/{name}"
+        routes[f"/v2/repos/{rid}"] = (200, fixture_json("ngc", f"repo-{key}.json"))
+        images = fixture("ngc", f"images-{key}.json")
+        routes[f"/v2/repos/{rid}/images"] = (
+            (200, json.loads(images.read_text(encoding="utf-8"))) if images.exists() else FORBIDDEN
+        )
+        for tag in tags:
+            document = fixture_json("ngc", f"metadata-{key}-{tag}.json")
+            routes[f"/v2/nim/metadata?resourceId={rid}&tag={tag}"] = (200, document)
+        hits.append({"resourceId": rid, "name": name.rsplit("/", 1)[-1]})
+    routes["/v2/search/catalog/resources/CONTAINER"] = (
+        200,
+        {"results": [{"groupValue": "CONTAINER", "resources": hits}]},
+    )
+    return routes
+
+
+def embed_routes() -> dict[str, Any]:
+    """The native NeMo Retriever text embedding NIM nemotron-embed: guest-pullable, no metadata
+    published for any tag."""
+    return family_routes(("nvidia/nemotron-embed", "nemotron-embed", ()))
+
+
+def rerank_routes() -> dict[str, Any]:
+    """The native NeMo Retriever reranking NIM nemotron-rerank: no metadata published."""
+    return family_routes(("nvidia/nemotron-rerank", "nemotron-rerank", ()))
+
+
+def embed_1x_routes() -> dict[str, Any]:
+    """llama-nemotron-embed-300m-v2, a 1.x embedding NIM (End of Support): 11 profiles that differ
+    by precision, no GPU named."""
+    return family_routes(
+        ("nvidia/llama-nemotron-embed-300m-v2", "llama-nemotron-embed-300m-v2", ("1.13.0",))
+    )
+
+
+def rerank_1x_routes() -> dict[str, Any]:
+    """llama-nemotron-rerank-500m-v2, a 1.x reranking NIM: 11 profiles that differ by precision."""
+    return family_routes(
+        ("nvidia/llama-nemotron-rerank-500m-v2", "llama-nemotron-rerank-500m-v2", ("1.10.0",))
+    )
+
+
+def openfold2_routes() -> dict[str, Any]:
+    """OpenFold2 2.7.0: one GPU-agnostic profile and the list of GPUs it was tested on (the
+    H100 NVL, 2321:10de, is not on it)."""
+    return family_routes(("openfold/openfold2", "openfold2", ("2.7.0",)))
+
+
+def boltz2_routes() -> dict[str, Any]:
+    """Boltz-2: 1.10.0 publishes one GPU-agnostic profile with a tested list; 1.8.0 publishes 20
+    profiles named for GPUs (one of them for the H100 NVL)."""
+    return family_routes(("mit/boltz2", "boltz2", ("1.10.0", "1.8.0")))
+
+
+def vlm_routes() -> dict[str, Any]:
+    """nemotron-nano-12b-v2-vl 1.6.0: a vision-language NIM with 33 vLLM profiles; its image list
+    is not public (403)."""
+    return family_routes(("nvidia/nemotron-nano-12b-v2-vl", "nemotron-nano-12b-v2-vl", ("1.6.0",)))
+
+
+def cosmos_routes() -> dict[str, Any]:
+    """cosmos-reason2-2b: a vision-language NIM whose record has no canGuestPull."""
+    return family_routes(("nvidia/cosmos-reason2-2b", "cosmos-reason2-2b", ("latest",)))
+
+
 # --- model-free NIMs and Hugging Face ------------------------------------------------------------
 
 MODEL_FREE_REPO = "nim/nvidia/vllm-model-free-nim"

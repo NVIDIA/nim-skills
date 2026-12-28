@@ -1,5 +1,5 @@
 ## Description: <br>
-Measure a running text or vision-language NIM for speed with AIPerf or accuracy with NeMo Gym, with an optional baseline and an approved plan ID. <br>
+Measure a running text, vision-language, embedding, reranking or BioNeMo NIM for speed (AIPerf, or a small client for BioNeMo) and for accuracy or quality (NeMo Gym, or native suites), with an optional baseline and an approved plan ID. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 CC-BY-4.0 AND Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill to benchmark running text and vision-language NIM endpoints for latency, throughput, and accuracy, and to read, compare, or repair saved benchmark evidence. Measurements require approval of the generated plan; deployment and tuning are outside scope. <br>
+Developers and engineers use this skill to benchmark running text, vision-language, embedding, reranking and BioNeMo NIM endpoints for latency, throughput, and accuracy or quality, and to read, compare, or repair saved benchmark evidence. Measurements require approval of the generated plan; deployment and tuning are outside scope. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -23,6 +23,8 @@ Do not include secrets in prompts/logs/output; use least-privilege credentials; 
 ## Known Risks and Mitigations: <br>
 Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
 Mitigation: Review and scan skill before deployment. <br>
+Risk: The native suites and the BioNeMo load run in the skill's own process on the user's machine, not in Docker, so their requests leave from that machine. <br>
+Mitigation: No load is sent before the user approves the plan, which shows the endpoint and the number of requests or items; no prompt, answer, vector, image or structure is saved. <br>
 
 ## Reference(s): <br>
 - [Performance mode](references/perf.md) <br>

@@ -1,0 +1,15 @@
+{
+  "ExposedPorts": {
+    "8000/tcp": {},
+    "8001/tcp": {}
+  },
+  "Env": [
+    "NIM_HTTP_API_PORT=8000"
+  ],
+  "User": "nim",
+  "Labels": {
+    "com.nvidia.nim.type": "embedding",
+    "com.nvidia.nim.version": "1.13.0",
+    "com.nvidia.nim.name": "llama-nemotron-embed-300m-v2"
+  }
+}

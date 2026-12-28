@@ -1,0 +1,142 @@
+{
+  "run_id": "20261207T000000-docker-embedding",
+  "state": "record",
+  "target": "docker",
+  "runner": "docker",
+  "inputs": {
+    "image": {
+      "value": "nvcr.io/nim/nvidia/nemotron-embed:2.5.0",
+      "source": "select"
+    },
+    "gpus": {
+      "value": "device=0",
+      "source": "select"
+    },
+    "name": {
+      "value": "embedding",
+      "source": "default"
+    },
+    "port": {
+      "value": "8000",
+      "source": "default"
+    },
+    "container_port": {
+      "value": "8000",
+      "source": "image-metadata"
+    },
+    "family": {
+      "value": "embedding",
+      "source": "select"
+    },
+    "nim_name": {
+      "value": "nvidia/nemotron-embed",
+      "source": "select"
+    },
+    "engine_model_name": {
+      "value": "nvidia/Nemotron-3.5-Embed-1B-BF16",
+      "source": "select"
+    },
+    "precision": {
+      "value": "fp16",
+      "source": "select"
+    }
+  },
+  "handoff": {
+    "family_source": "name",
+    "profile": {
+      "id": null,
+      "name": null,
+      "mode": "automatic",
+      "chosen_in": "nim-select",
+      "pinned_as": "none",
+      "gpus_needed": 1
+    },
+    "values": {},
+    "files": [],
+    "warnings": [],
+    "pending": []
+  },
+  "attempts": {
+    "plan": 1,
+    "render": 1,
+    "validate": 1,
+    "approve": 1,
+    "apply": 1,
+    "wait_ready": 1,
+    "verify": 1,
+    "record": 1
+  },
+  "history": [
+    {
+      "from": "intake",
+      "to": "plan",
+      "at": "2026-12-07T09:00:00+00:00"
+    },
+    {
+      "from": "plan",
+      "to": "render",
+      "at": "2026-12-07T09:00:01+00:00"
+    },
+    {
+      "from": "render",
+      "to": "validate",
+      "at": "2026-12-07T09:00:05+00:00"
+    },
+    {
+      "from": "validate",
+      "to": "approve",
+      "at": "2026-12-07T09:01:00+00:00"
+    },
+    {
+      "from": "approve",
+      "to": "apply",
+      "at": "2026-12-07T09:02:00+00:00"
+    },
+    {
+      "from": "apply",
+      "to": "wait_ready",
+      "at": "2026-12-07T09:02:10+00:00"
+    },
+    {
+      "from": "wait_ready",
+      "to": "verify",
+      "at": "2026-12-07T09:03:23+00:00"
+    },
+    {
+      "from": "verify",
+      "to": "record",
+      "at": "2026-12-07T09:03:40+00:00"
+    }
+  ],
+  "verify": {
+    "ready": {
+      "ready": true,
+      "models": [
+        "nvidia/Nemotron-3.5-Embed-1B-BF16"
+      ],
+      "models_probe": "ok",
+      "polls": 9,
+      "url": "http://127.0.0.1:18090",
+      "health_path": "/v1/health/ready",
+      "family": "embedding",
+      "family_source": "select",
+      "startup_seconds": 73
+    },
+    "smoke": {
+      "model": "nvidia/Nemotron-3.5-Embed-1B-BF16",
+      "family": "embedding",
+      "api": "openai-embeddings",
+      "request_path": "/v1/embeddings",
+      "smoke_level": "request",
+      "smoke_checks": {
+        "embedding": "pass"
+      },
+      "verified": true,
+      "dimension": 2048,
+      "latency_ms": 14.2,
+      "warnings": []
+    }
+  },
+  "approvals": [],
+  "artifacts": {}
+}
