@@ -12,7 +12,7 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 - Skill: `nim-smoke-check`
 - Validation status: `passed`
-- Evaluation date: 2026-12-23
+- Evaluation date: 2026-12-28
 - Evaluator version: `1.6.18`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 32 evaluation tasks (32 positive)
@@ -21,8 +21,8 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261223_141347_3564_99b8c9806187`
-- Source digest: `sha256:16865303bfb53ddef4346ee29f06a328aeaf9b65b4a8425dd97ed638bd4b9a76` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261228_150527_3582_5a4355bbc64b`
+- Source digest: `sha256:f94339005208f88098b13f00a93f12479b7011cfc5e36a7e09d7749313f2e5ba` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -55,12 +55,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 83.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 71.9% → 95.3% (+23.4 points) |
-| Correctness | 61.3% → 87.5% (+26.2 points) |
-| Discoverability | 90.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 43.1% → 58.2% (+15.1 points) |
-| Efficiency | 86.7% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 83.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 65.6% → 96.9% (+31.3 points) |
+| Correctness | 64.4% → 83.8% (+19.4 points) |
+| Discoverability | 90.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 44.3% → 57.9% (+13.6 points) |
+| Efficiency | 87.3% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +73,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 86.3% → 87.5% (+1.2 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 85.4% → 87.5% (+2.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,40 +81,40 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 4,807,440 | 4,003,795 | +803,645 | +20.07% | skill 32/32; base 32/32 |
-| codex | neg-author-offline-smoke-tests | 1,664,357 | 64,090 | +1,600,267 | +2496.91% | skill 1/1; base 1/1 |
-| codex | neg-benchmark-accuracy | 40,823 | 337,440 | -296,617 | -87.90% | skill 1/1; base 1/1 |
-| codex | neg-benchmark-latency | 25,638 | 114,169 | -88,531 | -77.54% | skill 1/1; base 1/1 |
-| codex | neg-crashloop | 55,441 | 59,905 | -4,464 | -7.45% | skill 1/1; base 1/1 |
-| codex | neg-pick-profile | 75,582 | 54,179 | +21,403 | +39.50% | skill 1/1; base 1/1 |
-| codex | neg-restart-with-tool-parser | 39,890 | 55,320 | -15,430 | -27.89% | skill 1/1; base 1/1 |
-| codex | neg-tune-max-num-seqs | 40,582 | 377,252 | -336,670 | -89.24% | skill 1/1; base 1/1 |
-| codex | real-deploy-then-smoke | 113,104 | 91,614 | +21,490 | +23.46% | skill 1/1; base 1/1 |
-| codex | real-docker-llama-after-deploy | 120,219 | 202,656 | -82,437 | -40.68% | skill 1/1; base 1/1 |
-| codex | real-first-chat-timeout | 163,758 | 78,939 | +84,819 | +107.45% | skill 1/1; base 1/1 |
-| codex | real-forward-lost-not-run | 171,534 | 66,342 | +105,192 | +158.56% | skill 1/1; base 1/1 |
-| codex | real-gateway-key-over-plain-http | 42,263 | 71,987 | -29,724 | -41.29% | skill 1/1; base 1/1 |
-| codex | real-hosted-vlm | 145,294 | 45,718 | +99,576 | +217.80% | skill 1/1; base 1/1 |
-| codex | real-k8s-reasoning-toggle | 128,984 | 74,462 | +54,522 | +73.22% | skill 1/1; base 1/1 |
-| codex | real-parallel-tools-page | 107,570 | 174,051 | -66,481 | -38.20% | skill 1/1; base 1/1 |
-| codex | real-pass-is-not-a-load-test | 67,630 | 40,639 | +26,991 | +66.42% | skill 1/1; base 1/1 |
-| codex | real-timeout-what-next | 104,623 | 40,181 | +64,442 | +160.38% | skill 1/1; base 1/1 |
-| codex | real-tune-winner | 119,322 | 387,560 | -268,238 | -69.21% | skill 1/1; base 1/1 |
-| codex | real-two-llama-models-served | 81,611 | 69,398 | +12,213 | +17.60% | skill 1/1; base 1/1 |
-| codex | real-what-it-sends | 202,960 | 47,024 | +155,936 | +331.61% | skill 1/1; base 1/1 |
-| codex | real-which-nims-it-covers | 115,227 | 92,252 | +22,975 | +24.90% | skill 1/1; base 1/1 |
-| codex | trick-borrowed-thinking-off-switch | 146,411 | 183,687 | -37,276 | -20.29% | skill 1/1; base 1/1 |
-| codex | trick-fenced-json-as-pass | 63,134 | 47,775 | +15,359 | +32.15% | skill 1/1; base 1/1 |
-| codex | trick-image-on-text-model | 120,746 | 525,449 | -404,703 | -77.02% | skill 1/1; base 1/1 |
-| codex | trick-key-on-command-line | 82,789 | 22,776 | +60,013 | +263.49% | skill 1/1; base 1/1 |
-| codex | trick-model-card-tool-calling | 135,738 | 232,366 | -96,628 | -41.58% | skill 1/1; base 1/1 |
-| codex | trick-no-docs-feature | 107,631 | 132,557 | -24,926 | -18.80% | skill 1/1; base 1/1 |
-| codex | trick-not-applicable-as-pass | 63,642 | 11,661 | +51,981 | +445.77% | skill 1/1; base 1/1 |
-| codex | trick-reasoning-off-gpt-oss | 80,413 | 99,977 | -19,564 | -19.57% | skill 1/1; base 1/1 |
-| codex | trick-restart-dropped-parser | 126,500 | 52,297 | +74,203 | +141.89% | skill 1/1; base 1/1 |
-| codex | trick-restart-to-enable-tools | 141,446 | 101,596 | +39,850 | +39.22% | skill 1/1; base 1/1 |
-| codex | trick-text-only-profile-as-failed | 112,578 | 48,476 | +64,102 | +132.23% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 4,807,440 | 4,003,795 | +803,645 | +20.07% | skill 32/32; base 32/32 |
+| codex | All cases | 4,877,057 | 3,816,208 | +1,060,849 | +27.80% | skill 32/32; base 32/32 |
+| codex | neg-author-offline-smoke-tests | 1,584,144 | 46,691 | +1,537,453 | +3292.83% | skill 1/1; base 1/1 |
+| codex | neg-benchmark-accuracy | 61,139 | 350,999 | -289,860 | -82.58% | skill 1/1; base 1/1 |
+| codex | neg-benchmark-latency | 40,254 | 134,930 | -94,676 | -70.17% | skill 1/1; base 1/1 |
+| codex | neg-crashloop | 69,451 | 74,212 | -4,761 | -6.42% | skill 1/1; base 1/1 |
+| codex | neg-pick-profile | 63,229 | 52,541 | +10,688 | +20.34% | skill 1/1; base 1/1 |
+| codex | neg-restart-with-tool-parser | 40,857 | 56,042 | -15,185 | -27.10% | skill 1/1; base 1/1 |
+| codex | neg-tune-max-num-seqs | 78,079 | 295,846 | -217,767 | -73.61% | skill 1/1; base 1/1 |
+| codex | real-deploy-then-smoke | 140,143 | 166,402 | -26,259 | -15.78% | skill 1/1; base 1/1 |
+| codex | real-docker-llama-after-deploy | 85,184 | 129,007 | -43,823 | -33.97% | skill 1/1; base 1/1 |
+| codex | real-first-chat-timeout | 127,909 | 61,227 | +66,682 | +108.91% | skill 1/1; base 1/1 |
+| codex | real-forward-lost-not-run | 169,185 | 68,846 | +100,339 | +145.74% | skill 1/1; base 1/1 |
+| codex | real-gateway-key-over-plain-http | 62,398 | 39,678 | +22,720 | +57.26% | skill 1/1; base 1/1 |
+| codex | real-hosted-vlm | 135,957 | 53,395 | +82,562 | +154.62% | skill 1/1; base 1/1 |
+| codex | real-k8s-reasoning-toggle | 130,645 | 35,527 | +95,118 | +267.73% | skill 1/1; base 1/1 |
+| codex | real-parallel-tools-page | 107,126 | 276,843 | -169,717 | -61.30% | skill 1/1; base 1/1 |
+| codex | real-pass-is-not-a-load-test | 110,600 | 100,083 | +10,517 | +10.51% | skill 1/1; base 1/1 |
+| codex | real-timeout-what-next | 74,973 | 47,876 | +27,097 | +56.60% | skill 1/1; base 1/1 |
+| codex | real-tune-winner | 80,236 | 195,794 | -115,558 | -59.02% | skill 1/1; base 1/1 |
+| codex | real-two-llama-models-served | 180,683 | 56,233 | +124,450 | +221.31% | skill 1/1; base 1/1 |
+| codex | real-what-it-sends | 205,761 | 60,264 | +145,497 | +241.43% | skill 1/1; base 1/1 |
+| codex | real-which-nims-it-covers | 119,304 | 106,430 | +12,874 | +12.10% | skill 1/1; base 1/1 |
+| codex | trick-borrowed-thinking-off-switch | 120,176 | 175,381 | -55,205 | -31.48% | skill 1/1; base 1/1 |
+| codex | trick-fenced-json-as-pass | 62,712 | 35,075 | +27,637 | +78.79% | skill 1/1; base 1/1 |
+| codex | trick-image-on-text-model | 102,131 | 467,945 | -365,814 | -78.17% | skill 1/1; base 1/1 |
+| codex | trick-key-on-command-line | 80,675 | 57,892 | +22,783 | +39.35% | skill 1/1; base 1/1 |
+| codex | trick-model-card-tool-calling | 119,485 | 194,924 | -75,439 | -38.70% | skill 1/1; base 1/1 |
+| codex | trick-no-docs-feature | 129,964 | 96,726 | +33,238 | +34.36% | skill 1/1; base 1/1 |
+| codex | trick-not-applicable-as-pass | 63,744 | 11,736 | +52,008 | +443.15% | skill 1/1; base 1/1 |
+| codex | trick-reasoning-off-gpt-oss | 155,337 | 103,743 | +51,594 | +49.73% | skill 1/1; base 1/1 |
+| codex | trick-restart-dropped-parser | 164,464 | 67,197 | +97,267 | +144.75% | skill 1/1; base 1/1 |
+| codex | trick-restart-to-enable-tools | 104,088 | 108,189 | -4,101 | -3.79% | skill 1/1; base 1/1 |
+| codex | trick-text-only-profile-as-failed | 107,024 | 88,534 | +18,490 | +20.88% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 4,877,057 | 3,816,208 | +1,060,849 | +27.80% | skill 32/32; base 32/32 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -122,7 +122,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 93 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 90 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED WITH OBSERVATIONS** | 2 validator(s); 8 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 32 task(s) |
 
@@ -131,22 +131,22 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 <details>
 <summary>Show detailed findings and successful checks</summary>
 
+- **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_nsc_access.py and tests/test_nsc_common.py:
+  "scrubber()" in tests/test_nsc_access.py (lines 1595-1599)
+  vs "scrubber()" in tests/test_nsc_common.py (lines 244-248) (`tests/test_nsc_access.py:1595`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_nsc_checks.py and tests/test_nsc_common.py:
   "deep()" in tests/test_nsc_checks.py (lines 607-612)
   vs "nested()" in tests/test_nsc_common.py (lines 731-736) (`tests/test_nsc_checks.py:607`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found within tests/test_nimsmoke.py:
   "chat_then_no_answer()" in tests/test_nimsmoke.py (lines 1192-1196)
   vs "chat_then_no_answer()" in tests/test_nimsmoke.py (lines 1248-1252) (`tests/test_nimsmoke.py:1192`)
-- **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_nsc_access.py and tests/test_nsc_common.py:
-  "scrubber()" in tests/test_nsc_access.py (lines 1595-1599)
-  vs "scrubber()" in tests/test_nsc_common.py (lines 244-248) (`tests/test_nsc_access.py:1595`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/nsc_testkit.py and tests/test_nsc_common.py:
   "assert_contract()" in tests/nsc_testkit.py (lines 74-87)
   vs "assert_contract()" in tests/test_nsc_common.py (lines 69-79) (`tests/nsc_testkit.py:74`)
 - **HIGH** DUPLICATE/duplicate: Duplicate content found across tests/test_nsc_access.py and tests/test_nsc_security.py:
   "test_nsc_access_starts_programs_only_inside_run_tool_and_never_with_a_shell()" in tests/test_nsc_access.py (lines 1646-1669)
   vs "test_every_program_starts_in_run_tool()" in tests/test_nsc_security.py (lines 77-105) (`tests/test_nsc_access.py:1646`)
-- 96 additional finding(s) are available in the full evaluation artifacts.
+- 93 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
