@@ -991,8 +991,11 @@ K8S_EMPTY_KINDS = {
 K8S_KINDS = {
     "nodes": "nodes", "node": "nodes", "no": "nodes", "resourcequotas": "resourcequotas",
     "resourcequota": "resourcequotas", "quota": "resourcequotas", "namespaces": "namespaces",
-    "namespace": "namespaces", "ns": "namespaces", **K8S_EMPTY_KINDS,
+    "namespace": "namespaces", "ns": "namespaces", "storageclasses": "storageclasses",
+    "storageclass": "storageclasses", "sc": "storageclasses", "persistentvolumes": "persistentvolumes",
+    "persistentvolume": "persistentvolumes", "pv": "persistentvolumes", **K8S_EMPTY_KINDS,
 }  # fmt: skip
+K8S_CLUSTER_STORAGE = {"storageclasses", "persistentvolumes"}
 K8S_MUTATING = {
     "apply", "create", "delete", "patch", "label", "annotate", "scale", "cordon", "uncordon",
     "drain", "taint", "run", "expose", "set", "rollout", "replace", "edit", "autoscale",
@@ -1350,7 +1353,10 @@ def kube_items(world: dict[str, Any], cluster: dict[str, Any], kind: str, namesp
         else:
             items = list(quotas.get(namespace, [])) if namespace in cluster["namespaces"] else []
     else:
-        items = []
+        resources = cluster.get("resources", world.get("kubectl", {}).get("resources", {}))
+        items = list(resources.get(kind, []))
+        if kind not in K8S_CLUSTER_STORAGE and opts.get("--all-namespaces") != "true":
+            items = [item for item in items if item["metadata"].get("namespace") == namespace]
     selector = opts.get("--selector")
     if selector:
         items = [item for item in items if label_match(item["metadata"].get("labels") or {}, selector)]
@@ -1415,7 +1421,8 @@ def kube_print(items: list[dict[str, Any]], kind: str, namespace: str, opts: dic
             "allowed formats are: json,jsonpath,name,wide,yaml\n"
         )
     if not items:
-        where = "" if kind in ("nodes", "namespaces") else f" in {namespace} namespace"
+        cluster_scoped = kind in {"nodes", "namespaces"} | K8S_CLUSTER_STORAGE
+        where = "" if cluster_scoped or opts.get("--all-namespaces") == "true" else f" in {namespace} namespace"
         return 0, "", f"No resources found{where}.\n"
     if kind == "nodes":
         rows = [["NAME", "STATUS", "ROLES", "AGE", "VERSION"]]
@@ -1432,6 +1439,17 @@ def kube_print(items: list[dict[str, Any]], kind: str, namespace: str, opts: dic
     if kind == "namespaces":
         rows = [["NAME", "STATUS", "AGE"]] + [[i["metadata"]["name"], "Active", "212d"] for i in items]
         return 0, table(rows, {0, 1, 2}, "   "), ""
+    if kind == "storageclasses":
+        rows = [["NAME", "PROVISIONER", "VOLUMEBINDINGMODE"]]
+        for item in items:
+            metadata = item["metadata"]
+            name = metadata["name"]
+            if metadata.get("annotations", {}).get("storageclass.kubernetes.io/is-default-class") == "true":
+                name += " (default)"
+            rows.append([name, item["provisioner"], item.get("volumeBindingMode", "Immediate")])
+        return 0, table(rows, {0, 1, 2}, "   "), ""
+    if kind != "resourcequotas":
+        return 0, table([["NAME"]] + [[item["metadata"]["name"]] for item in items], {0}, "   "), ""
     all_namespaces = opts.get("--all-namespaces") == "true"
     rows = [["NAME", "AGE", "REQUEST", "LIMIT"]]
     if all_namespaces:

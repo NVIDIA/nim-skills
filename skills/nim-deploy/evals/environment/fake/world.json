@@ -497,6 +497,38 @@
    "server": "v1.35.9+k3s1"
   },
   "current_context": "prod-a",
+  "resources": {
+   "storageclasses": [
+    {
+     "apiVersion": "storage.k8s.io/v1",
+     "kind": "StorageClass",
+     "metadata": {
+      "name": "standard",
+      "annotations": {"storageclass.kubernetes.io/is-default-class": "true"}
+     },
+     "provisioner": "csi.example.com",
+     "volumeBindingMode": "WaitForFirstConsumer"
+    }
+   ],
+   "deployments": [
+    {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "metadata": {"name": "k8s-nim-operator", "namespace": "nim-operator"},
+     "spec": {
+      "replicas": 1,
+      "template": {
+       "spec": {
+        "containers": [
+         {"name": "manager", "image": "nvcr.io/nvidia/cloud-native/k8s-nim-operator:v3.1.4"}
+        ]
+       }
+      }
+     },
+     "status": {"readyReplicas": 1, "updatedReplicas": 1, "availableReplicas": 1}
+    }
+   ]
+  },
   "contexts": [
    {
     "name": "prod-a",
