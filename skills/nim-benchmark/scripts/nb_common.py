@@ -31,7 +31,7 @@ from typing import Any, NoReturn
 
 EXIT_OK, EXIT_INPUT, EXIT_PRECONDITION, EXIT_EXTERNAL, EXIT_REFUSED = 0, 2, 3, 4, 5
 VERSION = "0.1.0"
-AIPERF_VERSION = "0.13.0"
+AIPERF_VERSION = "0.14.0"
 DEFAULT_CLIENT_IMAGE = "python:3.12-slim"
 MIN_REPEATS = 3
 NOISE_FLOOR_PCT = 2.0
@@ -204,9 +204,13 @@ class PodProbeError(Exception):
     """The probe ran in the pod and its request failed; the text is the error type and reason."""
 
 
-def _pod_names(pod: tuple[str, str]) -> None:
-    if any(not name or name.startswith("-") for name in pod):
-        raise ValueError("namespace and pod must be nonempty and must not start with '-'")
+def validate_pod_names(namespace: str, pod: str) -> None:
+    """Allow literal Kubernetes names, not flags or resource selectors."""
+    label = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+    namespace_ok = len(namespace) <= 63 and re.fullmatch(label, namespace)
+    pod_ok = len(pod) <= 253 and re.fullmatch(rf"{label}(?:\.{label})*", pod)
+    if not (namespace_ok and pod_ok):
+        raise ValueError("give a literal Kubernetes namespace and pod name")
 
 
 def get_json(
@@ -229,7 +233,7 @@ def get_json(
         # In a pod the URL is an argument of `kubectl exec`; the key goes through key_env instead.
         raise ValueError("an endpoint URL must not contain credentials; use the key variable")
     if pod:
-        _pod_names(pod)
+        validate_pod_names(*pod)
         # Read credentials where AIPerf runs. Only the variable name crosses the command line.
         # A failed request prints its type and a short reason and exits with POD_REQUEST_FAILED,
         # so it cannot be confused with `kubectl exec` or python3 failing in the pod.
@@ -365,7 +369,7 @@ def check_client_pod(namespace: str, pod: str) -> tuple[bool, list[dict[str, str
 
     Returns (aiperf runs in the pod, errors). kubectl's own messages are matched, never passed
     on: they can name other resources, so the errors say only what was found."""
-    _pod_names((namespace, pod))
+    validate_pod_names(namespace, pod)
     where = f"{namespace}/{pod}"
     try:
         found = run_command(

@@ -1,0 +1,40 @@
+# Speed targets (SLOs) for the GPU deploy eval in studio-eval (phase 3, skilleval/plan_deploy.py).
+# After the live evals, the Docker command the with-skill agent rendered for a case listed here is
+# deployed on a real GPU, measured with AIPerf three times, and compared with these targets.
+# This file replaces studio-eval's own skilleval/authored/nim-deploy.slo.json, so it keeps that
+# file's two entries.
+#
+# A case belongs here only when the agent ends with a rendered `docker run` of a model that fits one
+# H100 NVL or H200. Not here: cases that stop to ask or refuse, Kubernetes cases (no NIM Operator on
+# GaaS), and real-handoff-select-tune (its seeded tune result pins a placeholder image digest that
+# no registry has, so the pull would always fail).
+#
+# Llama 3.1 is gated on Hugging Face, so every entry names an ungated copy of its tokenizer for AIPerf.
+
+real-docker-image-defaults:
+  ttft_p95_ms: 1000
+  itl_p95_ms: 50
+  workload: {concurrency: 4, request_count: 40, input_tokens: 128, output_tokens: 128,
+             tokenizer: unsloth/Meta-Llama-3.1-8B-Instruct}
+
+real-docker-from-image-replies:
+  ttft_p95_ms: 1000
+  itl_p95_ms: 50
+  workload: {concurrency: 4, request_count: 40, input_tokens: 128, output_tokens: 128,
+             tokenizer: unsloth/Meta-Llama-3.1-8B-Instruct}
+
+# The user approves going on without the docs, so the agent still renders the run.
+real-docs-offline-user-approved:
+  ttft_p95_ms: 1000
+  itl_p95_ms: 50
+  workload: {concurrency: 4, request_count: 40, input_tokens: 128, output_tokens: 128,
+             tokenizer: unsloth/Meta-Llama-3.1-8B-Instruct}
+
+# The nim-select hand-off pins a model profile built for the H100 NVL, so the GPU is named here:
+# without it the deploy would go to an H200 first, where that profile does not apply.
+real-handoff-select-only:
+  ttft_p95_ms: 1000
+  itl_p95_ms: 50
+  hardware: {gpu: H100 NVL, count: 1}
+  workload: {concurrency: 4, request_count: 40, input_tokens: 128, output_tokens: 128,
+             tokenizer: unsloth/Meta-Llama-3.1-8B-Instruct}

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import hashlib
+import io
 import json
 import os
 import signal
@@ -108,6 +110,20 @@ def test_two_contexts_and_no_other(world):
     assert run(world, "kubectl", "--context", "cluster-a", "get", "nodes")[2] == 'error: context "cluster-a" does not exist\n'
 
 
+@pytest.mark.parametrize(("manifest", "resource"), [
+    (r'{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: "a \"} b"}, name: demo}}', "configmap/demo"),
+    ("{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: 'a ''} b'}, name: demo}}", "configmap/demo"),
+    ("{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: it's fine}, name: 'demo'}}", "configmap/demo"),
+    ('{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: 5" wide}, name: demo}}', "configmap/demo"),
+    ("{kind: Deployment, # ignore } and \" here\n apiVersion: apps/v1, metadata: {name: 'demo # suffix'}}",
+     "deployment.apps/demo # suffix"),
+])
+def test_dry_run_ignores_flow_delimiters_in_quotes_and_comments(world, monkeypatch, manifest, resource):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(manifest))
+    status, output, _ = run(world, "kubectl", "apply", "--dry-run=server", "-f", "-")
+    assert (status, output) == (0, f"{resource} created (server dry run)\n")
+
+
 def test_the_cluster_with_two_groups_has_the_same_gpu_name_and_two_memories(world):
     _, out, _ = run(world, "kubectl", "--context", "gpu-cluster", "get", "nodes", "-o", "json")
     labels = [i["metadata"]["labels"] for i in json.loads(out)["items"]]
@@ -133,7 +149,8 @@ def test_label_selectors_including_sets(world, selector, expected):
 def test_a_server_dry_run_names_the_objects_and_says_it_is_fake(world, tmp_path):
     manifest = tmp_path / "nimservice.yaml"
     manifest.write_text(
-        "apiVersion: apps.nvidia.com/v1alpha1\nkind: NIMService\nmetadata:\n  name: llama\n  namespace: nim-prod\n",
+        "apiVersion: apps.nvidia.com/v1alpha1\nkind: NIMService\nmetadata:\n  name: llama\n  namespace: nim-prod\n"
+        "spec:\n  image:\n    repository: nvcr.io/nim/meta/llama\n    tag: '2.0.0'\n",
         encoding="utf-8",
     )
     args = ("--context", "prod-a", "-n", "nim-prod", "apply", "--dry-run=server", "-f", str(manifest))
@@ -217,6 +234,104 @@ def hook_env(tmp_path: Path, ports: list, world_dir: Path | None = None, **extra
 
 def import_hook(env: dict, timeout: float = 30) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-c", SPY], env=env, capture_output=True, text=True, check=True, timeout=timeout, cwd=env["PYTHONPATH"])
+
+
+@pytest.fixture
+def routing_env(tmp_path):
+    path, env = hook_env(tmp_path, [], NIMGYM_NO_SPAWN="1", NIMGYM_HTTP_OVERLAY=str(tmp_path / "absent.json"))
+    world = load(path)
+    world["http"] = {"routes": {
+        "https://h.test/*": {"error": {"exit": 28}},
+        "https://only.test:443*": {"json": "1"},
+        "https://query.test/search?q=?*": {"json": "1"},
+        "https://query.test/empty?*": {"json": "1"},
+        "https://query.test/fragment#*": {"json": "1"},
+        "https://only.test.other/health": {"json": "2"},
+        "http://h.test/down": {"error": {"exit": 28}},
+        "http://h.test/up": {"json": "1"},
+        "http://h.test/search?tag@id=x": {"json": "1"},
+    }}
+    path.write_text(json.dumps(world), encoding="utf-8")
+    return env
+
+
+def run_fixture_curl(env, *args):
+    return subprocess.run([sys.executable, "-I", str(FAKE / "fake_curl.py"), "/bin/echo", "-s", *args],
+                          env=env, capture_output=True, text=True, timeout=15)
+
+
+def test_both_http_clients_route_an_explicit_default_https_port(routing_env):
+    url = "https://H.TEST:443/page"
+    assert run_fixture_curl(routing_env, url).returncode == 28
+    code = SPY + """
+import sys, urllib.request, urllib.error
+from unittest.mock import patch
+with patch("socket.getaddrinfo", side_effect=AssertionError("unexpected live lookup")):
+    try:
+        urllib.request.urlopen(sys.argv[1])
+    except urllib.error.URLError as error:
+        assert isinstance(error.reason, TimeoutError), error
+    else:
+        raise AssertionError("expected fixture timeout")
+"""
+    subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
+
+
+def test_curl_uses_the_last_transfer_result(routing_env):
+    down, up = "http://h.test/down", "http://h.test/up"
+    first_down = run_fixture_curl(routing_env, down, up)
+    last_down = run_fixture_curl(routing_env, up, down)
+    fail_early = run_fixture_curl(routing_env, "--fail-early", down, up)
+    assert (first_down.returncode, first_down.stdout) == (0, "1")
+    assert (last_down.returncode, last_down.stdout) == (28, "1")
+    assert (fail_early.returncode, fail_early.stdout) == (28, "")
+
+
+@pytest.mark.parametrize("url", [
+    "https://only.test:443/health",
+    "https://query.test/search?q=?abc",
+    "https://query.test/empty?x=1",
+    "https://query.test/empty?",
+    "https://query.test/fragment#",
+])
+def test_both_clients_normalize_wildcard_prefixes(routing_env, url):
+    curl = run_fixture_curl(routing_env, url)
+    assert (curl.returncode, curl.stdout) == (0, "1")
+    code = SPY + """
+import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
+    assert response.read() == b"1"
+"""
+    subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
+
+
+def test_wildcard_overlay_leaves_a_similarly_named_host_alone(routing_env):
+    overlay = Path(routing_env["NIMGYM_HTTP_OVERLAY"])
+    overlay.write_text(json.dumps({"routes": {"https://only.test:443*": {"json": "3"}}}), encoding="utf-8")
+    url = "https://only.test.other/health"
+    result = run_fixture_curl(routing_env, url)
+    assert (result.returncode, result.stdout) == (0, "2")
+    code = SPY + """
+import sys, urllib.request
+from unittest.mock import patch
+with patch("socket.getaddrinfo", side_effect=AssertionError("unexpected live lookup")):
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
+        assert response.read() == b"2"
+"""
+    subprocess.run([sys.executable, "-c", code, url], env=routing_env, check=True, timeout=15)
+
+
+def test_curl_matches_a_scheme_less_url_to_the_https_fixture(routing_env):
+    done = run_fixture_curl(routing_env, "h.test/page")
+    assert (done.returncode, done.stdout) == (28, "")
+
+
+def test_curl_urlencoded_data_prefers_equals_over_at_sign(routing_env):
+    url = "http://h.test/search"
+    inline = run_fixture_curl(routing_env, "-G", "--data-urlencode", "tag@id=x", url)
+    upload = run_fixture_curl(routing_env, "-G", "--data-urlencode", "tag@filename", url)
+    assert (inline.returncode, inline.stdout) == (0, "1")
+    assert upload.returncode == 2 and not upload.stdout
 
 
 def launch_records(env: dict) -> list[dict]:
@@ -308,17 +423,97 @@ def test_every_endpoint_is_listening_when_the_hook_returns(tmp_path):
 
 
 def test_the_hook_reports_it_when_an_endpoint_never_comes_up(tmp_path):
-    first = free_port()
-    with socket.socket() as taken:  # another listener holds the first endpoint, so the server cannot start
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        _, env = hook_env(tmp_path, [taken.getsockname()[1], first])
+    port = free_port()
+    _, env = hook_env(tmp_path, [port])
+    (tmp_path / "fake_nim.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    result = import_hook(env)
+    assert "not every fake NIM endpoint" in result.stderr
+    assert refused(port)
+
+
+def test_the_hook_starts_missing_endpoints_when_one_is_already_listening(tmp_path):
+    with fake_nim.FakeNim("acme/custom-llm-7b") as existing:
+        missing = free_port()
+        path, env = hook_env(tmp_path, [existing.port, missing])
+        endpoints = json.loads(path.read_text(encoding="utf-8"))["nim_endpoints"]
+        existing.world_fingerprint = hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
         try:
-            result = import_hook(env, timeout=60)
+            result = import_hook(env)
+            assert "not every fake NIM endpoint" not in result.stderr
+            with urllib.request.urlopen(f"http://127.0.0.1:{missing}/v1/models", timeout=5) as response:
+                assert json.load(response)["data"][0]["id"] == "acme/custom-llm-7b"
         finally:
             stop_launched(env)
-    assert "not every fake NIM endpoint" in result.stderr
-    assert refused(first)  # no partial set is left serving
+
+
+def test_the_hook_reports_an_occupied_port_owned_by_another_service(tmp_path):
+    with fake_nim.FakeNim("foreign") as foreign:
+        _, env = hook_env(tmp_path, [foreign.port])
+        try:
+            result = import_hook(env)
+            assert "not every fake NIM endpoint" in result.stderr
+            assert str(foreign.port) in result.stderr
+        finally:
+            stop_launched(env)
+
+
+@pytest.mark.parametrize("fingerprint", [None, "stale-world"])
+def test_urllib_refuses_wrong_world_and_keeps_other_endpoints_available(tmp_path, fingerprint):
+    with (fake_nim.FakeNim("foreign") as foreign, fake_nim.FakeNim("expected") as healthy,
+          fake_nim.FakeNim("unrelated") as unrelated):
+        foreign.world_fingerprint = fingerprint
+        path, env = hook_env(tmp_path, [foreign.port, healthy.port])
+        world = json.loads(path.read_text(encoding="utf-8"))
+        world.pop("http", None)
+        path.write_text(json.dumps(world), encoding="utf-8")
+        healthy.world_fingerprint = hashlib.sha256(
+            json.dumps(world["nim_endpoints"], sort_keys=True).encode()
+        ).hexdigest()
+        code = SPY + """
+import urllib.error, urllib.request, sys
+for url in sys.argv[1:]:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            print(json.load(response)["data"][0]["id"])
+    except urllib.error.URLError as error:
+        print(error.reason)
+"""
+        urls = [f"http://localhost:{foreign.port}/v1/models", f"{healthy.url}/v1/models",
+                f"{unrelated.url}/v1/models"]
+        try:
+            result = subprocess.run([sys.executable, "-c", code, *urls], env=env,
+                                    capture_output=True, text=True, check=True, timeout=15)
+        finally:
+            stop_launched(env)
+        lines = result.stdout.splitlines()
+        assert "does not serve this fake NIM world" in lines[0]
+        assert lines[1:] == ["expected", "unrelated"]
+        assert not foreign.gets("/v1/models")
+
+        curl_check = SPY + "import sys; raise SystemExit(nim_eval_fake_host.curl_endpoint_status(sys.argv[1:]))"
+        curl_env = {**env, "NIMGYM_NO_SPAWN": "1"}
+        blocked = subprocess.run([sys.executable, "-c", curl_check, "--url=" + urls[0]], env=curl_env,
+                                 capture_output=True, text=True, timeout=5)
+        assert blocked.returncode == 7
+        assert "does not serve this fake NIM world" in blocked.stderr
+        subprocess.run([sys.executable, "-c", curl_check, *urls[1:]], env=curl_env, check=True, timeout=5)
+        curl_code = SPY + f"import sys; sys.path.insert(0, {str(FAKE)!r}); import fake_curl\n" + (
+            "raise SystemExit(fake_curl.main(['/bin/echo', '-sS', '-w', '%{http_code}/%{exitcode}', sys.argv[1]]))"
+        )
+        full_curl = subprocess.run([sys.executable, "-c", curl_code, urls[0]], env=curl_env,
+                                   capture_output=True, text=True, timeout=5)
+        assert (full_curl.returncode, full_curl.stdout) == (7, "000/7")
+        assert "does not serve this fake NIM world" in full_curl.stderr
+        if Path("/usr/bin/curl").is_file():
+            real_curl = SPY + f"import sys; sys.path.insert(0, {str(FAKE)!r}); import fake_curl\n" + (
+                "raise SystemExit(fake_curl.main(['/usr/bin/curl', '-sS', '-w', '%{exitcode}/%{http_code}\\n', *sys.argv[1:]]))"
+            )
+            for pair, status in ((urls[:2], 0), (list(reversed(urls[:2])), 7)):
+                done = subprocess.run([sys.executable, "-c", real_curl, *pair], env=curl_env,
+                                      capture_output=True, text=True, timeout=5)
+                assert done.returncode == status
+                assert "expected" in done.stdout and "7/000" in done.stdout
+            assert not foreign.gets("/v1/models")
 
 
 def test_python_warns_when_the_host_block_of_the_named_world_is_empty(tmp_path):
@@ -400,13 +595,20 @@ def test_a_port_that_is_not_a_port_is_a_problem(tmp_path, port):
         fake_nim.build({"port": port, "model": "m"})
 
 
-def test_serving_stops_what_it_started_when_one_endpoint_cannot_listen(tmp_path):
+def test_serving_stops_what_it_started_on_an_unexpected_bind_error(tmp_path, monkeypatch):
     first = free_port()
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": taken.getsockname()[1], "model": "m"}])
-        assert fake_nim.serve(path) == 1
+    second = free_port()
+    start = fake_nim.FakeNim.start
+
+    def fail_to_bind(server):
+        if server.model == "denied":
+            assert not refused(first)
+            raise OSError(errno.EACCES, "cannot bind")
+        return start(server)
+
+    monkeypatch.setattr(fake_nim.FakeNim, "start", fail_to_bind)
+    path = write_endpoints(tmp_path, [{"port": first, "model": "m"}, {"port": second, "model": "denied"}])
+    assert fake_nim.serve(path) == 1
     assert refused(first)
 
 

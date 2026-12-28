@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -30,9 +31,10 @@ Behavior = Callable[[int, int, int, bool], dict[str, Any] | None]
 
 
 def export_for(requested: int, **changes: Any) -> dict[str, Any]:
-    """The real AIPerf 0.13.0 export, with the request count set to what the plan asked."""
+    """Model a current export by adapting the captured AIPerf 0.13.0 sample."""
     doc: dict[str, Any] = copy.deepcopy(json.loads(FIXTURE.read_text()))
     doc["request_count"]["avg"] = float(requested)
+    doc["aiperf_version"] = nb_common.AIPERF_VERSION
     doc.update(changes)
     return doc
 
@@ -104,7 +106,7 @@ def test_plan_has_documented_seeds_and_request_counts() -> None:
     assert plan["seeds"] == [201, 202, 203, 401, 402, 403]
     assert plan["requests_per_load"] == {"2": 40, "4": 40}
     assert nb_perf.requests_for(128) == 1280
-    assert plan["aiperf_version"] == "0.13.0"
+    assert plan["aiperf_version"] == "0.14.0"
 
 
 def test_aiperf_args_pin_the_workload_and_hold_no_secret() -> None:
@@ -245,29 +247,31 @@ def test_keyed_launcher_compatibility_check_needs_no_key_or_workload(
     assert result.returncode == 0, result.stderr
 
 def test_client_argv_for_each_target(tmp_path: Path) -> None:
-    docker = nb_perf.client_argv(make_plan(key_env="MY_KEY"), "aiperf x", tmp_path, "nm")
+    docker = nb_perf.client_argv(make_plan(key_env="MY_KEY"), ["aiperf", "x"], tmp_path, "nm")
     assert docker[:7] == ["docker", "run", "--rm", "--name", "nm", "--network", "bridge"]
     assert "-e" in docker and "MY_KEY" in docker and "HF_TOKEN" in docker
     assert f"{tmp_path.resolve()}:/out" in docker
-    assert docker[-1] == "python3 -E -P -m pip install -q aiperf==0.13.0 && aiperf x"
-    unkeyed = nb_perf.client_argv(make_plan(), "aiperf x", tmp_path, "nm")
-    assert unkeyed[-1] == "pip install -q aiperf==0.13.0 && aiperf x"
+    install, profile = docker[-1].split(" && ", 1)
+    assert install == "python3 -E -P -m pip install -q aiperf==0.14.0"
+    assert shlex.split(profile) == nb_perf.keyed_profile_argv(["x"], "MY_KEY", installed=True)
+    unkeyed = nb_perf.client_argv(make_plan(), ["aiperf", "x"], tmp_path, "nm")
+    assert unkeyed[-1] == "pip install -q aiperf==0.14.0 && aiperf x"
 
     k8s = make_plan(client_target="kubernetes", namespace="ns", pod="pod-1")
-    assert nb_perf.client_argv(k8s, "aiperf x", tmp_path, "nm")[:5] == [
-        "kubectl",
-        "exec",
-        "-n",
-        "ns",
-        "pod-1",
-    ]
-    local = nb_perf.client_argv(make_plan(client_target="local"), "aiperf x", tmp_path, "nm")
+    args = ["aiperf", "--model", "model; echo marker"]
+    prefix = ["kubectl", "exec", "-n", "ns", "pod-1", "--"]
+    assert nb_perf.client_argv(k8s, args, tmp_path, "nm") == prefix + args
+    k8s["key_env"] = "MY_KEY"
+    assert nb_perf.client_argv(k8s, args, tmp_path, "nm") == (
+        prefix + nb_perf.keyed_profile_argv(args[1:], "MY_KEY")
+    )
+    local = nb_perf.client_argv(make_plan(client_target="local"), ["aiperf", "x"], tmp_path, "nm")
     assert local[:2] == ["sh", "-c"] and local[2].endswith("&& aiperf x")
 
 
 @pytest.mark.parametrize("mode", ["bridge", "host"])
 def test_docker_client_uses_the_planned_network(tmp_path: Path, mode: str) -> None:
-    argv = nb_perf.client_argv(make_plan(docker_network=mode), "aiperf x", tmp_path, "nm")
+    argv = nb_perf.client_argv(make_plan(docker_network=mode), ["aiperf", "x"], tmp_path, "nm")
     assert argv[5:7] == ["--network", mode]
 
 
@@ -421,11 +425,13 @@ def test_a_kubernetes_run_fetches_the_export_from_the_pod(
     verdict, _why, doc = nb_perf.run_once(plan, tmp_path, 2, 1, "s")
     assert verdict == "ok" and doc is not None
     assert calls[0][:6] == ["kubectl", "exec", "-n", "ns", "pod-1", "--"]
+    assert calls[0][6:8] == ["rm", "-f"]
+    assert calls[1][6:8] == ["aiperf", "profile"]
     adir = nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1")
     assert adir.startswith("/tmp/nim-benchmark/") and adir.endswith("/perf/c2-r1")
-    assert calls[1][-1] == f"{adir}/profile_export_aiperf.json"
+    assert calls[2][-1] == f"{adir}/profile_export_aiperf.json"
     # the raw prompt and answer files are removed in the pod too
-    assert calls[2][6:] == ["rm", "-f", f"{adir}/inputs.json", f"{adir}/profile_export.jsonl"]
+    assert calls[3][6:] == ["rm", "-f", f"{adir}/inputs.json", f"{adir}/profile_export.jsonl"]
 
 
 def k8s_plan() -> dict[str, Any]:
@@ -464,7 +470,31 @@ def test_an_old_export_never_counts_for_a_new_run(
     verdict, why, _doc = nb_perf.run_once(plan, tmp_path, 2, 1, None)
     assert verdict == "tool_failed" and "Pod export read failed (exit status 1)" in why
     adir = nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1")
-    assert calls[0][-1].startswith(f"rm -f {adir}/{nb_perf.EXPORT_NAME} && aiperf profile")
+    assert calls[0][6:] == ["rm", "-f", f"{adir}/{nb_perf.EXPORT_NAME}"]
+    assert calls[1][6:8] == ["aiperf", "profile"]
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "oserror"])
+def test_failed_pod_stale_export_cleanup_never_starts_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    calls: list[list[str]] = []
+
+    def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
+        calls.append(argv)
+        if argv[-1].endswith(f"/{nb_perf.EXPORT_NAME}"):
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if failure == "oserror":
+                raise OSError("cannot exec")
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(nb_common, "run_command", command)
+    verdict, why, doc = nb_perf.run_once(k8s_plan(), tmp_path, 2, 1, None)
+    assert (verdict, doc) == ("tool_failed", None)
+    assert "stale export" in why
+    assert [argv[6] for argv in calls] == ["rm", "rm"]
 
 
 def test_a_kubernetes_timeout_stops_aiperf_and_cleans_the_pod(
@@ -474,7 +504,7 @@ def test_a_kubernetes_timeout_stops_aiperf_and_cleans_the_pod(
 
     def slow(argv: list[str], timeout: float = 0, env: dict[str, str] | None = None) -> Any:
         calls.append(argv)
-        if argv[-2:-1] == ["-c"]:
+        if argv[6:8] == ["aiperf", "profile"]:
             raise subprocess.TimeoutExpired(argv, timeout)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -483,16 +513,17 @@ def test_a_kubernetes_timeout_stops_aiperf_and_cleans_the_pod(
     adir = nb_perf.artifact_dir_for(plan, tmp_path, "perf/c2-r1")
     verdict, why, doc = nb_perf.run_once(plan, tmp_path, 2, 1, None)
     assert (verdict, doc) == ("tool_failed", None) and why == "AIPerf timed out"
-    assert calls[1][6:] == ["python3", "-c", nb_perf.POD_STOP_SCRIPT, f"artifact-dir {adir}"]
-    assert f"--artifact-dir {adir}" in calls[0][-1]  # the pattern matches this run only
-    assert calls[2][6:8] == ["rm", "-f"] and f"{adir}/inputs.json" in calls[2]
+    assert calls[2][6:] == ["python3", "-c", nb_perf.POD_STOP_SCRIPT, f"artifact-dir {adir}"]
+    index = calls[1].index("--artifact-dir")
+    assert calls[1][index + 1] == adir  # the stop pattern matches this run only
+    assert calls[3][6:8] == ["rm", "-f"] and f"{adir}/inputs.json" in calls[3]
 
 
 def test_a_kubernetes_timeout_says_when_aiperf_may_still_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def stop_fails(argv: list[str], timeout: float = 0, env: dict[str, str] | None = None) -> Any:
-        if argv[-2:-1] == ["-c"]:
+        if argv[6:8] == ["aiperf", "profile"]:
             raise subprocess.TimeoutExpired(argv, timeout)
         stop = nb_perf.POD_STOP_SCRIPT in argv
         return subprocess.CompletedProcess(argv, 127 if stop else 0, "", "")
@@ -606,7 +637,7 @@ def test_a_vision_run_counts_like_a_text_run(
     assert all("--image-batch-size 2" in c[-1] for c in fake.calls)
 
 
-@pytest.mark.parametrize("version", [None, "0.12.0"])
+@pytest.mark.parametrize("version", [None, "0.13.0"])
 def test_export_must_identify_the_pinned_aiperf_version(version: str | None) -> None:
     """A compatible export schema does not prove the required tool version ran."""
     status, why = nb_perf.check_export(export_for(40, aiperf_version=version), 40)
@@ -641,10 +672,10 @@ def test_remote_cleanup_failures_are_reported(
 
     def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
         if "rm" in argv:
-            return subprocess.CompletedProcess(argv, 1, "", "permission denied")
+            return subprocess.CompletedProcess(argv, int(Path(argv[-1]).name in nb_perf.RAW_FILES), "", "")
         if "cat" in argv:
             return subprocess.CompletedProcess(argv, 0, json.dumps(export_for(40)), "")
-        if argv[6:8] == ["sh", "-c"] and timed_out:
+        if argv[6:8] == ["aiperf", "profile"] and timed_out:
             raise subprocess.TimeoutExpired(argv, timeout)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -661,10 +692,10 @@ def test_a_failed_stop_preserves_all_errors_and_prevents_more_load(
     starts: list[list[str]] = []
 
     def command(argv: list[str], timeout: float = 0, env: Any = None) -> Any:
-        if argv[6:8] == ["sh", "-c"]:
+        if argv[6:8] == ["aiperf", "profile"]:
             starts.append(argv)
             raise subprocess.TimeoutExpired(argv, timeout)
-        if nb_perf.POD_STOP_SCRIPT in argv or (cleanup_fails and "rm" in argv):
+        if nb_perf.POD_STOP_SCRIPT in argv or (cleanup_fails and "rm" in argv and Path(argv[-1]).name in nb_perf.RAW_FILES):
             return subprocess.CompletedProcess(argv, 1, "", "access denied")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -729,7 +760,8 @@ def test_failure_fixes_name_the_required_recovery_action(
         if nb_perf.POD_STOP_SCRIPT in argv or argv[:3] == ["docker", "rm", "-f"]:
             return subprocess.CompletedProcess(argv, 0 if stopped else 1, "", "")
         if "rm" in argv:
-            return subprocess.CompletedProcess(argv, 1 if "cleanup" in failure else 0, "", "")
+            denied = "cleanup" in failure and Path(argv[-1]).name in nb_perf.RAW_FILES
+            return subprocess.CompletedProcess(argv, int(denied), "", "")
         if "timeout" in failure:
             raise subprocess.TimeoutExpired(argv, timeout)
         if target == "kubernetes" and "cat" in argv:

@@ -194,7 +194,7 @@ def aiperf_args(
     return args
 
 
-# AIPerf 0.13.0's profile CLI constructs a plan, then invokes this same runner.
+# AIPerf 0.14.0's profile CLI constructs a plan, then invokes this same runner.
 # Resolve all CLI options before reading the key so config errors cannot include its value.
 KEYED_AIPERF_PROFILE = """
 import os
@@ -281,13 +281,18 @@ def shell_line(args: list[str], key_env: str | None, *, installed: bool = False)
     return " ".join(shlex.quote(arg) for arg in args)
 
 
-def client_argv(plan: dict[str, Any], line: str, out: Path, name: str) -> list[str]:
-    """The program that runs one AIPerf line in the chosen client."""
+def client_argv(plan: dict[str, Any], args: list[str], out: Path, name: str) -> list[str]:
+    """Build the fixed AIPerf invocation for the chosen client."""
     target = plan["client_target"]
+    key_env = plan["key_env"]
+    if target == "kubernetes":
+        namespace, pod = plan["namespace"], plan["pod"]
+        nb_common.validate_pod_names(namespace, pod)
+        profile = keyed_profile_argv(args[1:], key_env) if key_env else args
+        return ["kubectl", "exec", "-n", namespace, pod, "--", *profile]
+    line = shell_line(args, key_env, installed=target == "docker")
     if target == "local":
         return ["sh", "-c", f"cd {shlex.quote(str(out.resolve()))} && {line}"]
-    if target == "kubernetes":
-        return ["kubectl", "exec", "-n", plan["namespace"], plan["pod"], "--", "sh", "-c", line]
     argv = ["docker", "run", "--rm", "--name", name]
     argv += ["--network", plan.get("docker_network", "bridge")]
     argv += ["-v", f"{out.resolve()}:/out", "-e", "HF_TOKEN"]
@@ -318,8 +323,19 @@ def artifact_dir_for(plan: dict[str, Any], out: Path, rel: str) -> str:
 
 def pod_exec(plan: dict[str, Any], *command: str) -> subprocess.CompletedProcess[str]:
     """Run one short command in the Kubernetes pod."""
-    argv = ["kubectl", "exec", "-n", plan["namespace"], plan["pod"], "--", *command]
+    namespace, pod = plan["namespace"], plan["pod"]
+    nb_common.validate_pod_names(namespace, pod)
+    argv = ["kubectl", "exec", "-n", namespace, pod, "--", *command]
     return nb_common.run_command(argv, timeout=300)
+
+
+def remove_stale_pod_export(plan: dict[str, Any], artifact_dir: str) -> bool:
+    """Check that a previous pod export is gone before starting load."""
+    try:
+        done = pod_exec(plan, "rm", "-f", f"{artifact_dir}/{EXPORT_NAME}")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
 
 
 def read_remote_export(plan: dict[str, Any], artifact_dir: str) -> str | None:
@@ -492,26 +508,22 @@ def run_once(
     except OSError as exc:
         return "tool_failed", f"AIPerf output could not be prepared ({type(exc).__name__})", None
     adir = artifact_dir_for(plan, out, rel)
-    line = shell_line(
-        aiperf_args(plan, load, repeat, adir, salt),
-        plan["key_env"],
-        installed=plan["client_target"] == "docker",
-    )
-    if plan["client_target"] == "kubernetes":
-        line = f"rm -f {shlex.quote(f'{adir}/{EXPORT_NAME}')} && {line}"
     name = f"nim-benchmark-{plan.get('plan_id', 'run')}-c{load}-r{repeat}"
-    argv = client_argv(plan, line, out, name)
+    argv = client_argv(plan, aiperf_args(plan, load, repeat, adir, salt), out, name)
     failures: list[str] = []
     stopped = True
     finished = False
     console = ""
     text = None
     try:
-        done = nb_common.run_command(argv, timeout=3600)
-        finished = True
-        console = done.stdout + done.stderr
-        nb_common.write_text(local / LOG_NAME, console)
-        text = read_remote_export(plan, adir)
+        if plan["client_target"] == "kubernetes" and not remove_stale_pod_export(plan, adir):
+            failures.append("Kubernetes stale export cleanup failed")
+        else:
+            done = nb_common.run_command(argv, timeout=3600)
+            finished = True
+            console = done.stdout + done.stderr
+            nb_common.write_text(local / LOG_NAME, console)
+            text = read_remote_export(plan, adir)
     except subprocess.TimeoutExpired:
         try:
             stopped = stop_client(plan, name, adir)
@@ -603,6 +615,12 @@ def run_plan(plan: dict[str, Any], out: Path) -> dict[str, Any]:
                     fixes.append(
                         f"Restore write/delete access to {folder} and remove remaining raw "
                         "prompt and answer files before rerunning."
+                    )
+                if "Kubernetes stale export cleanup failed" in why:
+                    remote = artifact_dir_for(plan, out, f"perf/c{load}-r{repeat}")
+                    fixes.append(
+                        f"Restore exec and file-delete access in pod {plan['namespace']}/"
+                        f"{plan['pod']} for the stale export {remote}/{EXPORT_NAME} before rerunning."
                     )
                 if "Kubernetes artifact cleanup failed" in why:
                     remote = artifact_dir_for(plan, out, f"perf/c{load}-r{repeat}")

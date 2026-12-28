@@ -30,6 +30,20 @@ secret-looking names are refused. `env_from_host` names: `NGC_API_KEY` is passed
 `HF_TOKEN` becomes `pass_hf_token` (Docker) or a question for `hf_token_secret` (Kubernetes); any
 other name is refused, because nim-deploy cannot pass it by name.
 
+## Handling credentials
+Use credentials with only the access the deployment needs. Ask for environment variable or
+Kubernetes Secret names only. On Docker, have the user load the values into their own shell
+through their secret store and pass only variable names. Docker passes the values to the
+container, where users with Docker daemon access can inspect them. On Kubernetes, have the user
+create the Secrets in the approved namespace and use only those Secret names in the manifests.
+
+Never type credential values into commands or chat. They can leak through shell history, process
+arguments, or logs. Keep values out of handoff JSON, rendered scripts and YAML, run state,
+approval records, and port-forward commands. Recommend limiting access to run folders. Ask
+the user for approval before changing permissions. Redact secrets before sharing logs or
+summaries. If a value may have leaked, advise the credential owner to revoke or rotate it
+and remove any exposed copies.
+
 ## Rules
 | case | result |
 |---|---|

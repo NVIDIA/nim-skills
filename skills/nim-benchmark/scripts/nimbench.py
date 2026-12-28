@@ -88,14 +88,15 @@ def input_errors(args: argparse.Namespace, argv: list[str]) -> Errors:
                 "Pass the name of an environment variable, never the value",
             )
         )
-    if getattr(args, "client", None) == "kubernetes" and not (args.namespace and args.pod):
-        errors.append(
-            error(
-                "bad_input",
-                "--client kubernetes needs --namespace and --pod",
-                "Name the client pod",
-            )
-        )
+    if getattr(args, "client", None) == "kubernetes":
+        if not (args.namespace and args.pod):
+            errors.append(error("bad_input", "--client kubernetes needs --namespace and --pod",
+                                "Name the client pod"))
+        else:
+            try:
+                nb_common.validate_pod_names(args.namespace, args.pod)
+            except ValueError as exc:
+                errors.append(error("bad_input", str(exc), "Name the dedicated benchmark pod"))
     return errors
 
 

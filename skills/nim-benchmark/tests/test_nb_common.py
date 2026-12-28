@@ -277,7 +277,7 @@ def test_bad_flag_exits_2_with_a_contract_object() -> None:
     assert json.loads(proc.stdout)["errors"][0]["code"] == "bad_input"
 
 
-@pytest.mark.parametrize("version", ["0.12.0", "0.13.0"])
+@pytest.mark.parametrize("version", ["0.13.0", "0.14.0"])
 def test_client_pod_requires_the_pinned_aiperf_version(
     monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
@@ -289,5 +289,5 @@ def test_client_pod_requires_the_pinned_aiperf_version(
 
     monkeypatch.setattr(nb_common, "run_command", command)
     ready, errors = nb_common.check_client_pod("default", "bench-client")
-    assert ready == (version == "0.13.0")
-    assert bool(errors) == (version != "0.13.0")
+    assert ready == (version == "0.14.0")
+    assert bool(errors) == (version != "0.14.0")
