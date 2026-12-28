@@ -633,6 +633,27 @@ def test_read_local_index_shard_names(tmp_path: Path) -> None:
     assert mfs.read_local(str(folder)).index_shards is None
 
 
+def test_read_local_counts_unfinished_downloads_at_any_depth(tmp_path: Path) -> None:
+    """An interrupted `huggingface-cli download --local-dir` keeps a partial file as
+    `.cache/huggingface/download/NAME.HASH.incomplete`, below the top level where the weights are
+    counted. The walk counts such files by name wherever they are, and reads none of them."""
+    folder = make_model(tmp_path / "m", {"model-00001-of-00002.safetensors": 1000}, {"a": 1})
+    assert mfs.read_local(str(folder)).stats.incomplete == 0
+    assert mfs.check_model_folder(str(folder))[1].incomplete == 0
+    nested = folder / ".cache" / "huggingface" / "download"
+    nested.mkdir(parents=True)
+    (nested / "model-00002-of-00002.safetensors.0123abcd.incomplete").write_bytes(b"x")
+    local = mfs.read_local(str(folder))
+    assert local.stats.incomplete == 1 and local.stats.files == 3  # counted, and a file like any other
+    (folder / "model.safetensors.incomplete").write_bytes(b"x")  # the top level too
+    (folder / "folder.incomplete").mkdir()  # a folder is not a partial file
+    (folder / "notes-incomplete.txt").write_bytes(b"x")  # nor is a name that only contains the word
+    link = folder / "link.incomplete"
+    link.symlink_to("model-00001-of-00002.safetensors")  # a link to a file inside the folder counts as one
+    assert mfs.read_local(str(folder)).stats.incomplete == 3
+    assert mfs.INCOMPLETE_SUFFIX == ".incomplete"
+
+
 def test_read_local_bin_only(tmp_path: Path) -> None:
     folder = make_model(tmp_path / "m", {"pytorch_model.bin": 500}, {"a": 1})
     sizes = {s["rfilename"]: s["size"] for s in mfs.read_local(str(folder)).siblings}

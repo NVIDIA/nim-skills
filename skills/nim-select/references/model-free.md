@@ -83,8 +83,13 @@ Numbers are copied from the script's output, never computed.
   `unknown` with `estimate.gpu_use_unknown` true and no hand-off: ask the user whether those GPUs are free,
   then inspect and run again. The GPU counts are enforced for every source, also one that cannot be sized
   (`ngc://`) and a group whose memory is not known: a size above the usable GPUs is `does_not_fit`.
-- A local folder whose `model.safetensors.index.json` lists weight files that are not all in the folder is
-  `unknown` ("incomplete checkpoint"): its size is not the sum of the files that are there.
+- A local folder that is not one whole checkpoint is `unknown` ("incomplete checkpoint"): the weight files
+  that are there are not its size. It is not whole when `model.safetensors.index.json` lists weight files that
+  are not all in the folder; when the folder holds files named `*.incomplete` (a download that did not finish,
+  also below the top level, in `.cache/huggingface/download/`); when a weight file is 1 KiB or smaller (a
+  git-lfs pointer file, which a clone made without git-lfs leaves); or when the weight files add up to more
+  than 3 percent away from the `total_size` in that index. Only names and sizes are read, no weight file is
+  opened, so a single unsharded file that was cut short (no index to compare with) is not found.
 - A `--tensor-parallel-size` the model cannot be split by (the reasons name the attention or KV heads) is
   `unknown` with no hand-off: report the reasons and ask for another size. The split is checked from
   `config.json` also when the GPU memory is not known; only a source that cannot be read (`ngc://`, no
@@ -145,7 +150,10 @@ counts say float32. Where the stored precision is not established (a gated repos
 no lower bound: the optimistic figure counts half of the files, the estimate keeps the whole files (so it is
 never `fits` on that evidence), and `does_not_fit` is said only when even the halved weights do not fit, the cache of one full-length sequence from
 the layer, head and context figures of `config.json`, activations and runtime overhead as round
-constants, for tensor parallel 1, 2, 4 and 8 up to the idle GPUs. `fits` needs a margin after one full
+constants, for tensor parallel 1, 2, 4 and 8 up to the idle GPUs. The context is the `--max-model-len` the user
+gave, else the model's default: `max_position_embeddings`, multiplied by the factor of linear, dynamic or any
+other rope scaling the engine multiplies (yarn starts from its original length; llama3, longrope and Gemma 3
+are already scaled and are not multiplied). `fits` needs a margin after one full
 sequence and is never claimed at confidence `low` or `none`; `does_not_fit` uses the optimistic numbers.
 A GPU group with unknown or unified memory is never `fits`. Confidence is `high` for plain attention in
 16-bit or fp8 from file sizes; `medium` for sliding or hybrid layers, MLA, 4-bit formats, a vision tower

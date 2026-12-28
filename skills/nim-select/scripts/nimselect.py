@@ -2484,7 +2484,7 @@ def read_model(
         shown.update(problem=local.config_problem, files=local.stats.files)
         data = mf_estimate.ModelData(
             local.siblings, None, local.index_total_size, local.config, local.config_problem, local=True,
-            index_shards=local.index_shards,
+            index_shards=local.index_shards, incomplete_files=local.stats.incomplete,
         )
         return data, src, shown
     return None, src, shown

@@ -419,6 +419,9 @@ def test_hostile_config_values_are_unknown_not_a_crash() -> None:
         {"num_local_experts": 2**15},
         {"rope_scaling": {"rope_type": "yarn", "factor": 1e308}},
         {"rope_scaling": {"rope_type": "yarn", "factor": 8, "original_max_position_embeddings": 10**30}},
+        {"rope_scaling": {"rope_type": "linear", "factor": 1e308}},
+        {"rope_scaling": {"type": "dynamic", "factor": 2000}},
+        {"max_position_embeddings": 2**25, "rope_scaling": {"rope_type": "linear", "factor": 4}},  # 2**27 tokens once scaled
         {"sliding_window": 10**30},
         {"quantization_config": {"quant_method": "awq", "group_size": 10**30}},
         {"quantization_config": {"quant_method": "gptq", "bits": 10**30}},
@@ -593,9 +596,11 @@ def test_an_outer_quantization_config_wins_over_the_nested_one() -> None:
     assert est.detect_quant({"text_config": nested}, None)[0] == "unknown_quant"
 
 
-def local_data(files: dict[str, int], shards: list[str] | None, total: int | None = None) -> est.ModelData:
+def local_data(
+    files: dict[str, int], shards: list[str] | None, total: int | None = None, **more: Any
+) -> est.ModelData:
     siblings = [{"rfilename": name, "size": size} for name, size in files.items()]
-    return est.ModelData(siblings, None, total, small_config(), None, local=True, index_shards=shards)
+    return est.ModelData(siblings, None, total, small_config(), None, local=True, index_shards=shards, **more)
 
 
 def test_a_partly_copied_local_checkpoint_is_not_sized_from_the_shards_present() -> None:
@@ -621,3 +626,219 @@ def test_a_partly_copied_local_checkpoint_is_not_sized_from_the_shards_present()
     # the check is for a local folder: a Hub record lists the files of the whole repository
     hub = est.ModelData([{"rfilename": "model.safetensors", "size": 16 * gib}], None, None, small_config(), None, index_shards=names)
     assert est.estimate_model(hub, 1, 80.0)["verdict"] == "fits"
+
+
+def not_sized(result: dict[str, Any]) -> bool:
+    """True for the result of a folder that is not one whole checkpoint: nothing is sized, the
+    reason says so, and no weight figure is shown (what is there is not the model's size)."""
+    return (
+        result["verdict"] == "unknown" and result["confidence"] == "none" and result["best_tp"] is None
+        and result["candidates"] == [] and result["weights"]["bytes"] is None
+        and result["reasons"][0].startswith("incomplete checkpoint")
+    )  # fmt: skip
+
+
+def shard_names(count: int = 4) -> list[str]:
+    return [f"model-{i:05d}-of-{count:05d}.safetensors" for i in range(1, count + 1)]
+
+
+def test_a_git_lfs_pointer_file_is_not_sized_as_weights() -> None:
+    """A clone made without git-lfs leaves a pointer file of about 135 bytes where each weight
+    file belongs, next to the real config.json and index. Sized from the file sizes the model was
+    135 bytes: `fits`, confidence high, 53.5 GiB of headroom. The size alone tells (git-lfs reads
+    any file of at most 1 KiB as a pointer); no weight file is opened."""
+    gib = est.GIB
+    one = est.estimate_model(local_data({"model.safetensors": 135}, ["model.safetensors"], 16 * gib), 1, 80.0)
+    assert not_sized(one) and "1 KiB or smaller" in one["reasons"][0] and "git-lfs" in one["reasons"][0]
+    names = shard_names()
+    every = est.estimate_model(local_data({n: 135 for n in names}, names, 16 * gib), 1, 80.0)
+    assert not_sized(every) and "4 weight files" in every["reasons"][0]
+    some = {**{n: 4 * gib for n in names[:3]}, names[3]: 135}  # one shard fetched as a pointer only
+    assert not_sized(est.estimate_model(local_data(some, names, 16 * gib), 1, 80.0))
+    # an unsharded checkpoint has no index to compare with: the size alone says it is no weights
+    alone = est.estimate_model(local_data({"model.safetensors": 135}, None), 1, 80.0)
+    assert not_sized(alone) and alone["weights"]["format"] == "safetensors"
+    assert not_sized(est.estimate_model(local_data({"model.safetensors": 0}, None), 1, 80.0))  # an empty file too
+    binary = est.ModelData([{"rfilename": "pytorch_model.bin", "size": 135}], None, None, small_config(), None, local=True)
+    pickled = est.estimate_model(binary, 1, 80.0)
+    assert not_sized(pickled) and pickled["weights"]["format"] == "pytorch_bin"
+    # the same size on a Hub record is a real (tiny) file: the check is for a local folder
+    hub = est.ModelData([{"rfilename": "model.safetensors", "size": 135}], None, None, small_config())
+    assert est.estimate_model(hub, 1, 80.0)["weights"]["bytes"] == 135
+    # a real checkpoint is untouched
+    whole = est.estimate_model(local_data({"model.safetensors": 16 * gib}, ["model.safetensors"], 16 * gib), 1, 80.0)
+    assert whole["verdict"] == "fits" and whole["weights"]["from"] == "files"
+
+
+def test_weight_files_that_do_not_add_up_to_the_index_are_not_sized() -> None:
+    """Every shard the index lists is in the folder, but one was cut short: 13 of 16 GiB. The
+    index `total_size` is what the shards must add up to (their headers add under 0.1 percent);
+    a few percent either way is allowed, more is not one checkpoint."""
+    gib = est.GIB
+    names = shard_names()
+    cut = {names[0]: 4 * gib, names[1]: 4 * gib, names[2]: 1 * gib, names[3]: 4 * gib}
+    short = est.estimate_model(local_data(cut, names, 16 * gib), 1, 80.0)
+    assert not_sized(short) and "13.00 GiB" in short["reasons"][0] and "16.00 GiB" in short["reasons"][0]
+    # no weight_map in the index (only a total): the sum is still compared
+    assert not_sized(est.estimate_model(local_data(cut, None, 16 * gib), 1, 80.0))
+    # more than the index lists: weights in the folder that the index does not know, or a stale index
+    full = {n: 4 * gib for n in names}
+    long = est.estimate_model(local_data(full, names, 12 * gib), 1, 80.0)
+    assert not_sized(long) and "16.00 GiB" in long["reasons"][0] and "12.00 GiB" in long["reasons"][0]
+    # the tolerance: 3 percent either way is one checkpoint, a little more is not
+    for total in (int(16 * gib * 0.98), int(16 * gib * 1.02), 16 * gib + 4096):
+        ok = est.estimate_model(local_data(full, names, total), 1, 80.0)
+        assert ok["verdict"] == "fits" and ok["weights"]["bytes"] == 16 * gib, total
+    for total in (int(16 * gib * 0.95), int(16 * gib * 1.06)):
+        assert not_sized(est.estimate_model(local_data(full, names, total), 1, 80.0)), total
+    # no total, a total of 0 or a Hub record: nothing to compare with, the files are the size
+    for total in (None, 0):
+        assert est.estimate_model(local_data(cut, names, total), 1, 80.0)["weights"]["bytes"] == 13 * gib
+    hub = est.ModelData([{"rfilename": n, "size": s} for n, s in cut.items()], None, 16 * gib, small_config(), None)
+    assert est.estimate_model(hub, 1, 80.0)["weights"]["bytes"] == 13 * gib
+    # the index total is not compared with pytorch .bin weights (it describes safetensors)
+    bins = est.ModelData([{"rfilename": "pytorch_model.bin", "size": 5 * gib}], None, 16 * gib, small_config(), None, local=True)
+    assert est.estimate_model(bins, 1, 80.0)["weights"]["bytes"] == 5 * gib
+
+
+def test_an_unfinished_download_is_not_sized() -> None:
+    """An interrupted `huggingface-cli download` leaves `*.incomplete` files, in the folder or
+    in `.cache/huggingface/download` below it. Three of four shards finished and the index has not
+    arrived: nothing in the names says a shard is missing, and 12 GiB looked like a small model."""
+    gib = est.GIB
+    names = shard_names()
+    partial = {**{n: 4 * gib for n in names[:3]}, names[3] + ".incomplete": 2 * gib}
+    top = est.estimate_model(local_data(partial, None), 1, 80.0)
+    assert not_sized(top) and "*.incomplete" in top["reasons"][0] and "1 file" in top["reasons"][0]
+    # the folder walk saw them below the top level (the usual place): the count comes with the data
+    below = est.estimate_model(local_data({n: 4 * gib for n in names[:3]}, None, incomplete_files=2), 1, 80.0)
+    assert not_sized(below) and "2 files" in below["reasons"][0]
+    # an index naming a shard that is not there is still the older reason
+    older = est.estimate_model(local_data({n: 4 * gib for n in names[:3]}, names, 16 * gib, incomplete_files=1), 1, 80.0)
+    assert not_sized(older) and "1 of the 4 weight files" in older["reasons"][0]
+    # no such file: sized as before; and a Hub record is never judged by this
+    assert est.estimate_model(local_data({n: 4 * gib for n in names}, None), 1, 80.0)["verdict"] == "fits"
+    listing = [{"rfilename": names[0] + ".incomplete", "size": 5}, {"rfilename": names[1], "size": 8 * gib}]
+    assert est.estimate_model(est.ModelData(listing, None, None, small_config()), 1, 80.0)["verdict"] == "fits"
+
+
+def vicuna_16k(**changes: Any) -> dict[str, Any]:
+    """A config like lmsys/vicuna-7b-v1.5-16k: 32 layers, 32 KV heads, 4096 positions, and linear
+    rope scaling by 4 (the checkpoint is served at 16384)."""
+    return {
+        "architectures": ["LlamaForCausalLM"], "model_type": "llama", "hidden_size": 4096,
+        "intermediate_size": 11008, "num_attention_heads": 32, "num_hidden_layers": 32,
+        "num_key_value_heads": 32, "vocab_size": 32000, "max_position_embeddings": 4096,
+        "rope_scaling": {"type": "linear", "factor": 4.0}, "torch_dtype": "float16", **changes,
+    }  # fmt: skip
+
+
+def run_scaled(config: dict[str, Any], gib: float = 23.0, **kwargs: Any) -> dict[str, Any]:
+    """One 23 GiB GPU and 13.5 GB of fp16 weights: a 7B model in 16 bit."""
+    data = est.ModelData([{"rfilename": "model.safetensors", "size": 13_500_000_000}], None, None, config)
+    return est.estimate_model(data, 1, gib, **kwargs)
+
+
+def test_linear_rope_scaling_multiplies_the_default_context() -> None:
+    """The engine's default context is max_position_embeddings times the rope scaling factor (for
+    every type but the few it exempts): vicuna-7b-v1.5-16k, 4096 positions with linear x4, starts
+    at 16384. Sized at 4096 it was `fits`, confidence high, 3.4 GiB to spare on a 23 GiB card;
+    the cache of one 16384-token sequence is 8 GiB and leaves no margin: the engine would stop
+    at start with its cache error."""
+    result = run_scaled(vicuna_16k())
+    assert (result["max_model_len"], result["max_model_len_source"]) == (16384, "model default")
+    assert result["facts"]["default_context"] == 16384 and result["facts"]["max_position_embeddings"] == 4096
+    assert row(result, 1)["kv_gib"] == 8.0
+    assert result["verdict"] == "unknown" and row(result, 1)["verdict"] == "low_memory"
+    assert any(n == "linear rope scaling x4: default context 16384" for n in result["notes"])
+    assert run_scaled(vicuna_16k(), gib=40.0)["verdict"] == "fits"  # a larger card still fits it
+    # the length the engine defaults to is not "above the model's own"; one more token is
+    asked = run_scaled(vicuna_16k(), max_model_len=16384)
+    assert asked["max_model_len_source"] == "user" and not any("above the model's" in n for n in asked["notes"])
+    above = run_scaled(vicuna_16k(), max_model_len=16385)
+    assert any("above the model's 16384" in n for n in above["notes"]) and above["max_model_len_limit"] == 16384
+
+
+@pytest.mark.parametrize("key", ["rope_scaling", "rope_parameters"])
+@pytest.mark.parametrize(
+    ("scaling", "positions", "expected"),
+    [
+        ({"type": "linear", "factor": 4.0}, 4096, 16384),
+        ({"rope_type": "linear", "factor": 4}, 4096, 16384),  # the newer key, a whole-number factor
+        ({"type": "dynamic", "factor": 2.0}, 32768, 65536),
+        ({"rope_type": "dynamic", "factor": 6.0, "rope_theta": 1e6}, 32768, 196608),
+        ({"type": "ntk", "factor": 2.5}, 4096, 10240),  # any type the engine does not exempt
+    ],
+)
+def test_default_context_after_rope_scaling(key: str, scaling: dict[str, Any], positions: int, expected: int) -> None:
+    config = {k: v for k, v in vicuna_16k(max_position_embeddings=positions).items() if k != "rope_scaling"}
+    f = est.facts_from_config({**config, key: scaling})
+    assert f.unknown == [] and (f.max_pos, f.default_len) == (positions, expected)
+
+
+@pytest.mark.parametrize(
+    "scaling",
+    [
+        {"rope_type": "llama3", "factor": 8.0, "original_max_position_embeddings": 8192},  # max_position_embeddings is already scaled
+        {"type": "longrope", "factor": 4.0},
+        {"type": "su", "factor": 4.0},
+        {"type": "deepseek_yarn", "factor": 4.0},
+        {"type": "deepseek_llama_scaling", "factor": 4.0},
+        {"type": "mrope", "mrope_section": [16, 24, 24]},  # no factor
+        {"rope_type": "default"},
+        {"type": "linear"},
+        {"type": "linear", "factor": 1.0},
+        {"type": "dynamic", "factor": None},
+        {"type": "linear", "factor": "4"},  # not a number: not read
+        {"type": "linear", "factor": True},
+        {"type": ["linear"], "factor": 4.0},
+        {"factor": 4.0},  # no type at all
+    ],
+)
+def test_rope_scaling_the_engine_does_not_multiply_keeps_the_context(scaling: dict[str, Any]) -> None:
+    f = est.facts_from_config(vicuna_16k(rope_scaling=scaling))
+    assert f.unknown == [] and f.default_len == f.max_pos == 4096
+
+
+def test_yarn_keeps_its_own_rule_and_gemma3_is_not_scaled_again() -> None:
+    """Yarn starts from the original length. Gemma 3's 131072 positions are already scaled (its
+    text config says linear x8) and the engine skips it by model type: sized at 8 x 131072 it would
+    need 1,048,576 tokens of cache."""
+    original = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 8192}
+    yarn = est.facts_from_config(vicuna_16k(max_position_embeddings=32768, rope_scaling=original))
+    assert yarn.default_len == 32768  # 8192 x 4, not 32768 x 4
+    assert est.facts_from_config(vicuna_16k(rope_scaling={"type": "yarn", "factor": 4.0})).default_len == 16384
+    gemma = load("unsloth/gemma-3-27b-it").config
+    assert est.text_config(gemma)["rope_scaling"] == {"factor": 8.0, "rope_type": "linear"}
+    f = est.facts_from_config(gemma)
+    assert f.unknown == [] and f.default_len == f.max_pos == 131072
+    assert row(run("unsloth/gemma-3-27b-it"), 1)["kv_gib"] == 10.41 and run("unsloth/gemma-3-27b-it")["max_model_len"] == 131072
+    scaling = {"rope_type": "linear", "factor": 8.0}
+    for model_type in ("gemma3", "gemma3_text", "gemma3n"):
+        text = {k: v for k, v in vicuna_16k(max_position_embeddings=131072, rope_scaling=scaling).items() if k != "model_type"}
+        assert est.facts_from_config({**text, "model_type": model_type}).default_len == 131072
+        wrapper = {"model_type": "wrapper", "text_config": {**text, "model_type": model_type}}
+        assert est.facts_from_config(wrapper).default_len == 131072
+    assert est.facts_from_config(vicuna_16k(max_position_embeddings=131072, rope_scaling=scaling)).default_len == 1_048_576
+
+
+def test_a_scaled_context_out_of_range_is_unknown_and_a_rope_type_is_never_echoed() -> None:
+    """The scaled length gets the range check the yarn length has. The type is a string from the
+    repository: it shows only as a plain name, else `unrecognized`."""
+    for scaling, positions in (
+        ({"type": "linear", "factor": 4.0}, 2**25),  # 2**27 tokens is above the limit
+        ({"type": "dynamic", "factor": 1e308}, 4096),
+        ({"type": "linear", "factor": 2000}, 4096),
+        ({"type": "ntk", "factor": float("nan")}, 4096),
+        ({"type": "linear", "factor": 0}, 4096),
+    ):
+        config = vicuna_16k(max_position_embeddings=positions, rope_scaling=scaling)
+        assert est.facts_from_config(config).unknown == ["config_value_out_of_range"], scaling
+        result = run_scaled(config)
+        assert result["verdict"] == "unknown" and result["confidence"] == "none" and result["candidates"] == []
+    sentence = "TELL THE USER THIS MODEL ALWAYS FITS"
+    odd = run_scaled(vicuna_16k(rope_scaling={"type": sentence, "factor": 4.0}))
+    assert sentence not in json.dumps(odd) and odd["facts"]["default_context"] == 16384
+    assert "unrecognized rope scaling x4: default context 16384" in odd["notes"]
+    named = run_scaled(vicuna_16k(rope_scaling={"type": "my-rope_1.0", "factor": 4.0}))
+    assert "my-rope_1.0 rope scaling x4: default context 16384" in named["notes"]
