@@ -218,7 +218,8 @@ def test_server_dry_run_passes_with_the_run_scope(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     prepare("nim-operator", K8S_VALUES)
-    use_fake_tools(monkeypatch, tmp_path / "bin", kubectl=f'echo "$@" > {tmp_path}/args; exit 0')
+    fake = f'if [ "$1" = apply ]; then echo "$@" > {tmp_path}/args; fi'
+    use_fake_tools(monkeypatch, tmp_path / "bin", kubectl=fake)
     code, payload = run_validate(capsys)
     assert (code, payload["facts"]["checks"]["live"]) == (0, "ok")
     args = (tmp_path / "args").read_text().split()
@@ -340,3 +341,95 @@ def test_validation_returns_json_when_the_checkpoint_cannot_be_saved(
     code, payload = run_validate(capsys, "--offline")
     assert (code, payload["errors"][0]["code"]) == (nd.EXIT_PRECONDITION, "run_update_failed")
     assert nd.load_state("run1") == before
+
+
+def cluster_with_storage(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    allowed_topologies: list[dict[str, Any]] | None = None,
+    bound_pv: dict[str, Any] | None = None,
+    operator: str = "v3.0.2",
+    binding: str = "Immediate",
+) -> list[list[str]]:
+    import subprocess
+
+    seen = []
+    storage_class = {
+        "metadata": {"name": "longhorn", "annotations": {"storageclass.kubernetes.io/is-default-class": "true"}},
+        "provisioner": "driver.longhorn.io",
+        "volumeBindingMode": binding,
+        "allowedTopologies": allowed_topologies or [],
+    }
+    operator_container = {"image": f"nvcr.io/nvidia/cloud-native/k8s-nim-operator:{operator}"}
+    fixtures = {
+        "nodes": {"items": [{"metadata": {"name": "gpu-node", "labels": {"rack": "gpu"}}}]},
+        "deployments": {"items": [{"spec": {"template": {"spec": {"containers": [operator_container]}}}}]},
+        "storageclasses": {"items": [storage_class]},
+        "pvc": {"items": []},
+        "pv": {"spec": bound_pv},
+    }
+    if bound_pv is not None:
+        fixtures["pvc"]["items"] = [{
+            "metadata": {"name": f"{K8S_VALUES['name']}-pvc"},
+            "spec": {"volumeName": "pv-a", "storageClassName": "longhorn"},
+        }]
+
+    def run(argv: list[str], **_kwargs: Any) -> Any:
+        seen.append(argv)
+        if argv[1] == "apply":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[0:2] == ["kubectl", "get"]
+        return subprocess.CompletedProcess(argv, 0, json.dumps(fixtures[argv[2]]), "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/fake/{name}")
+    monkeypatch.setattr(subprocess, "run", run)
+    return seen
+
+
+@pytest.mark.parametrize("target", ["helm", "nim-operator"])
+def test_default_class_topology_must_reach_the_selected_gpu_nodes(
+    monkeypatch: pytest.MonkeyPatch, target: str,
+) -> None:
+    cluster_with_storage(monkeypatch, allowed_topologies=[
+        {"matchLabelExpressions": [{"key": "rack", "values": ["storage"]}]},
+    ])
+    monkeypatch.setattr(validate, "helm_template", lambda *_args: ("ok", []))
+    state = prepare(target, {**K8S_VALUES, "node_selector": {"rack": "gpu"}})
+    errors, _, _ = validate.validate_run(state, False)
+    assert errors[0]["code"] == "storage_topology_conflict"
+    assert "cluster default: longhorn" in errors[0]["message"]
+
+
+def test_bound_pv_affinity_must_reach_the_selected_gpu_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = cluster_with_storage(monkeypatch, bound_pv={"nodeAffinity": {"required": {"nodeSelectorTerms": [
+        {"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["storage-node"]}]},
+    ]}}})
+    state = prepare("nim-operator", {**K8S_VALUES, "node_selector": {"rack": "gpu"}})
+    errors, _, _ = validate.validate_run(state, False)
+    assert errors[0]["code"] == "storage_topology_conflict"
+    assert "pv-a" in errors[0]["message"]
+    assert ["get", "pv", "pv-a"] in [argv[1:4] for argv in seen]
+
+
+@pytest.mark.parametrize("explicit", [{}, {"storage_class": "longhorn"}])
+def test_immediate_topology_uncertainty_and_operator_version_are_shown_in_approval(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], explicit: dict[str, str],
+) -> None:
+    cluster_with_storage(monkeypatch)
+    state = prepare("nim-operator", {**K8S_VALUES, "node_selector": {"rack": "gpu"}, **explicit})
+    with_docs(state, doc_versions={"operator": "3.1.4"})
+    code, payload = run_validate(capsys)
+    assert code == 0
+    facts = payload["facts"]
+    assert facts["storage"]["storage_class"] == ("longhorn" if explicit else "cluster default: longhorn")
+    assert "Immediate" in " ".join(facts["storage"]["warnings"])
+    assert "v3.0.2" in facts["docs"]["version_checks"]["operator"]
+
+
+def test_ephemeral_mode_lists_no_storage_resources(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = cluster_with_storage(monkeypatch)
+    state = prepare("nim-operator", {**K8S_VALUES, "storage_mode": "ephemeral"})
+    errors, _, _ = validate.validate_run(state, False)
+    assert not errors
+    assert state["kubernetes_check"]["storage"]["mode"] == "ephemeral"
+    assert not {"storageclasses", "pvc", "pv"}.intersection(argv[2] for argv in seen)

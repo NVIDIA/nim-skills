@@ -110,6 +110,25 @@ def test_two_contexts_and_no_other(world):
     assert run(world, "kubectl", "--context", "cluster-a", "get", "nodes")[2] == 'error: context "cluster-a" does not exist\n'
 
 
+def test_deploy_preflight_can_read_cluster_storage_and_operator(world):
+    code, out, err = run(world, "kubectl", "get", "storageclasses", "-o", "json", "--context", "prod-a")
+    assert code == 0, err
+    storage_class, = json.loads(out)["items"]
+    assert storage_class["metadata"]["annotations"]["storageclass.kubernetes.io/is-default-class"] == "true"
+    assert storage_class["volumeBindingMode"] == "WaitForFirstConsumer"
+
+    code, out, err = run(world, "kubectl", "get", "deployments", "-A", "-o", "json", "--context", "prod-a")
+    assert code == 0, err
+    deployment, = json.loads(out)["items"]
+    assert deployment["metadata"]["namespace"] == "nim-operator"
+    container, = deployment["spec"]["template"]["spec"]["containers"]
+    assert container["image"].endswith("/k8s-nim-operator:v3.1.4")
+
+    code, out, err = run(world, "kubectl", "get", "pvc", "-o", "json", "--context", "prod-a", "-n", "nim-prod")
+    assert code == 0, err
+    assert json.loads(out)["items"] == []
+
+
 @pytest.mark.parametrize(("manifest", "resource"), [
     (r'{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: "a \"} b"}, name: demo}}', "configmap/demo"),
     ("{kind: ConfigMap, apiVersion: v1, metadata: {annotations: {note: 'a ''} b'}, name: demo}}", "configmap/demo"),

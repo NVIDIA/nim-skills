@@ -49,7 +49,7 @@ def label_selector(inputs: dict[str, Any]) -> str | None:
     return None
 
 
-def list_nodes(argv: list[str]) -> subprocess.CompletedProcess[str]:
+def run_kubectl(argv: list[str]) -> subprocess.CompletedProcess[str]:
     nd.log("placement: running " + " ".join(argv))
     return subprocess.run(
         argv,
@@ -68,7 +68,7 @@ def _failed(result: dict[str, Any], message: str) -> tuple[dict[str, Any], list[
 
 
 def check(
-    state: dict[str, Any], offline: bool = False, lister: Any = list_nodes
+    state: dict[str, Any], offline: bool = False, lister: Any = run_kubectl
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """Return (result, errors). result["status"] is one of:
     none        the run has no placement (the user chose to deploy without)
@@ -159,5 +159,8 @@ def check(
         return {**result, "status": "failed", "reason": message}, [
             nd.error("placement_other_nodes", message, fix)
         ]
+    result["node_labels"] = {
+        item["metadata"]["name"]: item["metadata"].get("labels", {}) for item in items
+    }
     result["status"] = "verified" if verified else "nodes_only"
     return result, []

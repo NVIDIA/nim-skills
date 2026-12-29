@@ -236,3 +236,42 @@ def test_a_fresh_entry_helper_matches_the_gate() -> None:
     problem = nd.docs_problem(state)
     assert problem is not None and problem[0] == "docs_stale"
     assert docs_entry(mode="offline")["mode"] == "offline"
+
+
+OPERATOR_DOC = "https://docs.nvidia.com/nim-operator/3.1.4/service.html"
+
+
+def test_docs_check_records_product_versions_and_compares_them_separately() -> None:
+    values = {**K8S_VALUES, "image": "nvcr.io/nim/nvidia/llm-nim:2.1.8"}
+    run = validate_run(values=values)
+    code, _ = docs_check(
+        run, "--url", DOC, "--url", OPERATOR_DOC, "--doc-version", "nim=2.1.8",
+        "--doc-version", "operator=3.1.4", "--note", "port=8000",
+    )
+    assert code == 0
+    state = nd.load_state(run)
+    assert state["docs_check"]["doc_versions"] == {"nim": "2.1.8", "operator": "3.1.4"}
+    state["kubernetes_check"] = {"operator_version": "v3.0.2"}
+    summary = nextstep.docs_summary(state)
+    assert "image 2.1.8 matches" in summary["version_checks"]["nim"]
+    assert "Operator older than docs" in summary["version_checks"]["operator"]
+    assert "image older" not in summary["warning"]
+
+
+@pytest.mark.parametrize("urls", [[OPERATOR_DOC], [DOC, OPERATOR_DOC]])
+def test_legacy_operator_docs_version_never_compares_to_the_image(urls: list[str]) -> None:
+    state = make_run({**K8S_VALUES, "image": "nvcr.io/nim/nvidia/llm-nim:2.1.8"})
+    state["docs_check"] = docs_entry(urls=urls, doc_version="3.1.4")
+    state["kubernetes_check"] = {"operator_version": "v3.0.2"}
+    summary = nextstep.docs_summary(state)
+    assert "image older" not in summary["warning"]
+    assert "nim" not in summary["version_checks"]
+
+
+def test_chart_docs_are_compared_to_the_selected_chart_not_the_image() -> None:
+    values = {**K8S_VALUES, "image": "nvcr.io/nim/nvidia/llm-nim:2.1.8", "helm_chart_version": "2.2.0"}
+    state = make_run(values, target="helm")
+    state["docs_check"] = docs_entry(doc_version="", doc_versions={"chart": "2.1.8"})
+    summary = nextstep.docs_summary(state)
+    assert "Helm chart newer than docs" in summary["version_checks"]["chart"]
+    assert "image" not in summary["warning"]

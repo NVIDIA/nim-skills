@@ -32,19 +32,21 @@ SPDX-License-Identifier: CC-BY-4.0 AND Apache-2.0
 -->
 
 ## Hard rules
-1. Never send load or start a container before the user approved the plan id that `--dry-run` printed. The guard hook (`references/hook.md`) blocks a direct `aiperf`, `gym` or `docker run`.
+1. Never send load or start a benchmark container before the user approved the plan id that `--dry-run` printed. The guard hook (`references/hook.md`) blocks a direct `aiperf`, `gym` or `docker run`.
 2. Never put a key on a command line: give `--api-key-env NAME`, the name of a variable. The script refuses a value (`literal_secret`).
 3. Never show a score without its 95% range, and never call `inconclusive` a pass: say "not proven".
 4. Trust the files the script checked, not an exit code. A run counts only when the script counted it.
 5. Ask for a baseline once, at intake. With one, give its verdict. Without one, give the numbers and no verdict.
 6. Never use a baseline the script refused (`baseline_mismatch`). Report without a verdict, or measure the baseline again with this setup.
 7. This skill only measures. Never deploy, tune or change a NIM with it. Never let a model judge its own answers: the judge for vision sets is another model (`self_judging`).
-8. Pin what you run: AIPerf 0.14.0, and the NeMo Gym image by digest, never a tag like `latest`.
+8. Pin AIPerf to 0.14.0. For NeMo Gym, use the full local image ID from `gym-build` or a trusted registry image pinned by digest. Never use a moving tag like `latest`.
 
 Docker clients use bridge networking. For a host-only endpoint such as a loopback port-forward,
 use `--client local` in performance mode or an endpoint reachable from Docker. If the user
 explicitly authorizes sharing the host network, add `--allow-host-network` to the dry run. Show
 the network mode in the plan before asking for approval.
+On Docker Desktop, follow the host networking setup in [accuracy mode](references/accuracy.md)
+before using a loopback URL with `--allow-host-network`.
 
 `SKILL_DIR` is the folder that contains this SKILL.md. `scripts/X.py` below means `python3 "<SKILL_DIR>/scripts/X.py"`. Scripts print one JSON object; follow its `next` and each `errors[].fix`. Run them from any folder; `--out` names the run folder.
 
@@ -66,7 +68,7 @@ the network mode in the plan before asking for approval.
 | client | `perf` | `docker` (default), `local` (aiperf on this host) or `kubernetes` (a pod that has aiperf) | "Where may the load client run?" |
 | images | VLM `perf` | the user: images per request, and their size (default 512 x 512) | "How many images per request, and how large?" |
 | judge | VLM `accuracy` | the user: the URL and served name of a judge model that is not the model measured | "Which model should judge the answers? It sees the prompts, images and answers." |
-| gym image | `accuracy` | the user, NeMo Gym pinned as `name@sha256:...` | "Which NeMo Gym image, pinned by digest?" |
+| Gym image | `accuracy` | use the user's trusted `name@sha256:...` image or build NeMo Gym v0.7.0 locally | if none was supplied, follow the build step |
 | key variable | if the endpoint needs a key | the user, the NAME of a variable | "Which variable holds the API key?" |
 | run folder | yes | `runs/RUN`, one folder for the whole benchmark | "Where should the results go?" |
 
@@ -76,7 +78,8 @@ the network mode in the plan before asking for approval.
 | intake | Record the inputs; ask about the baseline | check | ask for the missing inputs together |
 | check | `scripts/nimbench.py check --endpoint URL --model NAME` | plan | `endpoint_unreachable`, `model_not_served`: follow the fix |
 | plan perf | `scripts/nimbench.py perf --endpoint URL --model NAME --tokenizer TOK --out runs/RUN --dry-run`; for a VLM add `--images-per-request N` | approve | fix each `errors[].fix` |
-| plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | `image_not_pinned`, `docker_missing`, `judge_required`, `self_judging`: follow the fix |
+| build Gym if needed | `scripts/nimbench.py gym-build`; on Apple Silicon use `--platform linux/arm64` | use `facts.gym_image` for the accuracy plan | follow the [build instructions](references/accuracy.md) |
+| plan accuracy | `scripts/nimbench.py accuracy --endpoint URL --model NAME --gym-image IMAGE --out runs/RUN --dry-run`; for a VLM add `--vlm --judge-endpoint URL --judge-model NAME` | approve | fix each `errors[].fix` |
 | approve | Show the user the plan and `facts.plan_id`: the endpoints (and the judge, which sees their data), what runs and how many runs; wait for yes | run | stop |
 | run | The approved planning command with `--dry-run` replaced by `--approved PLAN_ID`; keep every baseline option unchanged | validate results | A client may still be running: confirm stop. Other failures: On failure below |
 | confirm stop | If a timed-out client may still be running, show the errors and ask the user before stopping the identified client | After the user confirms it stopped, follow On failure to retry once with the fix | While the stop is unconfirmed, start no more sets, baseline, comparison, or retry |

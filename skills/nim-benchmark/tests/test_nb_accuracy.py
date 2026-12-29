@@ -100,8 +100,13 @@ def items(n: int, wrong: int = 0, cut: int = 0) -> tuple[list[dict[str, Any]], A
     return rows, aggregate(n, n)
 
 
-def test_only_a_digest_pins_an_image() -> None:
+def test_only_a_named_digest_or_full_local_id_pins_an_image() -> None:
     assert nb_accuracy.is_pinned(IMAGE)
+    assert nb_accuracy.is_pinned("sha256:" + "ab" * 32)
+    assert not nb_accuracy.is_pinned("ab" * 32)
+    assert not nb_accuracy.is_pinned("sha256:abcd")
+    assert not nb_accuracy.is_pinned(DIGEST)
+    assert not nb_accuracy.is_pinned("--tag" + DIGEST)
     assert not nb_accuracy.is_pinned("nvcr.io/nvidia/nemo-gym:latest")
     assert not nb_accuracy.is_pinned("nemo-gym@sha256:abc")
 

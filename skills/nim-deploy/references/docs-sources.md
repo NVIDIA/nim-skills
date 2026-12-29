@@ -4,10 +4,16 @@ Read this in the `docs` step, after render and before validate. Fetch the pages 
 run's target with `curl -sL URL` (or your web fetch tool; if that is denied, use `curl`), read
 only the facts named here, then record them:
 
-`python3 "<SKILL_DIR>/scripts/nimdeploy.py" docs-check RUN --url URL --url URL --doc-version V --note "port=...; env=..."`
+`python3 "<SKILL_DIR>/scripts/nimdeploy.py" docs-check RUN --url URL --url URL --doc-version nim=V --note "port=...; env=..."`
 
-`--doc-version` is the version the pages state (for example `2.1.4`, or `2.1.x`). `--note` holds the
-facts you took, so the approval summary can show them. If a page names a port or an override
+Use the versions stated by the sources, such as `--doc-version nim=2.1.8` for NIM for LLMs,
+`--doc-version operator=3.1.4` for the NIM Operator docs, or `--doc-version chart=2.2.0` for the
+Helm chart docs. Repeat the flag for each product you consulted. The approval summary compares
+each version with its own image, installed Operator, or selected chart. If an older command uses
+one bare `--doc-version V`, the URLs must identify a single product for comparison. Mixed sources
+require labeled versions.
+
+Use `--note` for the facts you want to show in the approval summary. If a page names a port or an override
 variable that differs from the run's `container_port`, pass it with
 `nimdeploy.py set RUN container_port=N --source docs`. Never rely on remembered values: the
 `references/*.md` facts were fetched on the dates noted there and can be old.
@@ -51,12 +57,13 @@ Priority, highest first: container arguments, `NIM_PASSTHROUGH_ARGS`, `NIM_*` va
 ## helm (nim-llm chart)
 | page | extract |
 |---|---|
-| `https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/helm-k8s.html` | chart values (image, model, persistence, resources, customArgs, env), service name and port, the chart version |
+| `https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/helm-k8s.html` | chart values (image, model, persistence, resources, customArgs, env), service name and port, the NIM docs version |
+| README from the downloaded `nim-llm` chart | chart version and values (the README for that chart version is authoritative) |
 | `https://docs.nvidia.com/nim/large-language-models/latest/reference/environment-variables.html` | env vars and the API port override |
 
 ## nim-operator
 | page | extract |
 |---|---|
-| `https://docs.nvidia.com/nim-operator/latest/service.html` | NIMService fields (`image`, `authSecret`, `storage.nimCache`, `expose`, probes), apiVersion, the Operator version |
+| `https://docs.nvidia.com/nim-operator/latest/service.html` | NIMService fields (`image`, `authSecret`, `storage.nimCache`, temporary `storage.emptyDir`, `expose`, probes), apiVersion, the Operator version |
 | `https://docs.nvidia.com/nim-operator/latest/cache.html` | NIMCache fields (`source.ngc`, `model` filters, `storage.pvc`) |
 | `https://docs.nvidia.com/nim/large-language-models/latest/deployment/kubernetes-deployment/nim-operator-deployment.html` | the LLM example, probe defaults, the minimum Operator version |

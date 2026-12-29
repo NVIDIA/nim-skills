@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kube_preflight
 import nd_common as nd
 import nextstep
 import nimdeploy
@@ -47,6 +48,9 @@ USER_ERRORS = {
     "nim_missing",
     "placement_no_nodes",
     "placement_other_nodes",
+    "storage_class_missing",
+    "storage_topology_conflict",
+    "operator_ephemeral_unsupported",
 }
 # Errors where going on would destroy something the run does not own: refuse (exit 5).
 REFUSE_ERRORS = {"name_collision"}
@@ -190,6 +194,9 @@ def helm_template(
     except subprocess.TimeoutExpired:
         return "skipped", []
     if proc.returncode == 0:
+        versions = set(re.findall(r"^\s*helm\.sh/chart:\s*[\"']?nim-llm-([^\s\"']+)", proc.stdout, re.M))
+        if len(versions) == 1:
+            state.setdefault("kubernetes_check", {})["chart_version"] = versions.pop().replace("_", "+")
         return "ok", []
     fix = "Check the chart reference (helm repo add/update) and values.yaml, then re-render"
     return "failed", [nd.error("helm_template_failed", tail(proc.stderr), fix)]
@@ -228,6 +235,7 @@ def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str
         if target == "docker":
             errors, checks["live"], files = validate_local(state, inputs, offline)
             return errors, checks, files
+        state.pop("kubernetes_check", None)
         if target == "nim-operator":
             documents = render_k8s.render_operator(inputs)
             files = [folder / "nimservice.yaml"]
@@ -246,7 +254,11 @@ def validate_run(state: dict[str, Any], offline: bool) -> tuple[Errors, dict[str
         if not errors:  # the selector must match the GPU's nodes on this very cluster
             state["placement_check"], found = placement.check(state, offline)
             checks["placement"] = state["placement_check"]["status"]
-            live = live + found
+            live += found
+            if not live:
+                cluster, found = kube_preflight.check(state, state["placement_check"], offline)
+                state.setdefault("kubernetes_check", {}).update(cluster)
+                live += found
         return errors + live, checks, files
     except nd.RenderError as exc:
         fix = "Fix the input with nimdeploy.py set, then re-render"
